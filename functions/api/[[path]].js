@@ -1,0 +1,1168 @@
+/**
+ * Pixelgram API — Cloudflare Pages Function.
+ *
+ * Runs on the Workers runtime using only D1 (SQLite) for both data and
+ * uploaded images, so the whole stack fits the Workers Free plan with no
+ * credit card. The JSON contract is identical to the local Node dev server
+ * (../server), so the same frontend works against either backend.
+ */
+
+const SESSION_COOKIE = 'pg_session';
+const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
+const PBKDF2_ITERATIONS = 100000;
+// D1 caps a single row (and therefore a BLOB) at 2,000,000 bytes. Uploads are
+// stored in D1, so keep a little headroom for the row's other columns.
+const MAX_IMAGE_BYTES = 1_800_000;
+const MAX_AVATAR_BYTES = 1_800_000;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const USERNAME_RE = /^[A-Za-z0-9_]{3,20}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/* ------------------------------------------------------------------ */
+/* Primitives                                                          */
+/* ------------------------------------------------------------------ */
+
+const utf8 = new TextEncoder();
+
+const toHex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+const fromHex = (hex) => {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+};
+
+function randomToken(bytes = 32) {
+  return toHex(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+async function derive(password, salt, iterations) {
+  const key = await crypto.subtle.importKey('raw', utf8.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    key,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const hash = await derive(password, salt, PBKDF2_ITERATIONS);
+  return { salt: toHex(salt), hash: toHex(hash) };
+}
+
+async function verifyPassword(password, saltHex, hashHex) {
+  try {
+    const expected = fromHex(hashHex);
+    const actual = await derive(password, fromHex(saltHex), PBKDF2_ITERATIONS);
+    if (expected.length !== actual.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i += 1) diff |= expected[i] ^ actual[i];
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+function parseCookies(header) {
+  const out = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      out[key] = part.slice(eq + 1).trim();
+    }
+  }
+  return out;
+}
+
+function clampText(value, max) {
+  return String(value ?? '').replace(/\u0000/g, '').trim().slice(0, max);
+}
+
+function toStringId(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function detectImage(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+  const head6 = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+  if (head6 === 'GIF87a' || head6 === 'GIF89a') return 'gif';
+  const riff = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  const webp = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+  if (riff === 'RIFF' && webp === 'WEBP') return 'webp';
+  return null;
+}
+
+const MIME_BY_EXT = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+
+function json(status, data, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...extraHeaders,
+    },
+  });
+}
+
+const sessionCookie = (token) =>
+  `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL / 1000}; SameSite=Lax`;
+const clearedCookie = () => `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`;
+
+async function readJson(request) {
+  try {
+    const data = await request.json();
+    return data && typeof data === 'object' ? data : {};
+  } catch {
+    throw new HttpError(400, 'Invalid request body.');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Data helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+const userRow = (env, id) => env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+const userByName = (env, username) =>
+  env.DB.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').bind(username).first();
+
+/** Uploaded keys live under /img/; seeded assets are already absolute paths. */
+function mediaUrl(value) {
+  if (!value) return null;
+  const text = String(value);
+  return text.startsWith('/') || text.startsWith('data:') || text.startsWith('http') ? text : `/img/${text}`;
+}
+
+function publicUser(row, viewerId) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name || row.username,
+    bio: row.bio || '',
+    avatar: mediaUrl(row.avatar),
+    createdAt: row.created_at,
+    isMe: viewerId === row.id,
+    isCreator: !!row.is_creator,
+  };
+}
+
+function postView(row) {
+  return {
+    id: row.id,
+    image: mediaUrl(row.image),
+    width: row.width || null,
+    height: row.height || null,
+    caption: row.caption || '',
+    createdAt: row.created_at,
+    author: {
+      id: row.user_id,
+      username: row.username,
+      displayName: row.display_name || row.username,
+      avatar: mediaUrl(row.avatar),
+      isCreator: !!row.is_creator,
+    },
+    likeCount: Number(row.like_count) || 0,
+    commentCount: Number(row.comment_count) || 0,
+    liked: !!row.liked,
+  };
+}
+
+const POST_SELECT = `
+  SELECT p.*, u.username, u.display_name, u.avatar, u.is_creator,
+    (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
+    (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+    EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked
+  FROM posts p JOIN users u ON u.id = p.user_id
+`;
+
+const CONV_SELECT = `
+  SELECT c.id, c.last_message_at,
+    CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
+    u.username, u.display_name, u.avatar, u.is_creator,
+    (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+    (SELECT sender_id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
+    (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at,
+    (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> ?
+       AND m.created_at > COALESCE((SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = ?), 0)) AS unread
+  FROM conversations c
+  JOIN users u ON u.id = CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END
+`;
+
+const convParams = (viewerId) => [viewerId, viewerId, viewerId, viewerId];
+
+function conversationView(row, viewerId) {
+  return {
+    id: row.id,
+    other: {
+      id: row.other_id,
+      username: row.username,
+      displayName: row.display_name || row.username,
+      avatar: mediaUrl(row.avatar),
+      isCreator: !!row.is_creator,
+    },
+    lastMessage: row.last_body
+      ? { body: row.last_body, createdAt: row.last_at, mine: row.last_sender === viewerId }
+      : null,
+    unread: Number(row.unread) || 0,
+    updatedAt: row.last_message_at,
+  };
+}
+
+async function conversationById(env, id, viewerId) {
+  const row = await env.DB.prepare(`${CONV_SELECT} WHERE c.id = ? AND (c.user_a = ? OR c.user_b = ?)`)
+    .bind(...convParams(viewerId), id, viewerId, viewerId)
+    .first();
+  return row ? conversationView(row, viewerId) : null;
+}
+
+const messageView = (row, viewerId) => ({
+  id: row.id,
+  conversationId: row.conversation_id,
+  senderId: row.sender_id,
+  body: row.body,
+  replyToId: row.reply_to_id || null,
+  editedAt: row.edited_at || null,
+  createdAt: row.created_at,
+  mine: row.sender_id === viewerId,
+});
+
+/* ------------------------------------------------------------------ */
+/* Sessions                                                            */
+/* ------------------------------------------------------------------ */
+
+async function currentUser(request, env) {
+  const token = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE];
+  if (!token) return { user: null };
+  const session = await env.DB.prepare('SELECT * FROM sessions WHERE token = ? AND expires_at > ?')
+    .bind(token, Date.now())
+    .first();
+  if (!session) return { user: null };
+  const user = await userRow(env, session.user_id);
+  return { user };
+}
+
+async function startSession(env, userId) {
+  const token = randomToken(32);
+  await env.DB.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .bind(token, userId, Date.now(), Date.now() + SESSION_TTL)
+    .run();
+  return token;
+}
+
+/* ------------------------------------------------------------------ */
+/* Uploads                                                             */
+/* ------------------------------------------------------------------ */
+
+async function saveUpload(env, file, prefix, maxBytes) {
+  if (!file || typeof file === 'string') throw new HttpError(400, 'Please choose an image.');
+  if (file.size > maxBytes) throw new HttpError(413, 'That image is too large. Please pick one under 1.8 MB.');
+  const buffer = new Uint8Array(await file.arrayBuffer());
+  const ext = detectImage(buffer);
+  if (!ext) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  const key = `${prefix}_${randomToken(8)}.${ext}`;
+  // Images live in D1 as a BLOB, so the deployment needs no R2 (no card).
+  await env.DB.prepare(
+    'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(key, MIME_BY_EXT[ext], buffer.byteLength, Date.now(), buffer)
+    .run();
+  return key;
+}
+
+async function removeUpload(env, key) {
+  if (!key) return;
+  const text = String(key);
+  if (text.startsWith('/') || text.startsWith('data:') || text.startsWith('http')) return;
+  try {
+    await env.DB.prepare('DELETE FROM uploads WHERE key = ?').bind(text).run();
+  } catch {
+    /* already gone */
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Handlers                                                            */
+/* ------------------------------------------------------------------ */
+
+async function signup(request, env) {
+  const body = await readJson(request);
+  const username = clampText(body.username, 20);
+  const email = clampText(body.email, 120).toLowerCase();
+  const password = String(body.password ?? '');
+  const displayName = clampText(body.displayName, 40) || username;
+
+  if (!USERNAME_RE.test(username)) throw new HttpError(400, 'Usernames use 3–20 letters, numbers or underscores.');
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Please enter a valid email address.');
+  if (password.length < 8) throw new HttpError(400, 'Passwords need at least 8 characters.');
+
+  if (await env.DB.prepare('SELECT 1 AS x FROM users WHERE username = ? COLLATE NOCASE').bind(username).first()) {
+    throw new HttpError(409, 'That username is already taken.');
+  }
+  if (await env.DB.prepare('SELECT 1 AS x FROM users WHERE email = ? COLLATE NOCASE').bind(email).first()) {
+    throw new HttpError(409, 'An account with that email already exists.');
+  }
+
+  const { salt, hash } = await hashPassword(password);
+  const result = await env.DB.prepare(
+    `INSERT INTO users (username, email, display_name, password_hash, password_salt, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(username, email, displayName, hash, salt, Date.now())
+    .run();
+
+  const id = result.meta.last_row_id;
+  const token = await startSession(env, id);
+  return json(201, { user: publicUser(await userRow(env, id), id) }, { 'set-cookie': sessionCookie(token) });
+}
+
+async function login(request, env) {
+  const body = await readJson(request);
+  const identifier = clampText(body.identifier, 120);
+  const password = String(body.password ?? '');
+  const row = await env.DB.prepare(
+    'SELECT * FROM users WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE',
+  )
+    .bind(identifier, identifier)
+    .first();
+  if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
+    throw new HttpError(401, 'Wrong username or password.');
+  }
+  const token = await startSession(env, row.id);
+  return json(200, { user: publicUser(row, row.id) }, { 'set-cookie': sessionCookie(token) });
+}
+
+async function logout(request, env) {
+  const token = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE];
+  if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+  return json(200, { ok: true }, { 'set-cookie': clearedCookie() });
+}
+
+async function me(_request, env, { user }) {
+  // Cloudflare Pages Functions cannot hold an SSE stream open, so the client
+  // polls here instead of probing /api/events and logging a 501.
+  if (!user) return json(200, { user: null, realtime: false });
+  return json(200, { user: publicUser(user, user.id), realtime: false });
+}
+
+async function forgot(request, env) {
+  const body = await readJson(request);
+  const email = clampText(body.email, 120).toLowerCase();
+  const row = await env.DB.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').bind(email).first();
+  if (!row) return json(200, { ok: true });
+  const token = randomToken(24);
+  await env.DB.prepare('UPDATE users SET reset_token = ?, reset_expires = ? WHERE id = ?')
+    .bind(token, Date.now() + 60 * 60 * 1000, row.id)
+    .run();
+  // No mail provider is wired up: the link is returned so the flow is usable.
+  return json(200, { ok: true, token, username: row.username });
+}
+
+async function reset(request, env) {
+  const body = await readJson(request);
+  const token = clampText(body.token, 128);
+  const password = String(body.password ?? '');
+  if (password.length < 8) throw new HttpError(400, 'Passwords need at least 8 characters.');
+  const row = await env.DB.prepare('SELECT * FROM users WHERE reset_token = ? AND reset_expires > ?')
+    .bind(token, Date.now())
+    .first();
+  if (!row) throw new HttpError(400, 'That reset link is invalid or has expired.');
+  const { salt, hash } = await hashPassword(password);
+  await env.DB.prepare(
+    'UPDATE users SET password_hash = ?, password_salt = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
+  )
+    .bind(hash, salt, row.id)
+    .run();
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.id).run();
+  const session = await startSession(env, row.id);
+  return json(200, { user: publicUser(await userRow(env, row.id), row.id) }, { 'set-cookie': sessionCookie(session) });
+}
+
+async function changePassword(request, env, { user }) {
+  const body = await readJson(request);
+  const current = String(body.currentPassword ?? '');
+  const next = String(body.newPassword ?? '');
+  if (!(await verifyPassword(current, user.password_salt, user.password_hash))) {
+    throw new HttpError(400, 'Your current password is not correct.');
+  }
+  if (next.length < 8) throw new HttpError(400, 'New passwords need at least 8 characters.');
+  const { salt, hash } = await hashPassword(next);
+  await env.DB.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?')
+    .bind(hash, salt, user.id)
+    .run();
+  return json(200, { ok: true });
+}
+
+async function updateProfile(request, env, { user }) {
+  const contentType = request.headers.get('content-type') || '';
+  let fields = {};
+  let avatarFile = null;
+
+  if (contentType.includes('multipart/form-data')) {
+    const form = await request.formData();
+    avatarFile = form.get('avatar');
+    for (const key of ['displayName', 'bio', 'removeAvatar']) {
+      const value = form.get(key);
+      if (typeof value === 'string') fields[key] = value;
+    }
+  } else {
+    fields = await readJson(request);
+  }
+
+  const displayName = 'displayName' in fields ? clampText(fields.displayName, 40) : user.display_name;
+  const bio = 'bio' in fields ? clampText(fields.bio, 200) : user.bio;
+
+  let avatar = user.avatar;
+  if (avatarFile && typeof avatarFile !== 'string' && avatarFile.size > 0) {
+    const saved = await saveUpload(env, avatarFile, 'av', MAX_AVATAR_BYTES);
+    if (user.avatar) await removeUpload(env, user.avatar);
+    avatar = saved;
+  } else if (String(fields.removeAvatar) === 'true') {
+    if (user.avatar) await removeUpload(env, user.avatar);
+    avatar = null;
+  }
+
+  await env.DB.prepare('UPDATE users SET display_name = ?, bio = ?, avatar = ? WHERE id = ?')
+    .bind(displayName || user.username, bio, avatar, user.id)
+    .run();
+  return json(200, { user: publicUser(await userRow(env, user.id), user.id) });
+}
+
+async function searchUsers(_request, env, { user, url }) {
+  const q = clampText(url.searchParams.get('q'), 40);
+  const rows = q
+    ? await env.DB.prepare(
+        `SELECT * FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ?
+         ORDER BY username LIMIT 20`,
+      )
+        .bind(`%${q}%`, `%${q}%`, user ? user.id : 0)
+        .all()
+    : await env.DB.prepare('SELECT * FROM users WHERE id <> ? ORDER BY id DESC LIMIT 20')
+        .bind(user ? user.id : 0)
+        .all();
+  return json(200, { users: await withRelation(env, rows.results || [], user ? user.id : null) });
+}
+
+async function getProfile(_request, env, { user, params }) {
+  const target = await userByName(env, params.username);
+  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  const viewer = user ? user.id : null;
+  const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC`)
+    .bind(viewer, target.id)
+    .all();
+  const posts = (rows.results || []).map(postView);
+  return json(200, {
+    user: { ...publicUser(target, viewer), relation: await relationBetween(env, viewer, target.id) },
+    postCount: posts.length,
+    friends: await friendCount(env, target.id),
+    posts,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Friends                                                             */
+/* ------------------------------------------------------------------ */
+
+/** The viewer's relationship to someone: self | none | outgoing | incoming | friends. */
+async function relationBetween(env, viewerId, targetId) {
+  if (!viewerId) return 'none';
+  if (viewerId === targetId) return 'self';
+  const row = await env.DB.prepare(
+    `SELECT requester_id, status FROM friendships
+     WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+  )
+    .bind(viewerId, targetId, targetId, viewerId)
+    .first();
+  if (!row) return 'none';
+  if (row.status === 'accepted') return 'friends';
+  return row.requester_id === viewerId ? 'outgoing' : 'incoming';
+}
+
+async function friendCount(env, userId) {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM friendships
+     WHERE status = 'accepted' AND (requester_id = ? OR addressee_id = ?)`,
+  )
+    .bind(userId, userId)
+    .first();
+  return Number(row.n) || 0;
+}
+
+/** Decorate a list of user rows with the viewer's relation to each. */
+async function withRelation(env, rows, viewer) {
+  const viewerId = viewer && typeof viewer === 'object' ? viewer.id : viewer;
+  const map = new Map();
+  if (viewerId) {
+    const rels = await env.DB.prepare(
+      `SELECT requester_id, addressee_id, status FROM friendships
+       WHERE requester_id = ? OR addressee_id = ?`,
+    )
+      .bind(viewerId, viewerId)
+      .all();
+    for (const r of rels.results || []) {
+      const other = r.requester_id === viewerId ? r.addressee_id : r.requester_id;
+      map.set(other, r.status === 'accepted' ? 'friends' : r.requester_id === viewerId ? 'outgoing' : 'incoming');
+    }
+  }
+  return rows.map((row) => ({
+    ...publicUser(row, viewerId),
+    relation: !viewerId ? 'none' : row.id === viewerId ? 'self' : map.get(row.id) || 'none',
+  }));
+}
+
+/**
+ * Send a friend request, or accept one that is already waiting. Returns the
+ * viewer's new relationship and the target's friend count.
+ */
+async function addFriend(_request, env, { user, params }) {
+  const target = await userByName(env, params.username);
+  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  if (target.id === user.id) throw new HttpError(400, 'You cannot add yourself.');
+
+  const existing = await env.DB.prepare(
+    `SELECT requester_id, status FROM friendships
+     WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+  )
+    .bind(user.id, target.id, target.id, user.id)
+    .first();
+
+  if (!existing) {
+    await env.DB.prepare(
+      'INSERT INTO friendships (requester_id, addressee_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind(user.id, target.id, 'pending', Date.now(), Date.now())
+      .run();
+    await notify(env, target.id, user.id, 'friend_request');
+  } else if (existing.status === 'pending' && existing.requester_id === target.id) {
+    await env.DB.prepare('UPDATE friendships SET status = ?, updated_at = ? WHERE requester_id = ? AND addressee_id = ?')
+      .bind('accepted', Date.now(), target.id, user.id)
+      .run();
+    await env.DB.prepare(`DELETE FROM notifications WHERE user_id = ? AND actor_id = ? AND type = 'friend_request'`)
+      .bind(user.id, target.id)
+      .run();
+    await notify(env, target.id, user.id, 'friend_accept');
+  }
+
+  return json(200, {
+    relation: await relationBetween(env, user.id, target.id),
+    friends: await friendCount(env, target.id),
+  });
+}
+
+/** Remove any friendship or pending request between the viewer and someone. */
+async function removeFriend(_request, env, { user, params }) {
+  const target = await userByName(env, params.username);
+  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  await env.DB.prepare(
+    `DELETE FROM friendships
+     WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+  )
+    .bind(user.id, target.id, target.id, user.id)
+    .run();
+  await env.DB.prepare(
+    `DELETE FROM notifications
+     WHERE type IN ('friend_request', 'friend_accept')
+       AND ((user_id = ? AND actor_id = ?) OR (user_id = ? AND actor_id = ?))`,
+  )
+    .bind(user.id, target.id, target.id, user.id)
+    .run();
+  return json(200, { relation: 'none', friends: await friendCount(env, target.id) });
+}
+
+async function listFriends(_request, env, { user, params }) {
+  const target = await userByName(env, params.username);
+  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  const rows = await env.DB.prepare(
+    `SELECT u.* FROM friendships f JOIN users u
+       ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
+     WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
+     ORDER BY f.updated_at DESC LIMIT 500`,
+  )
+    .bind(target.id, target.id, target.id)
+    .all();
+  return json(200, { users: await withRelation(env, rows.results || [], user ? user.id : null) });
+}
+
+/** Pending friend requests aimed at the signed-in user. */
+async function listFriendRequests(_request, env, { user }) {
+  const rows = await env.DB.prepare(
+    `SELECT u.* FROM friendships f JOIN users u ON u.id = f.requester_id
+     WHERE f.addressee_id = ? AND f.status = 'pending'
+     ORDER BY f.created_at DESC LIMIT 200`,
+  )
+    .bind(user.id)
+    .all();
+  return json(200, { users: await withRelation(env, rows.results || [], user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Notifications                                                       */
+/* ------------------------------------------------------------------ */
+
+const NOTIF_SELECT = `
+  SELECT n.*, u.username, u.display_name, u.avatar, u.is_creator,
+         p.image AS post_image, p.caption AS post_caption
+  FROM notifications n
+  JOIN users u ON u.id = n.actor_id
+  LEFT JOIN posts p ON p.id = n.post_id
+`;
+
+function notificationView(row) {
+  return {
+    id: row.id,
+    type: row.type,
+    createdAt: row.created_at,
+    read: !!row.read_at,
+    body: row.body || '',
+    post: row.post_id ? { id: row.post_id, image: mediaUrl(row.post_image), caption: row.post_caption || '' } : null,
+    actor: {
+      id: row.actor_id,
+      username: row.username,
+      displayName: row.display_name || row.username,
+      avatar: mediaUrl(row.avatar),
+      isCreator: !!row.is_creator,
+    },
+  };
+}
+
+/** Record an activity for someone. Realtime on Pages is poll-based. */
+async function notify(env, userId, actorId, type, { postId = null, commentId = null, body = null } = {}) {
+  if (!userId || !actorId || userId === actorId) return;
+  await env.DB.prepare(
+    `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, body, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(userId, actorId, type, postId, commentId, body, Date.now())
+    .run();
+}
+
+async function listNotifications(_request, env, { user }) {
+  const rows = await env.DB.prepare(`${NOTIF_SELECT} WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 100`)
+    .bind(user.id)
+    .all();
+  const unread = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL')
+    .bind(user.id)
+    .first();
+  return json(200, { notifications: (rows.results || []).map(notificationView), unread: Number(unread.n) || 0 });
+}
+
+async function markNotificationsRead(_request, env, { user }) {
+  await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
+    .bind(Date.now(), user.id)
+    .run();
+  return json(200, { unread: 0 });
+}
+
+async function listPosts(_request, env, { user, url }) {
+  const before = toStringId(url.searchParams.get('before'));
+  const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
+  const viewer = user ? user.id : null;
+  const rows = before
+    ? await env.DB.prepare(`${POST_SELECT} WHERE p.id < ? ORDER BY p.id DESC LIMIT ?`).bind(viewer, before, limit).all()
+    : await env.DB.prepare(`${POST_SELECT} ORDER BY p.id DESC LIMIT ?`).bind(viewer, limit).all();
+  const posts = (rows.results || []).map(postView);
+  const nextBefore = posts.length === limit ? posts[posts.length - 1].id : null;
+  return json(200, { posts, nextBefore });
+}
+
+async function getPost(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user ? user.id : null, id).first();
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  return json(200, { post: postView(row) });
+}
+
+async function createPost(request, env, { user }) {
+  const contentType = request.headers.get('content-type') || '';
+  let image;
+  let caption;
+  let width;
+  let height;
+
+  if (contentType.includes('application/json')) {
+    // Text-only note: no image, caption is required.
+    const body = await request.json().catch(() => ({}));
+    caption = clampText(body.caption ?? body.note ?? body.body, 280);
+    if (!caption) throw new HttpError(400, 'A note cannot be empty.');
+    image = '';
+    width = null;
+    height = null;
+  } else if (contentType.includes('multipart/form-data')) {
+    const form = await request.formData();
+    const file = form.get('image');
+    image = await saveUpload(env, file, 'post', MAX_IMAGE_BYTES);
+    caption = clampText(form.get('caption'), 500);
+    width = Number(form.get('width')) || null;
+    height = Number(form.get('height')) || null;
+  } else {
+    throw new HttpError(400, 'Expected an upload.');
+  }
+
+  const result = await env.DB.prepare(
+    'INSERT INTO posts (user_id, image, width, height, caption, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  )
+    .bind(user.id, image, width, height, caption, Date.now())
+    .run();
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, result.meta.last_row_id).first();
+  return json(201, { post: postView(row) });
+}
+
+async function deletePost(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT * FROM posts WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+  await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
+  await removeUpload(env, row.image);
+  return json(200, { ok: true });
+}
+
+async function updatePost(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT * FROM posts WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+
+  const contentType = request.headers.get('content-type') || '';
+  let caption = row.caption || '';
+  let image = row.image;
+  let width = row.width;
+  let height = row.height;
+  let replaced = null;
+
+  if (contentType.includes('multipart/form-data')) {
+    const form = await request.formData();
+    const file = form.get('image');
+    if (file && typeof file !== 'string' && file.size > 0) {
+      replaced = await saveUpload(env, file, 'post', MAX_IMAGE_BYTES);
+      image = replaced;
+      width = Number(form.get('width')) || null;
+      height = Number(form.get('height')) || null;
+    }
+    if (form.has('caption')) caption = clampText(form.get('caption'), 500);
+  } else {
+    const body = await readJson(request);
+    if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
+  }
+
+  if (!image && !caption) throw new HttpError(400, 'A note cannot be empty.');
+
+  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, caption = ? WHERE id = ?')
+    .bind(image, width, height, caption, id)
+    .run();
+  if (replaced) await removeUpload(env, row.image);
+
+  const updated = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, id).first();
+  return json(200, { post: postView(updated) });
+}
+
+async function toggleLike(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const existing = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE post_id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first();
+  if (existing) {
+    await env.DB.prepare('DELETE FROM likes WHERE post_id = ? AND user_id = ?').bind(id, user.id).run();
+    await env.DB.prepare(`DELETE FROM notifications WHERE type = 'like' AND actor_id = ? AND post_id = ?`)
+      .bind(user.id, id)
+      .run();
+  } else {
+    await env.DB.prepare('INSERT INTO likes (post_id, user_id, created_at) VALUES (?, ?, ?)')
+      .bind(id, user.id, Date.now())
+      .run();
+    await env.DB.prepare(`DELETE FROM notifications WHERE type = 'like' AND actor_id = ? AND post_id = ?`)
+      .bind(user.id, id)
+      .run();
+    await notify(env, post.user_id, user.id, 'like', { postId: id });
+  }
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').bind(id).first();
+  return json(200, { liked: !existing, likeCount: Number(count.n) });
+}
+
+async function listComments(_request, env, { params }) {
+  const id = toStringId(params.id);
+  const rows = await env.DB.prepare(
+    `SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator
+     FROM comments c JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id ASC`,
+  )
+    .bind(id)
+    .all();
+  return json(200, {
+    comments: (rows.results || []).map((c) => ({
+      id: c.id,
+      postId: c.post_id,
+      body: c.body,
+      createdAt: c.created_at,
+      author: {
+        id: c.user_id,
+        username: c.username,
+        displayName: c.display_name || c.username,
+        avatar: mediaUrl(c.avatar),
+        isCreator: !!c.is_creator,
+      },
+    })),
+  });
+}
+
+async function addComment(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const body = await readJson(request);
+  const text = clampText(body.body, 500);
+  if (!text) throw new HttpError(400, 'A comment cannot be empty.');
+  const result = await env.DB.prepare(
+    'INSERT INTO comments (post_id, user_id, body, created_at) VALUES (?, ?, ?, ?)',
+  )
+    .bind(id, user.id, text, Date.now())
+    .run();
+  await notify(env, post.user_id, user.id, 'comment', { postId: id, commentId: result.meta.last_row_id, body: text });
+  const row = await env.DB.prepare(
+    `SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator
+     FROM comments c JOIN users u ON u.id = c.user_id WHERE c.id = ?`,
+  )
+    .bind(result.meta.last_row_id)
+    .first();
+  return json(201, {
+    comment: {
+      id: row.id,
+      postId: row.post_id,
+      body: row.body,
+      createdAt: row.created_at,
+      author: {
+        id: row.user_id,
+        username: row.username,
+        displayName: row.display_name || row.username,
+        avatar: mediaUrl(row.avatar),
+        isCreator: !!row.is_creator,
+      },
+    },
+  });
+}
+
+async function deleteComment(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare(
+    'SELECT c.*, p.user_id AS post_owner FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.id = ?',
+  )
+    .bind(id)
+    .first();
+  if (!row) throw new HttpError(404, 'That comment is gone.');
+  if (row.user_id !== user.id && row.post_owner !== user.id) {
+    throw new HttpError(403, 'You cannot remove that comment.');
+  }
+  await env.DB.prepare('DELETE FROM comments WHERE id = ?').bind(id).run();
+  return json(200, { ok: true });
+}
+
+async function listConversations(_request, env, { user }) {
+  const rows = await env.DB.prepare(`${CONV_SELECT} WHERE c.user_a = ? OR c.user_b = ? ORDER BY c.last_message_at DESC`)
+    .bind(...convParams(user.id), user.id, user.id)
+    .all();
+  return json(200, { conversations: (rows.results || []).map((r) => conversationView(r, user.id)) });
+}
+
+async function openConversation(request, env, { user }) {
+  const body = await readJson(request);
+  const username = clampText(body.username, 20);
+  const other = await userByName(env, username);
+  if (!other) throw new HttpError(404, 'No user with that name.');
+  if (other.id === user.id) throw new HttpError(400, 'You cannot message yourself.');
+  const a = Math.min(user.id, other.id);
+  const b = Math.max(user.id, other.id);
+  let row = await env.DB.prepare('SELECT id FROM conversations WHERE user_a = ? AND user_b = ?').bind(a, b).first();
+  if (!row) {
+    const created = await env.DB.prepare(
+      'INSERT INTO conversations (user_a, user_b, created_at, last_message_at) VALUES (?, ?, ?, ?)',
+    )
+      .bind(a, b, Date.now(), Date.now())
+      .run();
+    row = { id: created.meta.last_row_id };
+  }
+  return json(200, { conversation: await conversationById(env, row.id, user.id) });
+}
+
+async function listMessages(_request, env, { user, params, url }) {
+  const id = toStringId(params.id);
+  const conv = await conversationById(env, id, user.id);
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const before = toStringId(url.searchParams.get('before'));
+  const since = toStringId(url.searchParams.get('since'));
+  const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+  let rows;
+  let nextBefore = null;
+  if (since) {
+    rows = await env.DB.prepare(
+      'SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
+    )
+      .bind(id, since, limit)
+      .all();
+  } else if (before) {
+    rows = await env.DB.prepare(
+      'SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?',
+    )
+      .bind(id, before, limit)
+      .all();
+    (rows.results || []).reverse();
+    nextBefore = rows.results?.length === limit ? rows.results[0].id : null;
+  } else {
+    rows = await env.DB.prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?')
+      .bind(id, limit)
+      .all();
+    (rows.results || []).reverse();
+    nextBefore = rows.results?.length === limit ? rows.results[0].id : null;
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
+     ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
+  )
+    .bind(id, user.id, Date.now())
+    .run();
+
+  return json(200, {
+    conversation: conv,
+    messages: (rows.results || []).map((r) => messageView(r, user.id)),
+    nextBefore,
+  });
+}
+
+async function sendMessage(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT * FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const body = await readJson(request);
+  const text = clampText(body.body, 2000);
+  if (!text) throw new HttpError(400, 'A message cannot be empty.');
+  let replyTo = null;
+  const replyToId = toStringId(body.replyTo);
+  if (replyToId) {
+    const target = await env.DB.prepare('SELECT id FROM messages WHERE id = ? AND conversation_id = ?')
+      .bind(replyToId, id)
+      .first();
+    if (target) replyTo = target.id;
+  }
+  const created = await env.DB.prepare(
+    'INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, created_at) VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(id, user.id, text, replyTo, Date.now())
+    .run();
+  const row = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(created.meta.last_row_id).first();
+  await env.DB.prepare('UPDATE conversations SET last_message_at = ? WHERE id = ?').bind(row.created_at, id).run();
+  await env.DB.prepare(
+    `INSERT INTO reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
+     ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
+  )
+    .bind(id, user.id, Date.now())
+    .run();
+  return json(201, { message: messageView(row, user.id) });
+}
+
+async function markRead(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  await env.DB.prepare(
+    `INSERT INTO reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
+     ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
+  )
+    .bind(id, user.id, Date.now())
+    .run();
+  return json(200, { ok: true });
+}
+
+async function editMessage(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That message is gone.');
+  if (row.sender_id !== user.id) throw new HttpError(403, 'That is not your message.');
+  const body = await readJson(request);
+  const text = clampText(body.body, 2000);
+  if (!text) throw new HttpError(400, 'A message cannot be empty.');
+  await env.DB.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?')
+    .bind(text, Date.now(), id)
+    .run();
+  const updated = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
+  return json(200, { message: messageView(updated, user.id) });
+}
+
+async function deleteMessage(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That message is gone.');
+  if (row.sender_id !== user.id) throw new HttpError(403, 'That is not your message.');
+  await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(id).run();
+  await touchConversation(env, row.conversation_id);
+  return json(200, { ok: true });
+}
+
+async function deleteMessages(request, env, { user }) {
+  const body = await readJson(request);
+  const ids = Array.isArray(body.ids)
+    ? [...new Set(body.ids.map((value) => Number(value)).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 200)
+    : [];
+  if (!ids.length) throw new HttpError(400, 'Nothing to delete.');
+  const marks = ids.map(() => '?').join(',');
+  const rows = await env.DB.prepare(`SELECT id, conversation_id, sender_id FROM messages WHERE id IN (${marks})`)
+    .bind(...ids)
+    .all();
+  const mine = (rows.results || []).filter((row) => row.sender_id === user.id);
+  if (!mine.length) throw new HttpError(403, 'You can only delete your own messages.');
+  const ownIds = mine.map((row) => row.id);
+  await env.DB.prepare(`DELETE FROM messages WHERE id IN (${ownIds.map(() => '?').join(',')})`)
+    .bind(...ownIds)
+    .run();
+  for (const conversationId of new Set(mine.map((row) => row.conversation_id))) {
+    await touchConversation(env, conversationId);
+  }
+  return json(200, { deleted: ownIds });
+}
+
+async function deleteConversation(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  await env.DB.prepare('DELETE FROM messages WHERE conversation_id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM reads WHERE conversation_id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM conversations WHERE id = ?').bind(id).run();
+  return json(200, { ok: true });
+}
+
+/** Keep a conversation's ordering timestamp in step after messages change. */
+async function touchConversation(env, conversationId) {
+  const last = await env.DB.prepare('SELECT created_at FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(conversationId)
+    .first();
+  if (last) {
+    await env.DB.prepare('UPDATE conversations SET last_message_at = ? WHERE id = ?')
+      .bind(last.created_at, conversationId)
+      .run();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Router                                                              */
+/* ------------------------------------------------------------------ */
+
+const routes = [
+  ['POST', /^\/api\/auth\/signup$/, false, signup],
+  ['POST', /^\/api\/auth\/login$/, false, login],
+  ['POST', /^\/api\/auth\/logout$/, false, logout],
+  ['GET', /^\/api\/auth\/me$/, false, me],
+  ['POST', /^\/api\/auth\/forgot$/, false, forgot],
+  ['POST', /^\/api\/auth\/reset$/, false, reset],
+  ['POST', /^\/api\/auth\/password$/, true, changePassword],
+  ['PATCH', /^\/api\/me$/, true, updateProfile],
+  ['GET', /^\/api\/users$/, false, searchUsers],
+  ['POST', /^\/api\/users\/([^/]+)\/friend$/, true, addFriend],
+  ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],
+  ['GET', /^\/api\/users\/([^/]+)\/friends$/, false, listFriends],
+  ['GET', /^\/api\/users\/([^/]+)$/, false, getProfile],
+  ['GET', /^\/api\/posts$/, false, listPosts],
+  ['POST', /^\/api\/posts$/, true, createPost],
+  ['GET', /^\/api\/posts\/(\d+)$/, false, getPost],
+  ['PATCH', /^\/api\/posts\/(\d+)$/, true, updatePost],
+  ['DELETE', /^\/api\/posts\/(\d+)$/, true, deletePost],
+  ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
+  ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
+  ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
+  ['DELETE', /^\/api\/comments\/(\d+)$/, true, deleteComment],
+  ['GET', /^\/api\/conversations$/, true, listConversations],
+  ['POST', /^\/api\/conversations$/, true, openConversation],
+  ['DELETE', /^\/api\/conversations\/(\d+)$/, true, deleteConversation],
+  ['GET', /^\/api\/conversations\/(\d+)\/messages$/, true, listMessages],
+  ['POST', /^\/api\/conversations\/(\d+)\/messages$/, true, sendMessage],
+  ['POST', /^\/api\/conversations\/(\d+)\/read$/, true, markRead],
+  ['POST', /^\/api\/messages\/delete$/, true, deleteMessages],
+  ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
+  ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
+  ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
+  ['GET', /^\/api\/notifications$/, true, listNotifications],
+  ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
+];
+
+const PARAM_KEYS = {
+  getProfile: ['username'],
+  addFriend: ['username'],
+  removeFriend: ['username'],
+  listFriends: ['username'],
+  getPost: ['id'],
+  deletePost: ['id'],
+  updatePost: ['id'],
+  toggleLike: ['id'],
+  listComments: ['id'],
+  addComment: ['id'],
+  deleteComment: ['id'],
+  listMessages: ['id'],
+  sendMessage: ['id'],
+  markRead: ['id'],
+  deleteConversation: ['id'],
+  editMessage: ['id'],
+  deleteMessage: ['id'],
+};
+
+async function route(request, env) {
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+
+  // Real-time streaming is not available on Pages Functions; the client falls
+  // back to polling when this responds with 501.
+  if (pathname === '/api/events') {
+    return json(501, { error: 'Streaming is not available on this deployment.' });
+  }
+
+  const { user } = await currentUser(request, env);
+
+  for (const [method, pattern, needsAuth, handler] of routes) {
+    if (request.method !== method) continue;
+    const match = pattern.exec(pathname);
+    if (!match) continue;
+    if (needsAuth && !user) return json(401, { error: 'Please sign in first.' });
+    const keys = PARAM_KEYS[handler.name] || [];
+    const params = {};
+    keys.forEach((key, i) => {
+      params[key] = match[i + 1];
+    });
+    return handler(request, env, { user, params, url });
+  }
+
+  return json(404, { error: 'Not found.' });
+}
+
+export async function onRequest(context) {
+  const { request, env } = context;
+  try {
+    return await route(request, env);
+  } catch (error) {
+    if (error instanceof HttpError) return json(error.status, { error: error.message });
+    console.error('[pixelgram] api error:', error);
+    return json(500, { error: 'Something went wrong on our side.' });
+  }
+}

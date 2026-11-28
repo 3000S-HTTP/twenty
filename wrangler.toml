@@ -1,0 +1,21 @@
+name = "twenty-20"
+compatibility_date = "2025-06-01"
+pages_build_output_dir = "public"
+
+# ---------------------------------------------------------------------------
+# Cloudflare Pages deploy. Run these once before your first deploy:
+#
+#   npx wrangler d1 create twenty
+#     -> copy the printed database_id into the binding below
+#   npx wrangler d1 execute twenty --remote --file=schema.sql
+#
+# Then deploy with:  npx wrangler pages deploy
+#
+# Images are stored in D1 too, so no R2 bucket (and no card) is needed.
+# `install-pages.ps1` does all of the above automatically.
+# ---------------------------------------------------------------------------
+
+[[d1_databases]]
+binding = "DB"
+database_name = "twenty"
+database_id = "94655c43-84de-436b-b5bc-a785d71a3343"

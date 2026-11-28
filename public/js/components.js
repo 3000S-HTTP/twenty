@@ -1,0 +1,288 @@
+import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge } from './ui.js';
+import { api } from './api.js';
+import { state, setUser } from './store.js';
+import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
+import { t } from './i18n.js';
+
+/** A compact row describing a user, used in search results and pickers. */
+export function userRow(user, { action } = {}) {
+  return el('div', { class: 'user-row frame' },
+    avatar(user, 46),
+    el('div', { class: 'who' },
+      el('span', { class: 'name-row' },
+        el('a', { href: `#/u/${encodeURIComponent(user.username)}`, class: 'name', text: user.displayName || user.username }),
+        creatorBadge(user),
+      ),
+      el('span', { class: 'handle', text: `@${user.username}` }),
+    ),
+    el('div', { class: 'spacer' }),
+    action || null,
+  );
+}
+
+/** A modal that lets the signed-in user search for someone and start a chat. */
+export function openUserPicker(onPick) {
+  return openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('search', 'sm'), ' ', t('messages.findPeople')),
+      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close')),
+    ));
+    const input = el('input', { type: 'search', placeholder: t('messages.searchPlaceholder'), 'aria-label': t('messages.searchAria') });
+    const results = el('div', { class: 'user-list', style: { marginTop: '1rem', minHeight: '3rem' } });
+    box.append(el('div', { class: 'search-field' }, icon('search'), input), results);
+
+    let latest = 0;
+    async function search() {
+      const token = ++latest;
+      clear(results);
+      results.appendChild(spinner());
+      try {
+        const { users } = await api.searchUsers(input.value.trim());
+        if (token !== latest) return;
+        clear(results);
+        const list = users.filter((u) => u.id !== state.user?.id);
+        if (!list.length) {
+          results.appendChild(el('p', { class: 'muted', style: { padding: '.5rem' }, text: t('messages.noPeople') }));
+          return;
+        }
+        for (const user of list) {
+          results.appendChild(userRow(user, {
+            action: el('button', {
+              class: 'btn sm btn-primary', type: 'button',
+              onClick: () => { close(); onPick(user); },
+            }, t('profile.message')),
+          }));
+        }
+      } catch (error) {
+        if (token !== latest) return;
+        clear(results);
+        results.appendChild(el('p', { class: 'muted', text: error.message }));
+      }
+    }
+    input.addEventListener('input', () => setTimeout(search, 180));
+    search();
+  });
+}
+
+/**
+ * A friend control that reflects every relationship state: add, requested
+ * (click to cancel), accept an incoming request, or unfriend.
+ */
+export function friendButton(user, { size = 'sm', onChange } = {}) {
+  let relation = user.relation || 'none';
+  const btn = el('button', { class: `btn friend-btn${size === 'sm' ? ' sm' : ''}`, type: 'button' });
+  const paint = () => {
+    const friends = relation === 'friends';
+    const outgoing = relation === 'outgoing';
+    const incoming = relation === 'incoming';
+    btn.classList.toggle('btn-primary', relation === 'none' || incoming);
+    btn.classList.toggle('btn-ghost', friends || outgoing);
+    btn.dataset.relation = relation;
+    btn.setAttribute('aria-pressed', String(friends));
+    btn.replaceChildren(
+      icon(friends || outgoing || incoming ? 'check' : 'plus', 'sm'),
+      el('span', {
+        text: friends ? t('friends.friends')
+          : outgoing ? t('friends.requested')
+            : incoming ? t('friends.accept')
+              : t('friends.add'),
+      }),
+    );
+  };
+  paint();
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const removing = relation === 'friends' || relation === 'outgoing';
+      const result = removing ? await api.removeFriend(user.username) : await api.addFriend(user.username);
+      relation = result.relation;
+      user.relation = relation;
+      paint();
+      onChange?.(result);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return btn;
+}
+
+/** Modal listing someone's friends. */
+export function openFriendsList(username) {
+  return openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('people', 'sm'), ' ', t('profile.friendsTitle')),
+      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close')),
+    ));
+    const results = el('div', { class: 'user-list', style: { marginTop: '1rem', minHeight: '3rem' } });
+    box.appendChild(results);
+    results.appendChild(spinner());
+    // Following a name link navigates away, so dismiss the modal with it.
+    results.addEventListener('click', (event) => {
+      if (event.target.closest('a')) close();
+    });
+
+    (async () => {
+      try {
+        const data = await api.friends(username);
+        clear(results);
+        const users = (data.users || []).filter((u) => !u.isMe);
+        if (!users.length) {
+          results.appendChild(el('p', { class: 'muted', style: { padding: '.5rem' }, text: t('profile.noFriends') }));
+          return;
+        }
+        for (const user of users) results.appendChild(userRow(user, { action: friendButton(user) }));
+      } catch (error) {
+        clear(results);
+        results.appendChild(el('p', { class: 'muted', text: error.message }));
+      }
+    })();
+  });
+}
+
+/** Modal for editing the current user's profile and password. */
+export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
+  return openModal((box, close) => {
+    let tab = initialTab === 'password' ? 'password' : 'profile';
+    const body = el('div');
+
+    const paint = () => {
+      clear(box);
+      box.appendChild(el('div', { class: 'modal-head' },
+        el('h2', {}, icon('pencil', 'sm'), ' ', t('comp.editProfile')),
+        el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close')),
+      ));
+      box.appendChild(el('div', { class: 'tabs' },
+        el('button', { type: 'button', class: tab === 'profile' ? 'active' : '', onClick: () => { tab = 'profile'; paint(); } }, t('comp.profileTab')),
+        el('button', { type: 'button', class: tab === 'password' ? 'active' : '', onClick: () => { tab = 'password'; paint(); } }, t('comp.passwordTab')),
+      ));
+      box.appendChild(body);
+      if (tab === 'profile') renderProfileForm(); else renderPasswordForm();
+    };
+
+    // ---- profile tab ----
+    function renderProfileForm() {
+      clear(body);
+      const user = state.user;
+      let avatarFile = null;
+      let previewUrl = user.avatar;
+
+      const preview = el('span', { class: 'avatar', style: { '--av-size': '72px' } });
+      const paintAvatar = () => {
+        clear(preview);
+        preview.classList.remove('is-fallback');
+        if (previewUrl) preview.appendChild(el('img', { src: previewUrl, alt: '' }));
+        else { preview.classList.add('is-fallback'); preview.textContent = user.username[0]; }
+      };
+      paintAvatar();
+
+      const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files[0];
+        if (!file) return;
+        try {
+          const { blob } = await optimizeImage(file);
+          if (blob.size > MAX_UPLOAD_BYTES) {
+            toast(t('create.tooLarge'), 'error');
+            return;
+          }
+          avatarFile = new File([blob], 'avatar.' + (blob.type.split('/')[1] || 'jpg'), { type: blob.type });
+          previewUrl = URL.createObjectURL(blob);
+          paintAvatar();
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      });
+
+      const displayInput = el('input', { type: 'text', value: user.displayName, maxlength: '40', placeholder: t('comp.displayName') });
+      const bioInput = el('textarea', { maxlength: '200', placeholder: t('comp.bioPlaceholder') });
+      bioInput.value = user.bio || '';
+
+      const errorBox = el('div');
+      const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('action.save'));
+
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = t('action.saving');
+        const form = new FormData();
+        form.append('displayName', displayInput.value);
+        form.append('bio', bioInput.value);
+        if (avatarFile) form.append('avatar', avatarFile);
+        try {
+          const { user: updated } = await api.updateProfile(form);
+          setUser(updated);
+          toast(t('comp.profileUpdated'), 'success');
+          close();
+          onSaved?.(updated);
+        } catch (error) {
+          errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+          saveBtn.disabled = false;
+          saveBtn.textContent = t('action.save');
+        }
+      });
+
+      const removeBtn = user.avatar ? el('button', {
+        class: 'btn sm btn-ghost', type: 'button',
+        onClick: async () => {
+          try {
+            const form = new FormData();
+            form.append('removeAvatar', 'true');
+            const { user: updated } = await api.updateProfile(form);
+            setUser(updated);
+            previewUrl = null;
+            paintAvatar();
+            toast(t('comp.photoRemoved'), 'success');
+            onSaved?.(updated);
+          } catch (error) { toast(error.message, 'error'); }
+        },
+      }, t('comp.removePhoto')) : null;
+
+      body.append(
+        el('div', { class: 'row', style: { marginBottom: '1rem' } },
+          preview,
+          el('div', { class: 'stack', style: { gap: '.4rem' } },
+            el('button', { class: 'btn sm', type: 'button', onClick: () => fileInput.click() }, icon('image', 'sm'), t('comp.changePhoto')),
+            removeBtn,
+          ),
+          fileInput,
+        ),
+        el('div', { class: 'field' }, el('label', { text: t('comp.displayName') }), displayInput),
+        el('div', { class: 'field' }, el('label', { text: t('comp.bio') }), bioInput),
+        errorBox,
+        el('div', { class: 'modal-actions' }, saveBtn),
+      );
+    }
+
+    // ---- password tab ----
+    function renderPasswordForm() {
+      clear(body);
+      const current = el('input', { type: 'password', autocomplete: 'current-password' });
+      const next = el('input', { type: 'password', autocomplete: 'new-password' });
+      const errorBox = el('div');
+      const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('comp.updatePassword'));
+      saveBtn.addEventListener('click', async () => {
+        errorBox.replaceChildren();
+        saveBtn.disabled = true;
+        try {
+          await api.changePassword({ currentPassword: current.value, newPassword: next.value });
+          toast(t('comp.passwordChanged'), 'success');
+          close();
+        } catch (error) {
+          errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+      body.append(
+        el('div', { class: 'field' }, el('label', { text: t('comp.currentPassword') }), current),
+        el('div', { class: 'field' }, el('label', { text: t('comp.newPassword') }), next, el('span', { class: 'hint', text: t('comp.passwordHint') })),
+        errorBox,
+        el('div', { class: 'modal-actions' }, saveBtn),
+      );
+    }
+
+    paint();
+  });
+}

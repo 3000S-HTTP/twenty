@@ -1,0 +1,255 @@
+import { api } from './api.js';
+import { el, icon, clear } from './ui.js';
+import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
+import { startRealtime } from './realtime.js';
+import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
+import { initTheme } from './theme.js';
+import { renderAuth } from './views/auth.js';
+import { renderFeed } from './views/feed.js';
+import { renderCreate } from './views/create.js';
+import { renderMessages } from './views/messages.js';
+import { renderProfile } from './views/profile.js';
+import { renderPost } from './views/post.js';
+import { renderSettings } from './views/settings.js';
+import { renderFriends } from './views/friends.js';
+import { renderNotifications } from './views/notifications.js';
+import { renderNotFound } from './views/notfound.js';
+
+const app = document.getElementById('app');
+
+const NAV = [
+  { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
+  { path: '/settings', labelKey: 'nav.settings', icon: 'gear', isActive: (p) => p.startsWith('/settings') },
+  { path: '/create', labelKey: 'nav.create', icon: 'plus', isActive: (p) => p.startsWith('/create') },
+  { path: '/messages', labelKey: 'nav.messages', icon: 'chat', isActive: (p) => p.startsWith('/messages'), badge: true },
+  { path: '/profile', labelKey: 'nav.profile', icon: 'user', isActive: (p) => p.startsWith('/u/') || p.startsWith('/profile'), profile: true },
+];
+
+const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
+
+let shellNavRefs = [];
+let notifBadgeEl = null;
+let currentPath = '/';
+let stopRealtime = null;
+let forceShell = false;
+
+function parseHash() {
+  const raw = (location.hash || '').replace(/^#/, '') || '/';
+  const [pathPart, queryPart] = raw.split('?');
+  const path = pathPart.startsWith('/') ? pathPart : `/${pathPart}`;
+  return { path, parts: path.split('/').filter(Boolean), query: new URLSearchParams(queryPart || '') };
+}
+
+function buildNav(container) {
+  const refs = [];
+  for (const item of NAV) {
+    const target = item.profile ? `/u/${encodeURIComponent(state.user.username)}` : item.path;
+    const btn = el('button', { class: 'nav-item', type: 'button', onClick: () => navigate(target) },
+      icon(item.icon),
+      el('span', { text: t(item.labelKey) }),
+      item.badge ? el('span', { class: 'badge', style: { display: 'none' } }, '0') : null,
+    );
+    container.appendChild(btn);
+    refs.push({ item, btn });
+  }
+  return refs;
+}
+
+function renderShell() {
+  clear(app);
+  const desktopNav = el('nav', { class: 'main-nav', 'aria-label': t('nav.primary') });
+  notifBadgeEl = el('span', { class: 'badge notif-badge', style: { display: 'none' } }, '0');
+  const topbar = el('header', { class: 'topbar' },
+    el('div', { class: 'topbar-inner' },
+      el('a', { class: 'brand', href: '#/' },
+        el('span', { class: 'logo-badge' }, icon('sparkle')),
+        el('span', { class: 'brand-name', text: 'twenty' })),
+      desktopNav,
+      el('div', { class: 'topbar-actions' },
+        el('button', {
+          class: 'icon-btn plain', type: 'button',
+          'aria-label': t('nav.friends'), title: t('nav.friends'),
+          onClick: () => navigate('/friends'),
+        }, icon('people')),
+        el('button', {
+          class: 'icon-btn plain notif-btn', type: 'button',
+          'aria-label': t('nav.notifications'), title: t('nav.notifications'),
+          onClick: () => navigate('/notifications'),
+        }, icon('bell'), notifBadgeEl),
+        el('button', {
+          class: 'icon-btn plain', type: 'button',
+          'aria-label': t('action.logout'), title: t('action.logout'), onClick: logout,
+        }, icon('logout')),
+      ),
+    ),
+  );
+  const main = el('main', { class: 'main', id: 'main', tabindex: '-1' });
+  const mobileInner = el('div', { class: 'mobile-nav-inner' });
+  const mobileNav = el('nav', { class: 'mobile-nav', 'aria-label': t('nav.primary') }, mobileInner);
+
+  const shell = el('div', { class: 'app-shell' }, topbar, main, mobileNav);
+  app.appendChild(shell);
+
+  return { main, refs: [...buildNav(desktopNav), ...buildNav(mobileInner)] };
+}
+
+function ensureShell() {
+  let main = document.getElementById('main');
+  if (!main || forceShell) {
+    forceShell = false;
+    const created = renderShell();
+    main = created.main;
+    shellNavRefs = created.refs;
+  }
+  return main;
+}
+
+function updateNav(path) {
+  for (const { item, btn } of shellNavRefs) {
+    btn.classList.toggle('active', item.isActive(path));
+    if (!item.badge) continue;
+    const badge = btn.querySelector('.badge');
+    if (!badge) continue;
+    badge.textContent = formatNumber(state.unread);
+    badge.style.display = state.unread > 0 ? '' : 'none';
+  }
+  updateNotifBadge();
+}
+
+function updateNotifBadge() {
+  if (!notifBadgeEl) return;
+  const count = state.notificationsUnread;
+  notifBadgeEl.textContent = formatNumber(count);
+  notifBadgeEl.style.display = count > 0 ? '' : 'none';
+}
+
+async function logout() {
+  try {
+    await api.logout();
+  } catch {
+    /* ignore */
+  }
+  if (stopRealtime) stopRealtime();
+  stopRealtime = null;
+  setUser(null);
+  state.conversations = [];
+  state.unread = 0;
+  state.notifications = [];
+  state.notificationsUnread = 0;
+  shellNavRefs = [];
+  notifBadgeEl = null;
+  if (location.hash && location.hash !== '#/') location.hash = '/';
+  else route();
+}
+
+function startRealtimeSession() {
+  if (stopRealtime) stopRealtime();
+  stopRealtime = startRealtime({
+    stream: state.streaming,
+    onMessage: (payload) => { emit('message:new', payload); refreshConversations(); },
+    onPost: (payload) => { if (payload && payload.post) emit('post:new', payload.post); },
+    onNotification: () => refreshNotifications(),
+  });
+}
+
+async function route() {
+  const { path, parts, query } = parseHash();
+  currentPath = path;
+  clearRouteBindings();
+
+  if (!state.user) {
+    clear(app);
+    shellNavRefs = [];
+    const mount = el('div');
+    app.appendChild(mount);
+    renderAuth(mount, { mode: parts[0], query });
+    return;
+  }
+
+  if (AUTH_ROUTES.includes(parts[0])) {
+    history.replaceState(null, '', '#/');
+    return route();
+  }
+
+  // Explore was folded into the home feed; keep old links working.
+  if (parts[0] === 'explore') {
+    history.replaceState(null, '', '#/');
+    return route();
+  }
+
+  const main = ensureShell();
+  updateNav(path);
+  clear(main);
+  window.scrollTo(0, 0);
+
+  const [first, second] = parts;
+  try {
+    if (!first) return await renderFeed(main);
+    if (first === 'settings') return renderSettings(main);
+    if (first === 'create') return await renderCreate(main);
+    if (first === 'messages') return await renderMessages(main, { id: second });
+    if (first === 'friends') return await renderFriends(main);
+    if (first === 'notifications') return await renderNotifications(main);
+    if (first === 'u') return await renderProfile(main, { username: decodeURIComponent(second || state.user.username) });
+    if (first === 'profile') return await renderProfile(main, { username: state.user.username });
+    if (first === 'p') return await renderPost(main, { id: second });
+    return renderNotFound(main);
+  } catch (error) {
+    console.error(error);
+    clear(main);
+    renderNotFound(main, error);
+  }
+}
+
+async function boot() {
+  initTheme();
+  applyDocumentLanguage();
+
+  try {
+    const { user, realtime } = await Promise.race([
+      api.me(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('auth timeout')), 6000)),
+    ]);
+    state.streaming = realtime !== false;
+    setUser(user);
+  } catch {
+    /* Offline or slow — show the sign-in screen rather than a blank page. */
+  }
+
+  on('tick', () => { if (state.user) { refreshConversations(); refreshNotifications(); } });
+  on('conversations', () => updateNav(currentPath));
+  on('notifications', () => updateNotifBadge());
+  on('authed', () => {
+    startRealtimeSession();
+    refreshConversations();
+    refreshNotifications();
+    if (parseHash().path === '/') route();
+    else location.hash = '/';
+  });
+  on('logout', logout);
+  on('lang', () => {
+    applyDocumentLanguage();
+    forceShell = true;
+    route();
+  });
+
+  // The skip link targets in-page content, not a hash route — keep the router out of it.
+  document.querySelector('.skip-link')?.addEventListener('click', (event) => {
+    event.preventDefault();
+    const target = document.getElementById('main');
+    if (target) target.focus();
+    else document.querySelector('#app input, #app button, #app a')?.focus();
+  });
+
+  window.addEventListener('hashchange', route);
+  if (!location.hash) history.replaceState(null, '', '#/');
+
+  if (state.user) {
+    startRealtimeSession();
+    refreshConversations();
+    refreshNotifications();
+  }
+  route();
+}
+
+boot();

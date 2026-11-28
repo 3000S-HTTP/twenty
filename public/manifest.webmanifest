@@ -1,0 +1,12 @@
+{
+  "name": "twenty",
+  "short_name": "twenty",
+  "description": "A tiny pixel-art photo community.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fbf4e4",
+  "theme_color": "#b13e53",
+  "icons": [
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

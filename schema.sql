@@ -1,0 +1,150 @@
+-- twenty — database schema and built-in profiles.
+-- Fresh database:
+--   npx wrangler d1 execute twenty --remote --file=schema.sql
+-- Local preview:
+--   npx wrangler d1 execute twenty --local  --file=schema.sql
+--
+-- Upgrading an older database: see README ("Upgrading").
+
+-- The one-way "follow" model was replaced by mutual friendships.
+DROP TABLE IF EXISTS follows;
+
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name  TEXT NOT NULL DEFAULT '',
+  bio           TEXT NOT NULL DEFAULT '',
+  avatar        TEXT,
+  is_creator    INTEGER NOT NULL DEFAULT 0,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  reset_token   TEXT,
+  reset_expires INTEGER,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token      TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  image      TEXT NOT NULL,
+  width      INTEGER,
+  height     INTEGER,
+  caption    TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+-- Uploaded images and avatars are stored here as BLOBs so the deployment only
+-- needs D1 (no R2 / no credit card). D1 caps a row at 2,000,000 bytes.
+CREATE TABLE IF NOT EXISTS uploads (
+  key        TEXT PRIMARY KEY,
+  type       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  bytes      BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS likes (
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body       TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS friendships (
+  requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  addressee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status       TEXT NOT NULL DEFAULT 'pending',
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (requester_id, addressee_id)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  actor_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL,
+  post_id    INTEGER,
+  comment_id INTEGER,
+  body       TEXT,
+  read_at    INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_a          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_b          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL,
+  last_message_at INTEGER NOT NULL,
+  UNIQUE (user_a, user_b)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body            TEXT NOT NULL,
+  reply_to_id     INTEGER,
+  edited_at       INTEGER,
+  created_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reads (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  last_read_at    INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_posts_user    ON posts(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(id DESC);
+CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_convs_a       ON conversations(user_a, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_convs_b       ON conversations(user_b, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_friendships_req  ON friendships(requester_id, status);
+CREATE INDEX IF NOT EXISTS idx_friendships_addr ON friendships(addressee_id, status);
+CREATE INDEX IF NOT EXISTS idx_notifs_user      ON notifications(user_id, id DESC);
+
+-- ---------------------------------------------------------------------------
+-- Built-in profile: the creator account only.
+--
+-- The seed password is the documented default "twenty-admin" (shown in the
+-- README). Change it after the first sign-in. Setting TWENTY_CREATOR_PASSWORD
+-- only affects the local Node seeder, not this SQL seed.
+-- ---------------------------------------------------------------------------
+
+INSERT INTO users (username, email, display_name, bio, avatar, password_hash, password_salt, is_creator, created_at)
+VALUES ('Saber', 'creator@example.com', 'Saber', 'Creator of twenty. Building tiny, cozy worlds one pixel at a time.', '/seed/av-saber.svg',
+        '39b98ae49d49b403210f4e5c6cfd40b9a6e647e7700bb9e35f2a9fc1da203f3f', '2301849652f5759b94975296731fe404', 1, CAST(strftime('%s','now') AS INTEGER) * 1000)
+ON CONFLICT(username) DO UPDATE SET
+  display_name = excluded.display_name, is_creator = 1;
+
+-- Fresh installations start with only the creator account above. Additional
+-- people can sign up from the app; no demo accounts or posts are seeded.
+
+INSERT INTO meta (key, value) VALUES ('seed_version', '1')
+ON CONFLICT(key) DO UPDATE SET value = excluded.value;

@@ -1,0 +1,14 @@
+{
+  "name": "twenty",
+  "version": "1.0.0",
+  "private": true,
+  "description": "twenty — a tiny pixel-art photo community. Share photos and notes, react, and chat. Cozy, simple, no clutter.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js"
+  }
+}

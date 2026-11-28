@@ -1,0 +1,12 @@
+# Node
+node_modules/
+data/
+*.log
+
+# Wrangler / Cloudflare
+.wrangler/
+.wrangler.toml
+.dev.vars
+.build-worker/
+_worker.bundle
+twenty-pages.zip
