@@ -17,15 +17,34 @@ export async function onRequest({ request, env, params }) {
   const key = Array.isArray(params.path) ? params.path.join('/') : params.path;
   if (!key) return new Response('Not found', { status: 404 });
 
-  const row = await env.DB.prepare('SELECT type, bytes FROM uploads WHERE key = ?').bind(key).first();
-  const body = row ? toBytes(row.bytes) : null;
-  if (!body) return new Response('Not found', { status: 404 });
+  const row = await env.DB.prepare('SELECT type, size, bytes FROM uploads WHERE key = ?').bind(key).first();
+  if (!row) return new Response('Not found', { status: 404 });
+
+  let body = toBytes(row.bytes);
+  // Clips over one D1 row are stored as ordered parts; join them here.
+  if ((!body || body.byteLength === 0) && typeof row.type === 'string' && row.type.startsWith('audio/')) {
+    const parts = await env.DB.prepare('SELECT bytes FROM upload_parts WHERE key = ? ORDER BY part')
+      .bind(key)
+      .all();
+    const chunks = (parts.results || []).map((part) => toBytes(part.bytes)).filter(Boolean);
+    if (chunks.length) {
+      const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+      body = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    }
+  }
+  if (!body || body.byteLength === 0) return new Response('Not found', { status: 404 });
 
   const headers = new Headers();
   headers.set('content-type', row.type || 'application/octet-stream');
   headers.set('cache-control', 'public, max-age=31536000, immutable');
   headers.set('x-content-type-options', 'nosniff');
   headers.set('accept-ranges', 'bytes');
+  headers.set('content-length', String(body.byteLength));
 
   // Audio elements seek with Range requests; serve 206 slices when asked.
   const total = body.byteLength;
@@ -47,6 +66,7 @@ export async function onRequest({ request, env, params }) {
       headers.set('content-length', String(end - start + 1));
       return new Response(body.slice(start, end + 1), { status: 206, headers });
     }
+    headers.delete('content-length');
     headers.set('content-range', `bytes */${total}`);
     return new Response(null, { status: 416, headers });
   }

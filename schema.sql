@@ -51,6 +51,15 @@ CREATE TABLE IF NOT EXISTS uploads (
   bytes      BLOB NOT NULL
 );
 
+-- Audio bigger than D1's 2 MB row limit is split into ordered parts, then
+-- joined again by the /img function. Deleting an upload removes its parts.
+CREATE TABLE IF NOT EXISTS upload_parts (
+  key        TEXT NOT NULL,
+  part       INTEGER NOT NULL,
+  bytes      BLOB NOT NULL,
+  PRIMARY KEY (key, part)
+);
+
 -- Short audio clips with an optional cover. Audio and cover are stored like
 -- other uploads (BLOBs in D1 on the hosted build, files on the dev server).
 CREATE TABLE IF NOT EXISTS songs (
@@ -134,6 +143,7 @@ CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(id DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_songs_user    ON songs(user_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_one_per_user ON songs(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_convs_a       ON conversations(user_a, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_convs_b       ON conversations(user_b, last_message_at DESC);

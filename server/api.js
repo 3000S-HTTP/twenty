@@ -23,7 +23,7 @@ const SESSION_COOKIE = 'pg_session';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
-const MAX_AUDIO_BYTES = 1_800_000; // D1 keeps hosted songs under 2 MB per row.
+const MAX_AUDIO_BYTES = 5_000_000; // Songs are stored as files on the dev server.
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -207,7 +207,7 @@ function saveUpload(file, prefix, maxBytes) {
 
 function saveAudio(file, prefix, maxBytes) {
   if (!file || !file.data || file.data.length === 0) throw new HttpError(400, 'Please choose an audio file.');
-  if (file.data.length > maxBytes) throw new HttpError(413, 'That song is too large. Please pick one under 1.8 MB.');
+  if (file.data.length > maxBytes) throw new HttpError(413, 'That song is too large. Please pick one under 5 MB.');
   const ext = detectAudio(file.data);
   if (!ext) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
   const filename = `${prefix}_${randomToken(8)}.${ext}`;
@@ -439,13 +439,16 @@ async function createSong(req, res, { user }) {
   const contentType = req.headers['content-type'] || '';
   if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
 
-  const raw = await readBody(req);
+  const raw = await readBody(req, 20 * 1024 * 1024);
   const { fields, files } = parseMultipart(raw, contentType);
   const title = clampText(fields.title, 60);
   if (!title) throw new HttpError(400, 'Give your song a name.');
 
   const audioFile = files.find((f) => f.name === 'audio');
   const coverFile = files.find((f) => f.name === 'cover');
+
+  // A profile has one song; remember the old rows so they can be replaced.
+  const previous = db.prepare('SELECT audio, cover FROM songs WHERE user_id = ?').all(user.id);
 
   const audio = saveAudio(audioFile, 'song', MAX_AUDIO_BYTES);
   let cover = null;
@@ -458,9 +461,26 @@ async function createSong(req, res, { user }) {
     throw error;
   }
 
-  const result = db
-    .prepare('INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(user.id, title, audio, cover, now());
+  let result;
+  try {
+    db.exec('BEGIN');
+    db.prepare('DELETE FROM songs WHERE user_id = ?').run(user.id);
+    result = db
+      .prepare('INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(user.id, title, audio, cover, now());
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    removeUpload(audio);
+    if (cover) removeUpload(cover);
+    throw error;
+  }
+
+  for (const old of previous) {
+    removeUpload(old.audio);
+    removeUpload(old.cover);
+  }
+
   const row = db.prepare('SELECT * FROM songs WHERE id = ?').get(Number(result.lastInsertRowid));
   json(res, 201, { song: songView(row) });
 }

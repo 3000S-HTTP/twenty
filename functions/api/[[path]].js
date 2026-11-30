@@ -14,7 +14,9 @@ const PBKDF2_ITERATIONS = 100000;
 // stored in D1, so keep a little headroom for the row's other columns.
 const MAX_IMAGE_BYTES = 1_800_000;
 const MAX_AVATAR_BYTES = 1_800_000;
-const MAX_AUDIO_BYTES = 1_800_000;
+const MAX_AUDIO_BYTES = 5_000_000;
+// D1 caps one row at 2 MB, so bigger clips are stored as ordered parts.
+const AUDIO_PART_BYTES = 1_500_000;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -318,16 +320,38 @@ async function saveUpload(env, file, prefix, maxBytes) {
 
 async function saveAudio(env, file, prefix, maxBytes) {
   if (!file || typeof file === 'string') throw new HttpError(400, 'Please choose an audio file.');
-  if (file.size > maxBytes) throw new HttpError(413, 'That song is too large. Please pick one under 1.8 MB.');
+  if (file.size > maxBytes) throw new HttpError(413, 'That song is too large. Please pick one under 5 MB.');
   const buffer = new Uint8Array(await file.arrayBuffer());
   const ext = detectAudio(buffer);
   if (!ext) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
   const key = `${prefix}_${randomToken(8)}.${ext}`;
-  await env.DB.prepare(
-    'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
-  )
-    .bind(key, MIME_BY_AUDIO_EXT[ext], buffer.byteLength, Date.now(), buffer)
-    .run();
+  const type = MIME_BY_AUDIO_EXT[ext];
+  const createdAt = Date.now();
+
+  // A normal clip fits in the uploads row.
+  if (buffer.byteLength <= AUDIO_PART_BYTES) {
+    await env.DB.prepare(
+      'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind(key, type, buffer.byteLength, createdAt, buffer)
+      .run();
+    return key;
+  }
+
+  // Larger clips: metadata row (empty payload) plus ordered parts. D1 batches
+  // run in one transaction, so a failed upload leaves nothing behind.
+  const statements = [
+    env.DB.prepare(
+      'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+    ).bind(key, type, buffer.byteLength, createdAt, new Uint8Array(0)),
+  ];
+  for (let offset = 0, part = 0; offset < buffer.byteLength; offset += AUDIO_PART_BYTES, part += 1) {
+    statements.push(
+      env.DB.prepare('INSERT INTO upload_parts (key, part, bytes) VALUES (?, ?, ?)')
+        .bind(key, part, buffer.slice(offset, Math.min(offset + AUDIO_PART_BYTES, buffer.byteLength))),
+    );
+  }
+  await env.DB.batch(statements);
   return key;
 }
 
@@ -335,6 +359,11 @@ async function removeUpload(env, key) {
   if (!key) return;
   const text = String(key);
   if (text.startsWith('/') || text.startsWith('data:') || text.startsWith('http')) return;
+  try {
+    await env.DB.prepare('DELETE FROM upload_parts WHERE key = ?').bind(text).run();
+  } catch {
+    /* older databases may not have the parts table */
+  }
   try {
     await env.DB.prepare('DELETE FROM uploads WHERE key = ?').bind(text).run();
   } catch {
@@ -540,6 +569,12 @@ async function createSong(request, env, { user }) {
   const audioFile = form.get('audio');
   const coverFile = form.get('cover');
 
+  // A profile has one song; remember the old row so it can be replaced.
+  const previousRows = await env.DB.prepare('SELECT audio, cover FROM songs WHERE user_id = ?')
+    .bind(user.id)
+    .all();
+  const previous = previousRows.results || [];
+
   const audio = await saveAudio(env, audioFile, 'song', MAX_AUDIO_BYTES);
   let cover = null;
   try {
@@ -551,12 +586,41 @@ async function createSong(request, env, { user }) {
     throw error;
   }
 
-  const result = await env.DB.prepare(
-    'INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)',
-  )
-    .bind(user.id, title, audio, cover, Date.now())
-    .run();
-  const row = await env.DB.prepare('SELECT * FROM songs WHERE id = ?').bind(result.meta.last_row_id).first();
+  const oldKeys = [];
+  for (const row of previous) {
+    if (row.audio) oldKeys.push(row.audio);
+    if (row.cover) oldKeys.push(row.cover);
+  }
+
+  // One transaction: drop the previous song and its bytes, then add the new
+  // one. The unique per-user index also blocks a second song.
+  const statements = [];
+  if (oldKeys.length) {
+    const marks = oldKeys.map(() => '?').join(', ');
+    statements.push(
+      env.DB.prepare(`DELETE FROM upload_parts WHERE key IN (${marks})`).bind(...oldKeys),
+      env.DB.prepare(`DELETE FROM uploads WHERE key IN (${marks})`).bind(...oldKeys),
+    );
+  }
+  statements.push(
+    env.DB.prepare('DELETE FROM songs WHERE user_id = ?').bind(user.id),
+    env.DB.prepare(
+      'INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).bind(user.id, title, audio, cover, Date.now()),
+  );
+
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    // Do not leave the new audio/cover behind if the swap failed.
+    await removeUpload(env, audio);
+    if (cover) await removeUpload(env, cover);
+    throw error;
+  }
+
+  const row = await env.DB.prepare('SELECT * FROM songs WHERE user_id = ? ORDER BY id DESC LIMIT 1')
+    .bind(user.id)
+    .first();
   return json(201, { song: songView(row) });
 }
 
@@ -565,9 +629,18 @@ async function deleteSong(_request, env, { user, params }) {
   const row = await env.DB.prepare('SELECT * FROM songs WHERE id = ?').bind(id).first();
   if (!row) throw new HttpError(404, 'That song is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your song.');
-  await env.DB.prepare('DELETE FROM songs WHERE id = ?').bind(id).run();
-  await removeUpload(env, row.audio);
-  await removeUpload(env, row.cover);
+
+  // One transaction removes the song row, its cover and every audio part.
+  const keys = [row.audio, row.cover].filter(Boolean);
+  const marks = keys.map(() => '?').join(', ');
+  const statements = [env.DB.prepare('DELETE FROM songs WHERE id = ?').bind(id)];
+  if (keys.length) {
+    statements.push(
+      env.DB.prepare(`DELETE FROM upload_parts WHERE key IN (${marks})`).bind(...keys),
+      env.DB.prepare(`DELETE FROM uploads WHERE key IN (${marks})`).bind(...keys),
+    );
+  }
+  await env.DB.batch(statements);
   return json(200, { ok: true });
 }
 

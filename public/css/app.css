@@ -603,8 +603,21 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .song-play.is-playing .pixel-icon { fill: currentColor; }
 .song-delete { flex: none; }
 .songs-empty { color: var(--muted); font-size: .9rem; }
-.song-file { display: block; width: 100%; font-size: .82rem; color: var(--muted); }
+.songs-hint { color: var(--muted); font-size: .82rem; margin-bottom: .6rem; }
+.song-file {
+  display: block; width: 100%; font-size: .82rem; color: var(--muted);
+  padding: .5rem; border: 2px dashed var(--line); background: var(--card);
+}
 .song-file::file-selector-button { font: inherit; margin-inline-end: .5rem; }
+.file-note { display: block; font-size: .76rem; color: var(--muted); margin-top: .3rem; word-break: break-all; }
+
+/* Phones: let the modal use the whole screen so file pickers and the save
+   button stay reachable with the keyboard open. */
+@media (max-width: 560px) {
+  .modal-overlay { align-items: start; padding: .6rem; }
+  .modal { width: 100%; max-height: calc(100dvh - 1.2rem); }
+  .modal-actions { position: sticky; bottom: -.2rem; background: var(--card); padding-top: .6rem; }
+}
 
 /* ---------- friends ----------------------------------------------------- */
 
@@ -761,6 +774,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
 .modal-head h2 { font-size: 1.1rem; }
 .modal-actions { display: flex; gap: .6rem; justify-content: flex-end; margin-top: 1rem; flex-wrap: wrap; }
+.whatsnew-list { list-style: none; margin: 0 0 .4rem; padding: 0; display: flex; flex-direction: column; gap: .55rem; }
+.whatsnew-list li { display: flex; align-items: flex-start; gap: .55rem; font-size: .92rem; line-height: 1.45; }
+.whatsnew-list li .pixel-icon { flex: none; color: var(--accent); margin-top: .12rem; }
 
 /* ---------- toasts ------------------------------------------------------ */
 

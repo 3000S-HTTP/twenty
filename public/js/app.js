@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, icon, clear, brandIcon } from './ui.js';
+import { el, icon, clear, brandIcon, openModal } from './ui.js';
 import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
@@ -26,6 +26,11 @@ const NAV = [
 ];
 
 const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
+
+/* Bump this when shipping user-visible changes: each version shows the
+   "What's new" popup once, on the next visit. */
+const APP_VERSION = '2';
+const WHATS_NEW_KEY = 'twenty_whatsnew';
 
 let shellNavRefs = [];
 let notifBadgeEl = null;
@@ -201,6 +206,34 @@ async function route() {
   }
 }
 
+function maybeShowWhatsNew() {
+  let seen = null;
+  try { seen = localStorage.getItem(WHATS_NEW_KEY); } catch { /* storage may be blocked */ }
+  if (seen === APP_VERSION) return;
+
+  const markSeen = () => {
+    try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION); } catch { /* ignore */ }
+  };
+
+  openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('sparkle', 'sm'), ' ', t('whatsNew.title')),
+    ));
+    box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead') }));
+    box.appendChild(el('ul', { class: 'whatsnew-list' },
+      el('li', {}, icon('sparkle', 'sm'), el('span', { text: t('whatsNew.item1') })),
+      el('li', {}, icon('heart', 'sm'), el('span', { text: t('whatsNew.item2') })),
+      el('li', {}, icon('music', 'sm'), el('span', { text: t('whatsNew.item3') })),
+    ));
+    box.appendChild(el('div', { class: 'modal-actions' },
+      el('button', {
+        class: 'btn btn-primary', type: 'button',
+        onClick: () => { markSeen(); close(); },
+      }, t('whatsNew.ok')),
+    ));
+  }, { onClose: markSeen });
+}
+
 async function boot() {
   initTheme();
   applyDocumentLanguage();
@@ -250,6 +283,7 @@ async function boot() {
     refreshNotifications();
   }
   route();
+  maybeShowWhatsNew();
 }
 
 boot();

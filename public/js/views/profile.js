@@ -9,8 +9,8 @@ import { openEditProfile, openFriendsList, friendButton } from '../components.js
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
 
-/* D1 caps a row at ~2 MB, so songs are short clips. */
-const MAX_AUDIO_BYTES = 1_800_000;
+/* Songs may be up to 5 MB; the hosted backend splits larger clips into parts. */
+const MAX_AUDIO_BYTES = 5_000_000;
 
 /* Only one song plays at a time across the whole page. */
 let currentAudio = null;
@@ -143,23 +143,27 @@ export async function renderProfile(mount, { username }) {
 
 function songsSection(user, songs, reload) {
   const section = el('section', { class: 'frame songs-section' });
+  // A profile holds a single song; show the newest in case older rows remain.
+  const current = songs.slice(0, 1);
   const head = el('div', { class: 'songs-head' },
     el('h2', { class: 'grid-title' }, icon('music'), t('songs.title')),
     el('span', { class: 'spacer' }),
     user.isMe
-      ? el('button', { class: 'btn sm', type: 'button', onClick: () => openSongUpload(reload) },
-          icon('plus', 'sm'), t('songs.upload'))
+      ? el('button', { class: 'btn sm', type: 'button', onClick: () => openSongUpload(reload, current.length > 0) },
+          icon('plus', 'sm'), t(current.length ? 'songs.replace' : 'songs.upload'))
       : null,
   );
   section.appendChild(head);
 
-  if (!songs.length) {
+  if (!current.length) {
     section.appendChild(el('p', { class: 'songs-empty', text: user.isMe ? t('songs.emptyOwn') : t('songs.empty') }));
     return section;
   }
 
+  if (user.isMe) section.appendChild(el('p', { class: 'songs-hint', text: t('songs.replaceHint') }));
+
   const list = el('div', { class: 'song-list' });
-  for (const song of songs) list.appendChild(songCard(song, user, reload));
+  for (const song of current) list.appendChild(songCard(song, user, reload));
   section.appendChild(list);
   return section;
 }
@@ -241,18 +245,36 @@ function songCard(song, user, reload) {
   return card;
 }
 
-function openSongUpload(reload) {
-  const titleInput = el('input', { type: 'text', maxlength: '60', placeholder: t('songs.titlePlaceholder') });
-  const audioInput = el('input', { type: 'file', accept: 'audio/*', class: 'song-file' });
-  const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'song-file' });
+function openSongUpload(reload, replacing = false) {
+  const fileAccept = 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.webm';
+  const titleInput = el('input', {
+    type: 'text', maxlength: '60', placeholder: t('songs.titlePlaceholder'), autocomplete: 'off',
+  });
+  titleInput.id = 'song-title-input';
+  const audioInput = el('input', { type: 'file', accept: fileAccept, class: 'song-file', id: 'song-audio-input' });
+  const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'song-file', id: 'song-cover-input' });
+  const audioNote = el('span', { class: 'file-note' });
+  const coverNote = el('span', { class: 'file-note' });
   const errorBox = el('div');
   let busy = false;
 
+  // Keep the file name visible so a slow mobile upload never looks stuck.
+  const showPicked = (input, note) => {
+    const file = input.files && input.files[0];
+    note.textContent = file ? t('songs.selected', { name: file.name }) : '';
+  };
+  audioInput.addEventListener('change', () => showPicked(audioInput, audioNote));
+  coverInput.addEventListener('change', () => showPicked(coverInput, coverNote));
+
   openModal((box, close) => {
-    box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('songs.upload') })));
-    box.appendChild(el('div', { class: 'field' }, el('label', { text: t('songs.titleLabel') }), titleInput));
-    box.appendChild(el('div', { class: 'field' }, el('label', { text: t('songs.audioLabel') }), audioInput));
-    box.appendChild(el('div', { class: 'field' }, el('label', { text: t('songs.coverLabel') }), coverInput));
+    box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t(replacing ? 'songs.replace' : 'songs.upload') })));
+    if (replacing) box.appendChild(el('p', { class: 'hint', text: t('songs.oneOnly') }));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'song-title-input', text: t('songs.titleLabel') }), titleInput));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'song-audio-input', text: t('songs.audioLabel') }), audioInput, audioNote));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'song-cover-input', text: t('songs.coverLabel') }), coverInput, coverNote));
     box.appendChild(errorBox);
 
     const fail = (message) => errorBox.replaceChildren(el('div', { class: 'form-error', text: message }));
@@ -275,11 +297,18 @@ function openSongUpload(reload) {
       try {
         const form = new FormData();
         form.append('title', title);
-        form.append('audio', audioFile, audioFile.name);
-        if (coverFile) {
-          const optimized = await optimizeImage(coverFile);
-          if (optimized.blob.size > MAX_UPLOAD_BYTES) throw new Error(t('songs.coverTooLarge'));
-          form.append('cover', optimized.blob, coverFile.name);
+        form.append('audio', audioFile, audioFile.name || 'song');
+        if (coverFile && coverFile.size) {
+          // Some phones (HEIC) can't be re-encoded; fall back to the raw file.
+          let coverBlob = coverFile;
+          try {
+            const optimized = await optimizeImage(coverFile);
+            coverBlob = optimized.blob;
+          } catch {
+            coverBlob = coverFile;
+          }
+          if (coverBlob.size > MAX_UPLOAD_BYTES) throw new Error(t('songs.coverTooLarge'));
+          form.append('cover', coverBlob, coverFile.name || 'cover');
         }
         await api.uploadSong(form);
         toast(t('songs.uploaded'), 'success');
@@ -297,6 +326,8 @@ function openSongUpload(reload) {
       el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.cancel')),
       save,
     ));
-    setTimeout(() => titleInput.focus(), 0);
+    // Only auto-focus on pointer devices; on phones this pops the keyboard and
+    // can push the file pickers off screen.
+    if (window.matchMedia('(pointer: fine)').matches) setTimeout(() => titleInput.focus(), 0);
   });
 }
