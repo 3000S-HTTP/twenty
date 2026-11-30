@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, icon, clear } from './ui.js';
+import { el, icon, clear, brandIcon } from './ui.js';
 import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
@@ -20,7 +20,7 @@ const app = document.getElementById('app');
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
   { path: '/settings', labelKey: 'nav.settings', icon: 'gear', isActive: (p) => p.startsWith('/settings') },
-  { path: '/create', labelKey: 'nav.create', icon: 'plus', isActive: (p) => p.startsWith('/create') },
+  { path: '/create', labelKey: 'nav.create', icon: 'imagePlus', isActive: (p) => p.startsWith('/create') },
   { path: '/messages', labelKey: 'nav.messages', icon: 'chat', isActive: (p) => p.startsWith('/messages'), badge: true },
   { path: '/profile', labelKey: 'nav.profile', icon: 'user', isActive: (p) => p.startsWith('/u/') || p.startsWith('/profile'), profile: true },
 ];
@@ -62,7 +62,7 @@ function renderShell() {
   const topbar = el('header', { class: 'topbar' },
     el('div', { class: 'topbar-inner' },
       el('a', { class: 'brand', href: '#/' },
-        el('span', { class: 'logo-badge' }, icon('sparkle')),
+        el('span', { class: 'logo-badge' }, brandIcon()),
         el('span', { class: 'brand-name', text: 'twenty' })),
       desktopNav,
       el('div', { class: 'topbar-actions' },

@@ -6,7 +6,7 @@ import { t } from '../i18n.js';
 
 export async function renderCreate(mount) {
   const wrap = el('div', { class: 'container' });
-  wrap.appendChild(el('h1', { class: 'page-title' }, icon('plus'), t('create.title')));
+  wrap.appendChild(el('h1', { class: 'page-title' }, icon('imagePlus'), t('create.title')));
   mount.appendChild(wrap);
 
   const tabs = el('div', { class: 'tabs' });

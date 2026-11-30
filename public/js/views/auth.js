@@ -1,4 +1,4 @@
-import { el, icon, clear } from '../ui.js';
+import { el, icon, clear, brandIcon } from '../ui.js';
 import { api } from '../api.js';
 import { setUser, emit, navigate } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
@@ -46,7 +46,7 @@ export function renderAuth(mount, options = {}) {
 
   function brand() {
     return el('div', { class: 'brand' },
-      el('span', { class: 'logo-badge' }, icon('sparkle')),
+      el('span', { class: 'logo-badge' }, brandIcon()),
       el('span', { class: 'brand-name', text: 'twenty' }));
   }
 

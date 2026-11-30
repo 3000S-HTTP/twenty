@@ -65,7 +65,7 @@ export async function renderProfile(mount, { username }) {
           toast(error.message, 'error');
         }
       },
-    }, icon('send', 'sm'), t('profile.message'));
+    }, icon('chat', 'sm'), t('profile.message'));
   }
 
   function headCard(profile) {

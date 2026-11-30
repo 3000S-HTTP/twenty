@@ -93,7 +93,7 @@ export async function renderMessages(mount, { id } = {}) {
     listPanel.appendChild(el('div', { class: 'chat-head' },
       el('h2', { style: { fontSize: '.95rem' } }, icon('chat', 'sm'), ' ', t('messages.title')),
       el('div', { style: { marginInlineStart: 'auto' } }),
-      el('button', { class: 'btn sm', type: 'button', onClick: newConversation }, icon('plus', 'sm'), t('action.new')),
+      el('button', { class: 'btn sm', type: 'button', onClick: newConversation }, icon('messagePlus', 'sm'), t('action.new')),
     ));
 
     const list = el('div', { class: 'conv-list' });
@@ -257,13 +257,13 @@ export async function renderMessages(mount, { id } = {}) {
           onClick: () => { close(); onClick(); },
         }, icon(iconName, 'sm'), el('span', { text: label }));
 
-        sheet.appendChild(item(t('messages.reply'), 'send', false, () => startReply(message)));
-        sheet.appendChild(item(t('messages.copy'), 'share', false, async () => {
+        sheet.appendChild(item(t('messages.reply'), 'reply', false, () => startReply(message)));
+        sheet.appendChild(item(t('messages.copy'), 'copy', false, async () => {
           const ok = await copyText(message.body);
           toast(t(ok ? 'messages.copied' : 'messages.copyFailed'), ok ? 'success' : 'error');
         }));
         if (message.mine) sheet.appendChild(item(t('messages.edit'), 'pencil', false, () => openEdit(message)));
-        sheet.appendChild(item(t('messages.select'), 'check', false, () => {
+        sheet.appendChild(item(t('messages.select'), 'select', false, () => {
           setSelectMode(true);
           toggleSelect(message.id);
         }));
@@ -412,7 +412,7 @@ export async function renderMessages(mount, { id } = {}) {
         el('span', { class: 'handle', text: `@${conv.other.username}` }),
       ),
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
-      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('check')),
+      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
       el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.deleteChat'), title: t('messages.deleteChat'), onClick: removeConversation }, icon('trash')),
     );
 

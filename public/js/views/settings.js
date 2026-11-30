@@ -2,6 +2,7 @@ import { el, icon, clear, avatar, creatorBadge } from '../ui.js';
 import { state, emit } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
+import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { openEditProfile } from '../components.js';
 
 function card(iconName, title, children) {
@@ -46,10 +47,39 @@ export function renderSettings(mount) {
       });
       themeGrid.appendChild(button);
     }
-    body.appendChild(card('gear', 'settings.appearance', [
+    body.appendChild(card('theme', 'settings.appearance', [
       el('span', { class: 'settings-label', text: t('settings.theme') }),
       themeGrid,
       el('p', { class: 'hint', text: t('settings.themeHint') }),
+    ]));
+
+    /* ---- reaction style ---- */
+    const reactionGrid = el('div', { class: 'reaction-grid' });
+    for (const reaction of REACTIONS) {
+      const active = getReaction() === reaction.id;
+      const button = el('button', {
+        class: `reaction-option${active ? ' active' : ''}`,
+        type: 'button',
+        'aria-pressed': String(active),
+        title: t(reaction.labelKey),
+      },
+        el('span', { class: 'reaction-icon', 'aria-hidden': 'true' }, icon(reaction.icon)),
+        el('span', { class: 'reaction-name' },
+          el('span', { text: t(reaction.labelKey) }),
+          active ? icon('check', 'sm') : null,
+        ),
+      );
+      button.addEventListener('click', () => {
+        setReaction(reaction.id);
+        emit('reaction', reaction.id);
+        paint();
+      });
+      reactionGrid.appendChild(button);
+    }
+    body.appendChild(card('heart', 'settings.reaction', [
+      el('span', { class: 'settings-label', text: t('settings.reactionLabel') }),
+      reactionGrid,
+      el('p', { class: 'hint', text: t('settings.reactionHint') }),
     ]));
 
     /* ---- language ---- */
@@ -73,7 +103,7 @@ export function renderSettings(mount) {
       });
       langRow.appendChild(button);
     }
-    body.appendChild(card('sparkle', 'settings.language', [
+    body.appendChild(card('languages', 'settings.language', [
       langRow,
       el('p', { class: 'hint', text: t('settings.languageHint') }),
     ]));
@@ -87,7 +117,7 @@ export function renderSettings(mount) {
           el('b', { text: user.displayName || user.username }),
           creatorBadge(user),
         ),
-        el('span', { class: 'muted', text: `@${user.username}` }),
+        el('span', { class: 'muted handle', text: `@${user.username}` }),
       ),
     );
     body.appendChild(card('user', 'settings.account', [

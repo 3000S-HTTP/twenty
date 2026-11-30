@@ -28,7 +28,7 @@ export async function renderFriends(mount) {
   // ---- requests -------------------------------------------------------
   const requestList = el('div', { class: 'user-list' });
   wrap.appendChild(el('section', { class: 'frame friends-section' },
-    el('h2', { class: 'section-title' }, icon('user', 'sm'), ' ', t('friends.requests')),
+    el('h2', { class: 'section-title' }, icon('userPlus', 'sm'), ' ', t('friends.requests')),
     requestList,
   ));
 

@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { state, navigate } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t, formatNumber } from './i18n.js';
+import { getReaction, reactionIcon, reactionFills } from './reactions.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -158,13 +159,23 @@ export function postCard(post, { onDeleted } = {}) {
   let likeCount = post.likeCount;
 
   const likeCountEl = el('b', { class: 'count' });
-  const likeBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.likeAria') }, icon('heart'));
+  const likeBtn = el('button', {
+    class: 'action-btn', type: 'button',
+    'aria-label': t('card.likeAria'),
+    dataset: { reaction: getReaction() },
+  }, icon(reactionIcon()));
   const commentBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.viewCommentsAria') }, icon('chat'));
   const shareBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.shareAria'), title: t('card.shareAria') }, icon('share'));
 
   const paint = () => {
     likeBtn.classList.toggle('liked', liked);
+    likeBtn.classList.toggle('filled', liked && reactionFills());
     likeBtn.setAttribute('aria-pressed', String(liked));
+    const name = reactionIcon();
+    if (likeBtn.dataset.iconName !== name) {
+      likeBtn.dataset.iconName = name;
+      likeBtn.replaceChildren(icon(name));
+    }
     likeCountEl.textContent = t(likeCount === 1 ? 'card.likesOne' : 'card.likesMany', { count: formatNumber(likeCount) });
   };
   paint();
@@ -255,7 +266,11 @@ export function postCard(post, { onDeleted } = {}) {
         el('a', { href: `#/u/${encodeURIComponent(post.author.username)}`, text: post.author.displayName || post.author.username }),
         creatorBadge(post.author),
       ),
-      el('span', { class: 'meta', text: `@${post.author.username} · ${timeAgo(post.createdAt)}` }),
+      el('span', { class: 'meta' },
+        el('span', { class: 'handle', text: `@${post.author.username}` }),
+        ' · ',
+        el('span', { text: timeAgo(post.createdAt) }),
+      ),
     ),
     el('div', { class: 'spacer' }),
     state.user && post.author.id === state.user.id ? ownerActions() : null,
@@ -285,7 +300,7 @@ export function postCard(post, { onDeleted } = {}) {
     if (!isNote && post.caption) {
       captionSlot.appendChild(el('p', { class: 'post-caption' },
         el('a', { class: 'caption-user', href: `#/u/${encodeURIComponent(post.author.username)}`, text: post.author.username }),
-        post.caption,
+        el('span', { class: 'caption-text', dir: 'auto', text: post.caption }),
       ));
     }
   }
@@ -319,7 +334,7 @@ export function gridItem(post) {
       ? el('span', { class: 'grid-note-text', text: post.caption })
       : el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }),
     el('span', { class: 'grid-overlay' },
-      el('span', {}, icon('heart', 'sm'), formatNumber(post.likeCount)),
+      el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );
