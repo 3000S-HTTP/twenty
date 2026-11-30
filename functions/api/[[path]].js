@@ -14,6 +14,7 @@ const PBKDF2_ITERATIONS = 100000;
 // stored in D1, so keep a little headroom for the row's other columns.
 const MAX_IMAGE_BYTES = 1_800_000;
 const MAX_AVATAR_BYTES = 1_800_000;
+const MAX_AUDIO_BYTES = 1_800_000;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -111,6 +112,22 @@ function detectImage(bytes) {
 }
 
 const MIME_BY_EXT = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+const MIME_BY_AUDIO_EXT = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm', aac: 'audio/aac' };
+
+function detectAudio(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  const ascii = (start, end) => String.fromCharCode(...bytes.slice(start, end));
+  if (ascii(0, 3) === 'ID3') return 'mp3';
+  // MPEG audio / AAC ADTS frame sync: 1111 1111 111x xxxx.
+  if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) {
+    return (bytes[1] & 0xf6) === 0xf0 ? 'aac' : 'mp3';
+  }
+  if (ascii(4, 8) === 'ftyp') return 'm4a';
+  if (ascii(0, 4) === 'OggS') return 'ogg';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return 'wav';
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'webm';
+  return null;
+}
 
 function json(status, data, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -184,6 +201,16 @@ function postView(row) {
     likeCount: Number(row.like_count) || 0,
     commentCount: Number(row.comment_count) || 0,
     liked: !!row.liked,
+  };
+}
+
+function songView(row) {
+  return {
+    id: row.id,
+    title: row.title || '',
+    audio: mediaUrl(row.audio),
+    cover: mediaUrl(row.cover),
+    createdAt: row.created_at,
   };
 }
 
@@ -285,6 +312,21 @@ async function saveUpload(env, file, prefix, maxBytes) {
     'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
   )
     .bind(key, MIME_BY_EXT[ext], buffer.byteLength, Date.now(), buffer)
+    .run();
+  return key;
+}
+
+async function saveAudio(env, file, prefix, maxBytes) {
+  if (!file || typeof file === 'string') throw new HttpError(400, 'Please choose an audio file.');
+  if (file.size > maxBytes) throw new HttpError(413, 'That song is too large. Please pick one under 1.8 MB.');
+  const buffer = new Uint8Array(await file.arrayBuffer());
+  const ext = detectAudio(buffer);
+  if (!ext) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
+  const key = `${prefix}_${randomToken(8)}.${ext}`;
+  await env.DB.prepare(
+    'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(key, MIME_BY_AUDIO_EXT[ext], buffer.byteLength, Date.now(), buffer)
     .run();
   return key;
 }
@@ -470,12 +512,63 @@ async function getProfile(_request, env, { user, params }) {
     .bind(viewer, target.id)
     .all();
   const posts = (rows.results || []).map(postView);
+  const songRows = await env.DB.prepare('SELECT * FROM songs WHERE user_id = ? ORDER BY id DESC')
+    .bind(target.id)
+    .all();
+  const songs = (songRows.results || []).map(songView);
   return json(200, {
     user: { ...publicUser(target, viewer), relation: await relationBetween(env, viewer, target.id) },
     postCount: posts.length,
     friends: await friendCount(env, target.id),
     posts,
+    songs,
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Songs                                                               */
+/* ------------------------------------------------------------------ */
+
+async function createSong(request, env, { user }) {
+  const contentType = request.headers.get('content-type') || '';
+  if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
+
+  const form = await request.formData();
+  const title = clampText(form.get('title'), 60);
+  if (!title) throw new HttpError(400, 'Give your song a name.');
+
+  const audioFile = form.get('audio');
+  const coverFile = form.get('cover');
+
+  const audio = await saveAudio(env, audioFile, 'song', MAX_AUDIO_BYTES);
+  let cover = null;
+  try {
+    if (coverFile && typeof coverFile !== 'string' && coverFile.size > 0) {
+      cover = await saveUpload(env, coverFile, 'cover', MAX_IMAGE_BYTES);
+    }
+  } catch (error) {
+    await removeUpload(env, audio);
+    throw error;
+  }
+
+  const result = await env.DB.prepare(
+    'INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(user.id, title, audio, cover, Date.now())
+    .run();
+  const row = await env.DB.prepare('SELECT * FROM songs WHERE id = ?').bind(result.meta.last_row_id).first();
+  return json(201, { song: songView(row) });
+}
+
+async function deleteSong(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT * FROM songs WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That song is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your song.');
+  await env.DB.prepare('DELETE FROM songs WHERE id = ?').bind(id).run();
+  await removeUpload(env, row.audio);
+  await removeUpload(env, row.cover);
+  return json(200, { ok: true });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1094,6 +1187,8 @@ const routes = [
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
   ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
   ['DELETE', /^\/api\/comments\/(\d+)$/, true, deleteComment],
+  ['POST', /^\/api\/songs$/, true, createSong],
+  ['DELETE', /^\/api\/songs\/(\d+)$/, true, deleteSong],
   ['GET', /^\/api\/conversations$/, true, listConversations],
   ['POST', /^\/api\/conversations$/, true, openConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)$/, true, deleteConversation],
@@ -1120,6 +1215,7 @@ const PARAM_KEYS = {
   listComments: ['id'],
   addComment: ['id'],
   deleteComment: ['id'],
+  deleteSong: ['id'],
   listMessages: ['id'],
   sendMessage: ['id'],
   markRead: ['id'],

@@ -1,9 +1,19 @@
-import { el, icon, clear, spinner, avatar, emptyState, toast, creatorBadge } from '../ui.js';
+import {
+  el, icon, clear, spinner, avatar, emptyState, toast, creatorBadge,
+  confirmDialog, openModal, timeAgo,
+} from '../ui.js';
 import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
+import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
+
+/* D1 caps a row at ~2 MB, so songs are short clips. */
+const MAX_AUDIO_BYTES = 1_800_000;
+
+/* Only one song plays at a time across the whole page. */
+let currentAudio = null;
 
 export async function renderProfile(mount, { username }) {
   const wrap = el('div', { class: 'container wide' });
@@ -26,6 +36,11 @@ export async function renderProfile(mount, { username }) {
 
     clear(content);
     content.appendChild(headCard(profile));
+
+    const songs = profile.songs || [];
+    if (songs.length || profile.user.isMe) {
+      content.appendChild(songsSection(profile.user, songs, load));
+    }
 
     if (profile.posts.length) {
       const grid = el('div', { class: 'post-grid' });
@@ -120,4 +135,168 @@ export async function renderProfile(mount, { username }) {
   }
 
   await load();
+}
+
+/* ------------------------------------------------------------------ */
+/* Songs                                                               */
+/* ------------------------------------------------------------------ */
+
+function songsSection(user, songs, reload) {
+  const section = el('section', { class: 'frame songs-section' });
+  const head = el('div', { class: 'songs-head' },
+    el('h2', { class: 'grid-title' }, icon('music'), t('songs.title')),
+    el('span', { class: 'spacer' }),
+    user.isMe
+      ? el('button', { class: 'btn sm', type: 'button', onClick: () => openSongUpload(reload) },
+          icon('plus', 'sm'), t('songs.upload'))
+      : null,
+  );
+  section.appendChild(head);
+
+  if (!songs.length) {
+    section.appendChild(el('p', { class: 'songs-empty', text: user.isMe ? t('songs.emptyOwn') : t('songs.empty') }));
+    return section;
+  }
+
+  const list = el('div', { class: 'song-list' });
+  for (const song of songs) list.appendChild(songCard(song, user, reload));
+  section.appendChild(list);
+  return section;
+}
+
+function songCard(song, user, reload) {
+  let audio = null;
+
+  const playBtn = el('button', {
+    class: 'song-play', type: 'button', 'aria-label': t('songs.play'), title: t('songs.play'),
+  }, icon('play'));
+
+  const setPlaying = (playing) => {
+    playBtn.classList.toggle('is-playing', playing);
+    playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
+    const label = t(playing ? 'songs.pause' : 'songs.play');
+    playBtn.setAttribute('aria-label', label);
+    playBtn.title = label;
+  };
+
+  playBtn.addEventListener('click', () => {
+    if (!audio) {
+      audio = new Audio(song.audio);
+      audio.preload = 'none';
+      audio.addEventListener('play', () => {
+        if (currentAudio && currentAudio !== audio) currentAudio.pause();
+        currentAudio = audio;
+        setPlaying(true);
+      });
+      audio.addEventListener('pause', () => setPlaying(false));
+      audio.addEventListener('ended', () => setPlaying(false));
+      audio.addEventListener('error', () => {
+        setPlaying(false);
+        toast(t('songs.playError'), 'error');
+      });
+    }
+    if (audio.paused) audio.play().catch(() => toast(t('songs.playError'), 'error'));
+    else audio.pause();
+  });
+
+  const cover = el('div', { class: 'song-cover' },
+    song.cover
+      ? el('img', { src: song.cover, alt: '', loading: 'lazy', decoding: 'async' })
+      : icon('music'));
+
+  const card = el('div', { class: 'song-card' },
+    cover,
+    el('div', { class: 'song-info' },
+      el('span', { class: 'song-title', text: song.title }),
+      el('span', { class: 'song-meta', text: timeAgo(song.createdAt) }),
+    ),
+    playBtn,
+  );
+
+  if (user.isMe) {
+    const del = el('button', {
+      class: 'icon-btn plain song-delete', type: 'button',
+      'aria-label': t('songs.delete'), title: t('songs.delete'),
+    }, icon('trash'));
+    del.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: t('songs.deleteTitle'),
+        message: t('songs.deleteMessage'),
+        confirmLabel: t('action.delete'),
+        cancelLabel: t('action.cancel'),
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.deleteSong(song.id);
+        toast(t('songs.deleted'), 'success');
+        reload();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+    card.appendChild(del);
+  }
+
+  return card;
+}
+
+function openSongUpload(reload) {
+  const titleInput = el('input', { type: 'text', maxlength: '60', placeholder: t('songs.titlePlaceholder') });
+  const audioInput = el('input', { type: 'file', accept: 'audio/*', class: 'song-file' });
+  const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'song-file' });
+  const errorBox = el('div');
+  let busy = false;
+
+  openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('songs.upload') })));
+    box.appendChild(el('div', { class: 'field' }, el('label', { text: t('songs.titleLabel') }), titleInput));
+    box.appendChild(el('div', { class: 'field' }, el('label', { text: t('songs.audioLabel') }), audioInput));
+    box.appendChild(el('div', { class: 'field' }, el('label', { text: t('songs.coverLabel') }), coverInput));
+    box.appendChild(errorBox);
+
+    const fail = (message) => errorBox.replaceChildren(el('div', { class: 'form-error', text: message }));
+    const save = el('button', { class: 'btn btn-primary', type: 'button' }, t('songs.add'));
+
+    save.addEventListener('click', async () => {
+      if (busy) return;
+      const title = titleInput.value.trim();
+      const audioFile = audioInput.files[0];
+      const coverFile = coverInput.files[0];
+      if (!title) { fail(t('songs.needTitle')); return; }
+      if (!audioFile) { fail(t('songs.needAudio')); return; }
+      if (audioFile.size > MAX_AUDIO_BYTES) { fail(t('songs.tooLarge')); return; }
+
+      busy = true;
+      save.disabled = true;
+      const original = save.textContent;
+      save.textContent = t('songs.uploading');
+      errorBox.replaceChildren();
+      try {
+        const form = new FormData();
+        form.append('title', title);
+        form.append('audio', audioFile, audioFile.name);
+        if (coverFile) {
+          const optimized = await optimizeImage(coverFile);
+          if (optimized.blob.size > MAX_UPLOAD_BYTES) throw new Error(t('songs.coverTooLarge'));
+          form.append('cover', optimized.blob, coverFile.name);
+        }
+        await api.uploadSong(form);
+        toast(t('songs.uploaded'), 'success');
+        close();
+        reload();
+      } catch (error) {
+        fail(error.message);
+        busy = false;
+        save.disabled = false;
+        save.textContent = original;
+      }
+    });
+
+    box.appendChild(el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.cancel')),
+      save,
+    ));
+    setTimeout(() => titleInput.focus(), 0);
+  });
 }

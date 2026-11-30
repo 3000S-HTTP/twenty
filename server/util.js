@@ -156,6 +156,24 @@ export function detectImage(buf) {
   return null;
 }
 
+/** Sniff a common audio type from magic bytes. Returns 'mp3' | 'm4a' | 'ogg' | 'wav' | 'webm' | 'aac' | null. */
+export function detectAudio(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf.slice(0, 3).toString('ascii') === 'ID3') return 'mp3';
+  // MPEG audio / AAC ADTS frame sync: 1111 1111 111x xxxx.
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) {
+    if ((buf[1] & 0xf6) === 0xf0) return 'aac';
+    return 'mp3';
+  }
+  if (buf.slice(4, 8).toString('ascii') === 'ftyp') return 'm4a';
+  if (buf.slice(0, 4).toString('ascii') === 'OggS') return 'ogg';
+  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WAVE') {
+    return 'wav';
+  }
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
+  return null;
+}
+
 export function clampText(value, max) {
   return String(value ?? '').replace(/\u0000/g, '').trim().slice(0, max);
 }

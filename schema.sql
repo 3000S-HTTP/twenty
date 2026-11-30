@@ -51,6 +51,17 @@ CREATE TABLE IF NOT EXISTS uploads (
   bytes      BLOB NOT NULL
 );
 
+-- Short audio clips with an optional cover. Audio and cover are stored like
+-- other uploads (BLOBs in D1 on the hosted build, files on the dev server).
+CREATE TABLE IF NOT EXISTS songs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL DEFAULT '',
+  audio      TEXT NOT NULL,
+  cover      TEXT,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS likes (
   post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -122,6 +133,7 @@ CREATE INDEX IF NOT EXISTS idx_posts_user    ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(id DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_songs_user    ON songs(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_convs_a       ON conversations(user_a, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_convs_b       ON conversations(user_b, last_message_at DESC);

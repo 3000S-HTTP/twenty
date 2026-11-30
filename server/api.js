@@ -12,6 +12,7 @@ import {
   readBody,
   parseMultipart,
   detectImage,
+  detectAudio,
   clampText,
   toStringId,
 } from './util.js';
@@ -22,6 +23,7 @@ const SESSION_COOKIE = 'pg_session';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 1_800_000; // D1 keeps hosted songs under 2 MB per row.
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -80,6 +82,16 @@ function postView(row) {
     likeCount: Number(row.like_count) || 0,
     commentCount: Number(row.comment_count) || 0,
     liked: !!row.liked,
+  };
+}
+
+function songView(row) {
+  return {
+    id: row.id,
+    title: row.title || '',
+    audio: mediaUrl(row.audio),
+    cover: mediaUrl(row.cover),
+    createdAt: row.created_at,
   };
 }
 
@@ -188,6 +200,16 @@ function saveUpload(file, prefix, maxBytes) {
   if (file.data.length > maxBytes) throw new HttpError(413, 'That file is too large.');
   const ext = detectImage(file.data);
   if (!ext) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  const filename = `${prefix}_${randomToken(8)}.${ext}`;
+  writeFileSync(join(UPLOAD_DIR, filename), file.data);
+  return filename;
+}
+
+function saveAudio(file, prefix, maxBytes) {
+  if (!file || !file.data || file.data.length === 0) throw new HttpError(400, 'Please choose an audio file.');
+  if (file.data.length > maxBytes) throw new HttpError(413, 'That song is too large. Please pick one under 1.8 MB.');
+  const ext = detectAudio(file.data);
+  if (!ext) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
   const filename = `${prefix}_${randomToken(8)}.${ext}`;
   writeFileSync(join(UPLOAD_DIR, filename), file.data);
   return filename;
@@ -396,12 +418,62 @@ function getProfile(req, res, { user, params }) {
   const posts = db
     .prepare(`${POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC`)
     .all(viewer, target.id);
+  const songs = db
+    .prepare('SELECT * FROM songs WHERE user_id = ? ORDER BY id DESC')
+    .all(target.id)
+    .map(songView);
   json(res, 200, {
     user: { ...publicUser(target, viewer), relation: relationBetween(viewer, target.id) },
     postCount: posts.length,
     friends: friendCount(target.id),
     posts: posts.map(postView),
+    songs,
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Songs                                                               */
+/* ------------------------------------------------------------------ */
+
+async function createSong(req, res, { user }) {
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
+
+  const raw = await readBody(req);
+  const { fields, files } = parseMultipart(raw, contentType);
+  const title = clampText(fields.title, 60);
+  if (!title) throw new HttpError(400, 'Give your song a name.');
+
+  const audioFile = files.find((f) => f.name === 'audio');
+  const coverFile = files.find((f) => f.name === 'cover');
+
+  const audio = saveAudio(audioFile, 'song', MAX_AUDIO_BYTES);
+  let cover = null;
+  try {
+    if (coverFile && coverFile.data && coverFile.data.length) {
+      cover = saveUpload(coverFile, 'cover', MAX_IMAGE_BYTES);
+    }
+  } catch (error) {
+    removeUpload(audio);
+    throw error;
+  }
+
+  const result = db
+    .prepare('INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(user.id, title, audio, cover, now());
+  const row = db.prepare('SELECT * FROM songs WHERE id = ?').get(Number(result.lastInsertRowid));
+  json(res, 201, { song: songView(row) });
+}
+
+function deleteSong(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT * FROM songs WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'That song is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your song.');
+  db.prepare('DELETE FROM songs WHERE id = ?').run(id);
+  removeUpload(row.audio);
+  removeUpload(row.cover);
+  json(res, 200, { ok: true });
 }
 
 /* ------------------------------------------------------------------ */
@@ -989,6 +1061,8 @@ const routes = [
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
   ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
   ['DELETE', /^\/api\/comments\/(\d+)$/, true, deleteComment],
+  ['POST', /^\/api\/songs$/, true, createSong],
+  ['DELETE', /^\/api\/songs\/(\d+)$/, true, deleteSong],
   ['GET', /^\/api\/conversations$/, true, listConversations],
   ['POST', /^\/api\/conversations$/, true, openConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)$/, true, deleteConversation],
@@ -1015,6 +1089,7 @@ const PARAM_KEYS = {
   listComments: ['id'],
   addComment: ['id'],
   deleteComment: ['id'],
+  deleteSong: ['id'],
   listMessages: ['id'],
   sendMessage: ['id'],
   markRead: ['id'],
