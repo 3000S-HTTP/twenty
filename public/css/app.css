@@ -2,9 +2,27 @@
    twenty — pixel-art design system
    ========================================================================== */
 
+/* Persian pixel face: Rooyin Free (SIL Open Font License 1.1) by Mohammad
+   Darvishi. Self-hosted so the Persian UI keeps the pixel look without an
+   extra font CDN. Latin UI still uses the Google Fonts pixel faces. */
+@font-face {
+  font-family: 'RooyinFree';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/rooyin/RooyinFree-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'RooyinFree';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../fonts/rooyin/RooyinFree-Bold.woff2') format('woff2');
+}
+
 :root {
-  /* Pixel faces everywhere. Persian uses Handjet, a pixel font with Arabic
-     coverage, and falls back to Vazirmatn for any uncovered glyph. */
+  /* Pixel faces everywhere. Persian uses Rooyin Free and falls back to
+     Vazirmatn for any glyph the pixel face doesn't cover. */
   --font-display: 'Silkscreen', 'Pixelify Sans', ui-monospace, monospace;
   --font-pixel: 'Pixelify Sans', 'Segoe UI', system-ui, sans-serif;
   /* Everything reads in a pixel face now — notes, captions, messages, inputs. */
@@ -22,10 +40,10 @@
   --track: .02em;
 }
 
-/* Persian also gets a pixel face: Handjet supports Persian/Arabic glyphs. */
+/* Persian also gets a pixel face: Rooyin Free covers Persian/Arabic glyphs. */
 html[lang='fa'] {
-  --font-pixel: 'Handjet', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
-  --font-body: 'Handjet', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
+  --font-pixel: 'RooyinFree', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
+  --font-body: 'RooyinFree', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
   /* Letter-spacing breaks Persian word shapes, so keep it neutral. */
   --track: normal;
 }
@@ -195,13 +213,13 @@ img { image-rendering: auto; }
 ::selection { background: var(--yellow); color: var(--line); }
 
 h1, h2, h3, h4 { font-family: var(--font-pixel); font-weight: 700; line-height: 1.25; margin: 0; }
-/* Persian ascenders and dots need a little more air than Pixelify. Handjet is
-   light at small sizes, so nudge the body weight up for legibility. */
+/* Persian ascenders and dots need a little more air than Pixelify. Rooyin Free
+   only ships 400/700, so body text stays at regular for legibility. */
 html[lang='fa'] h1,
 html[lang='fa'] h2,
 html[lang='fa'] h3,
 html[lang='fa'] h4 { line-height: 1.45; letter-spacing: normal; }
-html[lang='fa'] body { line-height: 1.7; font-weight: 500; }
+html[lang='fa'] body { line-height: 1.7; font-weight: 400; }
 p { margin: 0; }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; }
