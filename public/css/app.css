@@ -3,7 +3,8 @@
    ========================================================================== */
 
 :root {
-  /* Pixel faces everywhere; Persian falls back to Vazirmatn below. */
+  /* Pixel faces everywhere. Persian uses Handjet, a pixel font with Arabic
+     coverage, and falls back to Vazirmatn for any uncovered glyph. */
   --font-display: 'Silkscreen', 'Pixelify Sans', ui-monospace, monospace;
   --font-pixel: 'Pixelify Sans', 'Segoe UI', system-ui, sans-serif;
   /* Everything reads in a pixel face now — notes, captions, messages, inputs. */
@@ -15,17 +16,22 @@
   --content: 620px;
   --wide: 940px;
   --av-size: 40px;
+  /* Horizontal multiplier for the pixel drop-shadows; RTL mirrors it. */
+  --shadow-dir: 1;
   /* Small-caps tracking for Latin UI labels. Persian turns this off. */
   --track: .02em;
 }
 
-/* Persian gets a font with real coverage; the pixel fonts are Latin-only. */
+/* Persian also gets a pixel face: Handjet supports Persian/Arabic glyphs. */
 html[lang='fa'] {
-  --font-pixel: 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
-  --font-body: 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
+  --font-pixel: 'Handjet', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
+  --font-body: 'Handjet', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
   /* Letter-spacing breaks Persian word shapes, so keep it neutral. */
   --track: normal;
 }
+
+/* Right-to-left: flip the fixed pixel shadows so depth follows the page. */
+[dir='rtl'] { --shadow-dir: -1; }
 
 /* ---------- palettes ---------------------------------------------------- */
 
@@ -189,12 +195,13 @@ img { image-rendering: auto; }
 ::selection { background: var(--yellow); color: var(--line); }
 
 h1, h2, h3, h4 { font-family: var(--font-pixel); font-weight: 700; line-height: 1.25; margin: 0; }
-/* Persian ascenders and dots need a little more air than Pixelify. */
+/* Persian ascenders and dots need a little more air than Pixelify. Handjet is
+   light at small sizes, so nudge the body weight up for legibility. */
 html[lang='fa'] h1,
 html[lang='fa'] h2,
 html[lang='fa'] h3,
 html[lang='fa'] h4 { line-height: 1.45; letter-spacing: normal; }
-html[lang='fa'] body { line-height: 1.7; }
+html[lang='fa'] body { line-height: 1.7; font-weight: 500; }
 p { margin: 0; }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; }
@@ -233,8 +240,10 @@ input, textarea, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) { .boot-dots i { animation: none; opacity: 1; } }
 
 .sr-only {
-  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  position: absolute !important; width: 1px !important; height: 1px !important;
+  padding: 0 !important; margin: -1px !important;
+  overflow: hidden !important; clip: rect(0 0 0 0) !important; clip-path: inset(50%) !important;
+  white-space: nowrap !important; border: 0 !important;
 }
 
 :focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
@@ -245,7 +254,7 @@ input, textarea, select { font: inherit; color: inherit; }
 .frame {
   background: var(--card);
   border: var(--bw) solid var(--line);
-  box-shadow: var(--shadow-off) var(--shadow-off) 0 0 var(--shadow);
+  box-shadow: calc(var(--shadow-off) * var(--shadow-dir)) var(--shadow-off) 0 0 var(--shadow);
 }
 
 .pixel-icon {
@@ -271,13 +280,13 @@ input, textarea, select { font: inherit; color: inherit; }
   padding: .55rem .95rem; cursor: pointer; user-select: none;
   background: var(--card); color: var(--ink);
   border: var(--bw) solid var(--line);
-  box-shadow: 3px 3px 0 0 var(--shadow);
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
   transition: transform .06s ease, box-shadow .06s ease, background-color .12s ease, color .12s ease;
 }
 .btn .pixel-icon { width: 1.15em; height: 1.15em; }
 .btn:hover { background: var(--card-2); }
-.btn:active { transform: translate(3px, 3px); box-shadow: 0 0 0 0 var(--shadow); }
-.btn[disabled] { opacity: .55; cursor: not-allowed; box-shadow: 3px 3px 0 0 var(--shadow); }
+.btn:active { transform: translate(calc(3px * var(--shadow-dir)), 3px); box-shadow: 0 0 0 0 var(--shadow); }
+.btn[disabled] { opacity: .55; cursor: not-allowed; box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow); }
 .btn[disabled]:hover { background: var(--card); }
 .btn-primary { background: var(--accent); color: var(--accent-ink); }
 .btn-primary:hover { background: var(--accent-2); color: var(--accent-ink); }
@@ -285,7 +294,7 @@ input, textarea, select { font: inherit; color: inherit; }
 .btn-danger:hover { background: var(--danger); color: var(--accent-ink); }
 .btn-ghost { background: transparent; box-shadow: none; border-width: 2px; }
 .btn-ghost:hover { background: var(--card-2); }
-.btn-ghost:active { transform: translate(2px, 2px); }
+.btn-ghost:active { transform: translate(calc(2px * var(--shadow-dir)), 2px); }
 .btn-block { width: 100%; }
 .btn.sm { font-size: .82rem; padding: .35rem .6rem; }
 .btn.lg { font-size: 1.05rem; padding: .7rem 1.2rem; }
@@ -294,11 +303,11 @@ input, textarea, select { font: inherit; color: inherit; }
   display: inline-flex; align-items: center; justify-content: center;
   width: 2.75rem; height: 2.75rem; flex: none; cursor: pointer; padding: 0;
   background: var(--card); border: var(--bw) solid var(--line);
-  box-shadow: 3px 3px 0 0 var(--shadow);
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
   transition: transform .06s ease, box-shadow .06s ease, background-color .12s ease;
 }
 .icon-btn:hover { background: var(--card-2); }
-.icon-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 0 var(--shadow); }
+.icon-btn:active { transform: translate(calc(2px * var(--shadow-dir)), 2px); box-shadow: calc(1px * var(--shadow-dir)) 1px 0 0 var(--shadow); }
 .icon-btn.plain { border: 0; box-shadow: none; background: transparent; }
 .icon-btn.plain:hover { background: var(--card-2); }
 .icon-btn.active { background: var(--accent); color: var(--accent-ink); }
@@ -316,7 +325,7 @@ input[type='text'], input[type='email'], input[type='password'], input[type='sea
   border: var(--bw) solid var(--line); padding: .6rem .7rem; width: 100%;
   border-radius: 0; transition: box-shadow .1s ease;
 }
-input:focus, textarea:focus, select:focus { outline: none; box-shadow: 3px 3px 0 0 var(--shadow); }
+input:focus, textarea:focus, select:focus { outline: none; box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow); }
 input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid var(--ring); outline-offset: 1px; }
 textarea { resize: vertical; min-height: 72px; line-height: 1.55; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
@@ -354,7 +363,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .brand .logo-badge {
   display: grid; place-items: center; width: 2rem; height: 2rem;
   background: var(--accent); color: var(--accent-ink); border: var(--bw) solid var(--line);
-  box-shadow: 2px 2px 0 0 var(--shadow);
+  box-shadow: calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
 .brand .logo-badge .pixel-icon { width: 1.25rem; height: 1.25rem; }
 
@@ -368,7 +377,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 }
 .nav-item:hover { background: var(--card-2); }
 .nav-item:hover .pixel-icon { color: var(--accent); }
-.nav-item:active { transform: translate(1px, 1px); }
+.nav-item:active { transform: translate(calc(1px * var(--shadow-dir)), 1px); }
 .nav-item.active { background: var(--card-2); border-color: var(--line); }
 .nav-item.active .pixel-icon { color: var(--accent); }
 .nav-item .pixel-icon { width: 1.35rem; height: 1.35rem; transition: color .12s ease; }
@@ -431,7 +440,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 }
 .action-btn:hover { background: var(--card-2); }
 .action-btn:not(.liked):hover { color: var(--accent); }
-.action-btn:active { transform: translate(1px, 1px); }
+.action-btn:active { transform: translate(calc(1px * var(--shadow-dir)), 1px); }
 .action-btn[disabled] { opacity: .5; cursor: not-allowed; }
 .action-btn .pixel-icon { transition: color .12s ease; }
 .action-btn.liked { color: var(--like); }
@@ -598,7 +607,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
   transition: background-color .12s ease, color .12s ease, transform .06s ease;
 }
 .song-play:hover { background: var(--accent); color: var(--card); }
-.song-play:active { transform: translate(1px, 1px); }
+.song-play:active { transform: translate(calc(1px * var(--shadow-dir)), 1px); }
 .song-play .pixel-icon { width: 1.1rem; height: 1.1rem; }
 .song-play.is-playing .pixel-icon { fill: currentColor; }
 .song-delete { flex: none; }
@@ -685,7 +694,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 }
 .conv-item:last-child { border-bottom: 0; }
 .conv-item:hover { background: var(--card-2); }
-.conv-item.active { background: var(--card-2); box-shadow: inset 4px 0 0 0 var(--accent); }
+.conv-item.active { background: var(--card-2); box-shadow: inset calc(4px * var(--shadow-dir)) 0 0 0 var(--accent); }
 .conv-item .who { min-width: 0; flex: 1; }
 .conv-item .who .name { font-family: var(--font-pixel); font-weight: 600; display: flex; align-items: center; gap: .4rem; }
 .conv-item .who .last { color: var(--muted); font-size: .85rem; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext; }
@@ -713,7 +722,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 /* ---------- message extras (reply / edit / select) ---------------------- */
 
 .bubble-row { align-items: flex-end; gap: .25rem; }
-.bubble-row.mine { flex-direction: row-reverse; }
+/* “Mine” rows use justify-content: flex-end, which already mirrors with the
+   page direction. A row-reverse here would cancel that out in both scripts. */
 .msg { white-space: normal; line-height: 1.5; }
 .msg-text { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .msg-edited { display: block; font-size: .66rem; opacity: .65; margin-top: .15rem; }
@@ -783,7 +793,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .toasts { position: fixed; z-index: 200; left: 50%; bottom: 5.2rem; transform: translateX(-50%); display: flex; flex-direction: column; gap: .5rem; align-items: center; pointer-events: none; width: min(440px, calc(100% - 2rem)); }
 .toast {
   pointer-events: auto; width: 100%; padding: .65rem .8rem; display: flex; align-items: center; gap: .6rem;
-  background: var(--card); border: var(--bw) solid var(--line); box-shadow: var(--shadow-off) var(--shadow-off) 0 0 var(--shadow);
+  background: var(--card); border: var(--bw) solid var(--line); box-shadow: calc(var(--shadow-off) * var(--shadow-dir)) var(--shadow-off) 0 0 var(--shadow);
   font-size: .92rem; line-height: 1.45; animation: toast-in .16s ease;
 }
 .toast.error { border-color: var(--danger); color: var(--danger); }
@@ -824,8 +834,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
   transition: transform .06s ease, box-shadow .06s ease, background-color .12s ease, border-color .12s ease;
 }
 .theme-option:hover { background: var(--card-2); }
-.theme-option.active { border-color: var(--accent); box-shadow: 3px 3px 0 0 var(--accent); }
-.theme-option:active { transform: translate(2px, 2px); box-shadow: 0 0 0 0 transparent; }
+.theme-option.active { border-color: var(--accent); box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--accent); }
+.theme-option:active { transform: translate(calc(2px * var(--shadow-dir)), 2px); box-shadow: 0 0 0 0 transparent; }
 .theme-swatch { display: flex; height: 2.1rem; border: 2px solid var(--line); overflow: hidden; }
 .theme-swatch .sw { flex: 1; }
 .theme-swatch .sw.bg { flex: 2; }
@@ -841,7 +851,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
   transition: background-color .12s ease, border-color .12s ease, box-shadow .06s ease;
 }
 .choice-option:hover { background: var(--card-2); }
-.choice-option.active { border-color: var(--accent); box-shadow: 3px 3px 0 0 var(--accent); }
+.choice-option.active { border-color: var(--accent); box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--accent); }
 .choice-option .pixel-icon { color: var(--accent); }
 .choice-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .7rem; }
 
@@ -852,8 +862,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
   transition: transform .06s ease, box-shadow .06s ease, background-color .12s ease, border-color .12s ease;
 }
 .reaction-option:hover { background: var(--card-2); }
-.reaction-option.active { border-color: var(--accent); box-shadow: 3px 3px 0 0 var(--accent); }
-.reaction-option:active { transform: translate(2px, 2px); box-shadow: 0 0 0 0 transparent; }
+.reaction-option.active { border-color: var(--accent); box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--accent); }
+.reaction-option:active { transform: translate(calc(2px * var(--shadow-dir)), 2px); box-shadow: 0 0 0 0 transparent; }
 .reaction-option .reaction-icon {
   display: inline-flex; align-items: center; justify-content: center;
   width: 2.6rem; height: 2.6rem; border: 2px solid var(--line); background: var(--card-2);
@@ -870,8 +880,14 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 
 /* ---------- RTL adjustments -------------------------------------------- */
 
-/* box-shadow has no logical side, so the active-chat rail needs one flip. */
-[dir='rtl'] .conv-item.active { box-shadow: inset -4px 0 0 0 var(--accent); }
+/* Pixel drop-shadows and press offsets are mirrored by --shadow-dir (see
+   :root and [dir='rtl']). Directional icons are mirrored below. */
+[dir='rtl'] .pixel-icon[data-icon='back'],
+[dir='rtl'] .pixel-icon[data-icon='send'],
+[dir='rtl'] .pixel-icon[data-icon='reply'],
+[dir='rtl'] .pixel-icon[data-icon='logout'] {
+  transform: scaleX(-1);
+}
 
 /* ---------- empty / loading -------------------------------------------- */
 
@@ -909,7 +925,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .lang-chip {
   font-family: var(--font-pixel); font-size: .8rem; line-height: 1.2; letter-spacing: var(--track);
   padding: .4rem .65rem; cursor: pointer;
-  background: var(--card); border: 2px solid var(--line); box-shadow: 2px 2px 0 0 var(--shadow);
+  background: var(--card); border: 2px solid var(--line); box-shadow: calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
   transition: background-color .12s ease, color .12s ease;
 }
 .lang-chip.active { background: var(--accent); color: var(--accent-ink); }

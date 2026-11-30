@@ -87,6 +87,7 @@ export function icon(name, className = '') {
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('class', `pixel-icon ${className}`.trim());
+  svg.setAttribute('data-icon', ICONS[name] ? name : 'sparkle');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
   svg.setAttribute('fill', 'none');
