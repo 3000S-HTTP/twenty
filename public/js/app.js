@@ -29,8 +29,9 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
 /* Bump this when shipping user-visible changes: each version shows the
    "What's new" popup once, on the next visit. */
-const APP_VERSION = '2';
+const APP_VERSION = '3';
 const WHATS_NEW_KEY = 'twenty_whatsnew';
+let whatsNewShowing = false;
 
 let shellNavRefs = [];
 let notifBadgeEl = null;
@@ -49,7 +50,10 @@ function buildNav(container) {
   const refs = [];
   for (const item of NAV) {
     const target = item.profile ? `/u/${encodeURIComponent(state.user.username)}` : item.path;
-    const btn = el('button', { class: 'nav-item', type: 'button', onClick: () => navigate(target) },
+    const btn = el('button', {
+      class: 'nav-item', type: 'button', 'aria-label': t(item.labelKey),
+      onClick: () => navigate(target),
+    },
       icon(item.icon),
       el('span', { text: t(item.labelKey) }),
       item.badge ? el('span', { class: 'badge', style: { display: 'none' } }, '0') : null,
@@ -209,9 +213,11 @@ async function route() {
 function maybeShowWhatsNew() {
   let seen = null;
   try { seen = localStorage.getItem(WHATS_NEW_KEY); } catch { /* storage may be blocked */ }
-  if (seen === APP_VERSION) return;
+  if (seen === APP_VERSION || whatsNewShowing) return;
+  whatsNewShowing = true;
 
   const markSeen = () => {
+    whatsNewShowing = false;
     try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION); } catch { /* ignore */ }
   };
 
@@ -221,9 +227,9 @@ function maybeShowWhatsNew() {
     ));
     box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead') }));
     box.appendChild(el('ul', { class: 'whatsnew-list' },
-      el('li', {}, icon('sparkle', 'sm'), el('span', { text: t('whatsNew.item1') })),
-      el('li', {}, icon('heart', 'sm'), el('span', { text: t('whatsNew.item2') })),
-      el('li', {}, icon('music', 'sm'), el('span', { text: t('whatsNew.item3') })),
+      el('li', {}, icon('images', 'sm'), el('span', { text: t('whatsNew.item1') })),
+      el('li', {}, icon('chat', 'sm'), el('span', { text: t('whatsNew.item2') })),
+      el('li', {}, icon('snowflake', 'sm'), el('span', { text: t('whatsNew.item3') })),
     ));
     box.appendChild(el('div', { class: 'modal-actions' },
       el('button', {
@@ -258,6 +264,7 @@ async function boot() {
     refreshNotifications();
     if (parseHash().path === '/') route();
     else location.hash = '/';
+    maybeShowWhatsNew();
   });
   on('logout', logout);
   on('lang', () => {
@@ -283,7 +290,7 @@ async function boot() {
     refreshNotifications();
   }
   route();
-  maybeShowWhatsNew();
+  if (state.user) maybeShowWhatsNew();
 }
 
 boot();

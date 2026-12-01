@@ -48,6 +48,31 @@ const qs = (params) => {
   return text ? `?${text}` : '';
 };
 
+/** Upload with real progress events (fetch cannot report upload progress). */
+function uploadWithProgress(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
+    });
+    xhr.addEventListener('load', () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new ApiError(localizeError(data.error || 'Something went wrong.'), xhr.status));
+    });
+    xhr.addEventListener('error', () => reject(new ApiError('You appear to be offline.', 0)));
+    xhr.addEventListener('abort', () => reject(new ApiError('Upload cancelled.', 0)));
+    xhr.send(form);
+  });
+}
+
 export const api = {
   me: () => request('GET', '/api/auth/me'),
   signup: (data) => request('POST', '/api/auth/signup', data),
@@ -70,14 +95,17 @@ export const api = {
   feed: ({ before, limit } = {}) => request('GET', `/api/posts${qs({ before, limit })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),
+  createPostWithProgress: (form, onProgress) => uploadWithProgress('/api/posts', form, onProgress),
   createNote: (caption) => request('POST', '/api/posts', { caption }),
   editPost: (id, data) => request('PATCH', `/api/posts/${id}`, data),
   deletePost: (id) => request('DELETE', `/api/posts/${id}`),
   uploadSong: (form) => request('POST', '/api/songs', form),
   deleteSong: (id) => request('DELETE', `/api/songs/${id}`),
   like: (id) => request('POST', `/api/posts/${id}/like`),
+  setComments: (id, enabled) => request('PATCH', `/api/posts/${id}/comments`, { enabled }),
   comments: (id) => request('GET', `/api/posts/${id}/comments`),
-  addComment: (id, body) => request('POST', `/api/posts/${id}/comments`, { body }),
+  addComment: (id, body, parentId) => request('POST', `/api/posts/${id}/comments`, parentId ? { body, parentId } : { body }),
+  likeComment: (id, liked) => request('POST', `/api/comments/${id}/like`, { liked }),
   deleteComment: (id) => request('DELETE', `/api/comments/${id}`),
 
   conversations: () => request('GET', '/api/conversations'),

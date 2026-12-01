@@ -46,12 +46,23 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE TABLE IF NOT EXISTS posts (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  image            TEXT NOT NULL,
+  width            INTEGER,
+  height           INTEGER,
+  caption          TEXT NOT NULL DEFAULT '',
+  comments_enabled INTEGER NOT NULL DEFAULT 1,
+  created_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS post_media (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   image      TEXT NOT NULL,
   width      INTEGER,
   height     INTEGER,
-  caption    TEXT NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -66,8 +77,17 @@ CREATE TABLE IF NOT EXISTS comments (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id  INTEGER REFERENCES comments(id) ON DELETE CASCADE,
+  root_id    INTEGER REFERENCES comments(id) ON DELETE CASCADE,
   body       TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comment_likes (
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (comment_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS songs (
@@ -128,7 +148,9 @@ CREATE TABLE IF NOT EXISTS reads (
 
 CREATE INDEX IF NOT EXISTS idx_posts_user       ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created    ON posts(id DESC);
+CREATE INDEX IF NOT EXISTS idx_post_media_post  ON post_media(post_id, position);
 CREATE INDEX IF NOT EXISTS idx_comments_post    ON comments(post_id, id);
+CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv    ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_songs_user       ON songs(user_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_one_per_user ON songs(user_id);
@@ -159,6 +181,26 @@ if (!messageColumns.some((column) => column.name === 'reply_to_id')) {
 if (!messageColumns.some((column) => column.name === 'edited_at')) {
   db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
 }
+
+// Older databases predate per-post comment controls and threaded replies.
+const postColumns = db.prepare('PRAGMA table_info(posts)').all();
+if (!postColumns.some((column) => column.name === 'comments_enabled')) {
+  db.exec('ALTER TABLE posts ADD COLUMN comments_enabled INTEGER NOT NULL DEFAULT 1');
+}
+
+const commentColumns = db.prepare('PRAGMA table_info(comments)').all();
+if (!commentColumns.some((column) => column.name === 'parent_id')) {
+  db.exec('ALTER TABLE comments ADD COLUMN parent_id INTEGER REFERENCES comments(id) ON DELETE CASCADE');
+}
+if (!commentColumns.some((column) => column.name === 'root_id')) {
+  db.exec('ALTER TABLE comments ADD COLUMN root_id INTEGER REFERENCES comments(id) ON DELETE CASCADE');
+}
+
+// These indexes reference columns added above, so create them after the ALTERs.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id, id);
+  CREATE INDEX IF NOT EXISTS idx_comments_root ON comments(root_id, id);
+`);
 
 seedDatabase(db);
 

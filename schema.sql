@@ -32,12 +32,26 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE TABLE IF NOT EXISTS posts (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  image            TEXT NOT NULL,
+  width            INTEGER,
+  height           INTEGER,
+  caption          TEXT NOT NULL DEFAULT '',
+  comments_enabled INTEGER NOT NULL DEFAULT 1,
+  created_at       INTEGER NOT NULL
+);
+
+-- A carousel is still one post: `posts.image` keeps the first photo for older
+-- clients, and every slide (including single-photo posts) is listed here in
+-- display order. Existing posts without rows fall back to `posts.image`.
+CREATE TABLE IF NOT EXISTS post_media (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   image      TEXT NOT NULL,
   width      INTEGER,
   height     INTEGER,
-  caption    TEXT NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -82,8 +96,19 @@ CREATE TABLE IF NOT EXISTS comments (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id  INTEGER REFERENCES comments(id) ON DELETE CASCADE,
+  root_id    INTEGER REFERENCES comments(id) ON DELETE CASCADE,
   body       TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+
+-- Comment likes are deliberately a separate table from post likes: the two
+-- features share no rows and toggling one can never change the other.
+CREATE TABLE IF NOT EXISTS comment_likes (
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (comment_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS friendships (
@@ -140,7 +165,11 @@ CREATE TABLE IF NOT EXISTS meta (
 
 CREATE INDEX IF NOT EXISTS idx_posts_user    ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(id DESC);
+CREATE INDEX IF NOT EXISTS idx_post_media_post ON post_media(post_id, position);
 CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
+CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id, id);
+CREATE INDEX IF NOT EXISTS idx_comments_root ON comments(root_id, id);
+CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_songs_user    ON songs(user_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_one_per_user ON songs(user_id);

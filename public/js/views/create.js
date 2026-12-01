@@ -2,7 +2,17 @@ import { el, icon, toast, clear } from '../ui.js';
 import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
-import { t } from '../i18n.js';
+import { t, formatNumber } from '../i18n.js';
+
+/** Must match MAX_CAROUSEL_IMAGES on the server. */
+const MAX_CAROUSEL_IMAGES = 10;
+
+/** Pick a safe filename extension for the multipart part. */
+function uploadName(item) {
+  const type = item.blob.type;
+  const ext = type === 'image/png' ? 'png' : type === 'image/gif' ? 'gif' : type === 'image/webp' ? 'webp' : 'jpg';
+  return `upload.${ext}`;
+}
 
 export async function renderCreate(mount) {
   const wrap = el('div', { class: 'container' });
@@ -18,17 +28,36 @@ export async function renderCreate(mount) {
   wrap.append(tabs, stage);
 
   let mode = 'photo';
-  let selected = null;
+  /** @type {Array<{blob: Blob, width: number|null, height: number|null, name: string, size: number, key: string, url: string}>} */
+  let selected = [];
+  let dragIndex = null;
+  let uploading = false;
 
   /* ---- shared bits ---- */
   const errorBox = el('div');
 
   /* ---- photo mode ---- */
-  const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
-  fileInput.addEventListener('change', () => handleFile(fileInput.files[0]));
+  const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only', multiple: true });
+  fileInput.addEventListener('change', () => {
+    handleFiles(fileInput.files);
+    fileInput.value = '';
+  });
 
   const caption = el('textarea', { maxlength: '500', placeholder: t('create.captionPlaceholder') });
   const photoShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button', disabled: true }, icon('send', 'sm'), t('create.share'));
+  const photoCancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+  photoCancelBtn.addEventListener('click', () => {
+    if (uploading) return;
+    clearSelection();
+    paint();
+  });
+
+  const progressBar = el('span');
+  const progressStatus = el('p', { class: 'upload-status' });
+  const progressWrap = el('div', { class: 'mt', style: { display: 'none' } },
+    el('div', { class: 'upload-meter' }, progressBar),
+    progressStatus,
+  );
 
   const drop = el('div', {
     class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': t('create.chooseAria'),
@@ -49,11 +78,8 @@ export async function renderCreate(mount) {
   ['dragleave', 'drop'].forEach((type) =>
     drop.addEventListener(type, (event) => { event.preventDefault(); drop.classList.remove('drag'); }));
   drop.addEventListener('drop', (event) => {
-    const file = event.dataTransfer?.files?.[0];
-    if (file) handleFile(file);
+    handleFiles(event.dataTransfer?.files);
   });
-
-  const preview = el('div', { class: 'preview-frame', style: { display: 'none' } });
 
   /* ---- note mode ---- */
   const noteInput = el('textarea', { class: 'note-input', maxlength: '280', placeholder: t('create.notePlaceholder') });
@@ -80,38 +106,237 @@ export async function renderCreate(mount) {
     if (mode === 'note') paintNote(); else paintPhoto();
   }
 
+  function revoke(item) {
+    if (item && item.url) URL.revokeObjectURL(item.url);
+  }
+
+  function clearSelection() {
+    selected.forEach(revoke);
+    selected = [];
+  }
+
   function paintPhoto() {
-    if (!selected) {
-      preview.style.display = 'none';
-      stage.append(drop, fileInput);
+    if (!selected.length) {
       photoShareBtn.disabled = true;
+      stage.append(
+        drop,
+        fileInput,
+        el('p', { class: 'hint mt', text: t('create.carouselHint') }),
+      );
       return;
     }
-    clear(preview);
-    const url = URL.createObjectURL(selected.blob);
-    preview.append(
-      el('img', { src: url, alt: t('create.previewAlt') }),
-      el('button', {
-        class: 'btn sm btn-danger clear-preview', type: 'button',
-        onClick: () => { selected = null; paint(); },
-      }, icon('close', 'sm'), t('action.remove')),
-    );
-    preview.style.display = '';
+
+    const editor = el('div', { class: 'media-editor' });
+    selected.forEach((item, index) => editor.appendChild(mediaThumb(item, index)));
+    if (selected.length < MAX_CAROUSEL_IMAGES) {
+      editor.appendChild(el('button', {
+        class: 'media-add', type: 'button', 'aria-label': t('create.addMore'),
+        onClick: () => { if (!uploading) fileInput.click(); },
+      }, icon('imagePlus'), t('create.addMore')));
+    }
+
+    const summary = el('span', {
+      class: 'media-summary',
+      text: t(selected.length === 1 ? 'create.photosSelectedOne' : 'create.photosSelected', {
+        count: formatNumber(selected.length),
+      }),
+    });
+
+    clear(photoShareBtn);
+    photoShareBtn.append(icon('send', 'sm'), selected.length > 1 ? t('create.carouselLabel') : t('create.share'));
+    photoShareBtn.disabled = uploading;
+    photoCancelBtn.disabled = uploading;
+
     stage.append(
-      preview,
+      el('div', { class: 'media-toolbar' },
+        summary,
+        el('span', { class: 'hint', text: t('create.maxPhotos', { count: formatNumber(MAX_CAROUSEL_IMAGES) }) }),
+      ),
+      editor,
+      fileInput,
       el('div', { class: 'field mt' }, el('label', { text: t('create.caption') }), caption),
       errorBox,
-      el('div', { class: 'row' },
-        photoShareBtn,
-        el('button', {
-          class: 'btn btn-ghost', type: 'button',
-          onClick: () => { selected = null; paint(); },
-        }, t('action.cancel')),
-      ),
+      progressWrap,
+      el('div', { class: 'row wrap' }, photoShareBtn, photoCancelBtn),
     );
-    photoShareBtn.disabled = false;
-    setTimeout(() => caption.focus(), 0);
+    if (!uploading) setTimeout(() => caption.focus(), 0);
   }
+
+  function mediaThumb(item, index) {
+    const thumb = el('div', {
+      class: 'media-thumb', draggable: 'true', dataset: { index: String(index) },
+      'aria-label': t('carousel.slide', { current: formatNumber(index + 1), total: formatNumber(selected.length) }),
+    },
+      el('img', { src: item.url, alt: t('create.previewAlt'), draggable: 'false' }),
+      el('span', { class: 'media-order', text: formatNumber(index + 1) }),
+    );
+
+    const tools = el('div', { class: 'media-tools' },
+      el('button', {
+        class: 'media-tool', type: 'button', disabled: index === 0,
+        'aria-label': t('create.moveLeft'), title: t('create.moveLeft'),
+        onClick: () => move(index, -1),
+      }, icon('moveLeft', 'sm')),
+      el('button', {
+        class: 'media-tool', type: 'button', disabled: index === selected.length - 1,
+        'aria-label': t('create.moveRight'), title: t('create.moveRight'),
+        onClick: () => move(index, 1),
+      }, icon('moveRight', 'sm')),
+      el('button', {
+        class: 'media-tool danger', type: 'button',
+        'aria-label': t('create.removePhoto'), title: t('create.removePhoto'),
+        onClick: () => removeAt(index),
+      }, icon('trash', 'sm')),
+    );
+    thumb.appendChild(tools);
+
+    thumb.addEventListener('dragstart', (event) => {
+      if (uploading) { event.preventDefault(); return; }
+      dragIndex = index;
+      thumb.classList.add('dragging');
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        // Firefox needs data set before a drag can start.
+        event.dataTransfer.setData('text/plain', String(index));
+      }
+    });
+    thumb.addEventListener('dragend', () => {
+      dragIndex = null;
+      thumb.classList.remove('dragging');
+    });
+    thumb.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      if (dragIndex !== null && dragIndex !== index) thumb.classList.add('drop-target');
+    });
+    thumb.addEventListener('dragleave', () => thumb.classList.remove('drop-target'));
+    thumb.addEventListener('drop', (event) => {
+      event.preventDefault();
+      thumb.classList.remove('drop-target');
+      const raw = event.dataTransfer?.getData('text/plain');
+      const from = dragIndex !== null ? dragIndex : Number(raw);
+      if (Number.isInteger(from)) reorder(from, index);
+      dragIndex = null;
+    });
+    return thumb;
+  }
+
+  function move(index, delta) {
+    reorder(index, index + delta);
+  }
+
+  function reorder(from, to) {
+    if (uploading) return;
+    if (!Number.isInteger(from) || !Number.isInteger(to)) return;
+    if (from < 0 || from >= selected.length || to < 0 || to >= selected.length || from === to) return;
+    const [item] = selected.splice(from, 1);
+    selected.splice(to, 0, item);
+    paint();
+  }
+
+  function removeAt(index) {
+    if (uploading) return;
+    const [item] = selected.splice(index, 1);
+    revoke(item);
+    if (!selected.length) {
+      caption.value = '';
+      errorBox.replaceChildren();
+    }
+    paint();
+  }
+
+  /* ---- photo handling ---- */
+  async function handleFiles(fileList) {
+    if (!fileList || !fileList.length || uploading) return;
+    const incoming = Array.from(fileList);
+    let added = 0;
+    let skippedForLimit = false;
+
+    for (const file of incoming) {
+      if (selected.length >= MAX_CAROUSEL_IMAGES) { skippedForLimit = true; break; }
+      if (!file.type.startsWith('image/')) {
+        toast(t('create.notImage'), 'error');
+        continue;
+      }
+      if (file.size > 25 * 1024 * 1024) {
+        toast(t('create.tooLarge'), 'error');
+        continue;
+      }
+      const key = `${file.name}:${file.size}:${file.lastModified}`;
+      if (selected.some((item) => item.key === key)) {
+        toast(t('create.duplicate'), 'error');
+        continue;
+      }
+      try {
+        const optimized = await optimizeImage(file);
+        if (optimized.blob.size > MAX_UPLOAD_BYTES) {
+          toast(t('create.tooLarge'), 'error');
+          continue;
+        }
+        selected.push({
+          ...optimized,
+          name: file.name,
+          size: optimized.blob.size,
+          key,
+          url: URL.createObjectURL(optimized.blob),
+        });
+        added += 1;
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    }
+
+    if (skippedForLimit) {
+      toast(t('create.tooManyPhotos', { count: formatNumber(MAX_CAROUSEL_IMAGES) }), 'error');
+    }
+    if (added) {
+      errorBox.replaceChildren();
+      paint();
+    }
+  }
+
+  photoShareBtn.addEventListener('click', async () => {
+    if (!selected.length || uploading) return;
+    uploading = true;
+    errorBox.replaceChildren();
+    progressWrap.style.display = '';
+    progressBar.style.width = '0%';
+    progressStatus.textContent = t('create.uploadProgress', { percent: formatNumber(0) });
+    clear(photoShareBtn);
+    photoShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
+    photoShareBtn.disabled = true;
+    photoCancelBtn.disabled = true;
+
+    const form = new FormData();
+    if (selected.length === 1) {
+      form.append('image', selected[0].blob, uploadName(selected[0]));
+    } else {
+      for (const item of selected) form.append('images', item.blob, uploadName(item));
+    }
+    form.append('caption', caption.value);
+    form.append('dims', JSON.stringify(selected.map((item) => ({
+      width: item.width || null,
+      height: item.height || null,
+    }))));
+
+    try {
+      await api.createPostWithProgress(form, (ratio) => {
+        const percent = Math.round(ratio * 100);
+        progressBar.style.width = `${percent}%`;
+        progressStatus.textContent = t('create.uploadProgress', { percent: formatNumber(percent) });
+      });
+      toast(t(selected.length > 1 ? 'create.carouselPosted' : 'create.posted'), 'success');
+      clearSelection();
+      navigate('/');
+    } catch (error) {
+      errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+      progressWrap.style.display = 'none';
+      uploading = false;
+      clear(photoShareBtn);
+      photoShareBtn.append(icon('send', 'sm'), t(selected.length > 1 ? 'create.carouselLabel' : 'create.share'));
+      photoShareBtn.disabled = false;
+      photoCancelBtn.disabled = false;
+    }
+  });
 
   function paintNote() {
     syncNote();
@@ -129,56 +354,6 @@ export async function renderCreate(mount) {
     );
     setTimeout(() => noteInput.focus(), 0);
   }
-
-  /* ---- photo handling ---- */
-  async function handleFile(file) {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast(t('create.notImage'), 'error');
-      return;
-    }
-    if (file.size > 25 * 1024 * 1024) {
-      toast(t('create.tooLarge'), 'error');
-      return;
-    }
-    try {
-      const optimized = await optimizeImage(file);
-      if (optimized.blob.size > MAX_UPLOAD_BYTES) {
-        toast(t('create.tooLarge'), 'error');
-        return;
-      }
-      selected = { ...optimized, name: file.name };
-      errorBox.replaceChildren();
-      paint();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }
-
-  photoShareBtn.addEventListener('click', async () => {
-    if (!selected) return;
-    photoShareBtn.disabled = true;
-    clear(photoShareBtn);
-    photoShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
-    const type = selected.blob.type;
-    const ext = type === 'image/png' ? 'png' : type === 'image/gif' ? 'gif' : type === 'image/webp' ? 'webp' : 'jpg';
-    const form = new FormData();
-    form.append('image', selected.blob, `upload.${ext}`);
-    form.append('caption', caption.value);
-    if (selected.width) form.append('width', String(selected.width));
-    if (selected.height) form.append('height', String(selected.height));
-
-    try {
-      await api.createPost(form);
-      toast(t('create.posted'), 'success');
-      navigate('/');
-    } catch (error) {
-      errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
-      clear(photoShareBtn);
-      photoShareBtn.append(icon('send', 'sm'), t('create.share'));
-      photoShareBtn.disabled = false;
-    }
-  });
 
   /* ---- note handling ---- */
   noteShareBtn.addEventListener('click', async () => {

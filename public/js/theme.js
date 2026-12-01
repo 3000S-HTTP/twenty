@@ -1,8 +1,9 @@
 /**
- * Theme switching. Six choices: follow the system, light, dark, monochrome,
- * monochrome-dark and amber (a warm retro-terminal look). The chosen theme is
- * stored locally and applied to <html data-theme="...">; "system" removes the
- * attribute and lets the CSS media query decide.
+ * Theme switching. Seven choices: follow the system, light, dark, monochrome,
+ * monochrome-dark, amber (a warm retro-terminal look) and Christmas (a cozy
+ * evergreen palette). The chosen theme is stored locally and applied to
+ * <html data-theme="...">; "system" removes the attribute and lets the CSS
+ * media query decide.
  */
 
 const STORAGE_KEY = 'twenty_theme';
@@ -14,6 +15,7 @@ export const THEMES = [
   { id: 'mono', labelKey: 'settings.theme.mono', colors: ['#f2f2f2', '#262626', '#0e0e0e'], meta: '#f2f2f2' },
   { id: 'mono-dark', labelKey: 'settings.theme.monoDark', colors: ['#151515', '#e8e8e8', '#f2f2f2'], meta: '#151515' },
   { id: 'amber', labelKey: 'settings.theme.amber', colors: ['#140d04', '#ffb347', '#ffd9a0'], meta: '#140d04' },
+  { id: 'christmas', labelKey: 'settings.theme.christmas', colors: ['#0b211a', '#b23a48', '#f6ecd2'], meta: '#0b211a' },
 ];
 
 const IDS = new Set(THEMES.map((theme) => theme.id));

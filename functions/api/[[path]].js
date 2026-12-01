@@ -17,6 +17,9 @@ const MAX_AVATAR_BYTES = 1_800_000;
 const MAX_AUDIO_BYTES = 5_000_000;
 // D1 caps one row at 2 MB, so bigger clips are stored as ordered parts.
 const AUDIO_PART_BYTES = 1_500_000;
+// A carousel is one post; keep the slide count small enough for free-plan
+// request limits while still feeling generous.
+const MAX_CAROUSEL_IMAGES = 10;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -185,14 +188,41 @@ function publicUser(row, viewerId) {
   };
 }
 
+/** Slides for a post: ordered post_media rows, or its single legacy image. */
+function postMedia(row) {
+  let list = [];
+  try {
+    list = JSON.parse(row.media_json || '[]');
+  } catch {
+    list = [];
+  }
+  if (!Array.isArray(list) || !list.length) {
+    if (!row.image) return [];
+    return [{ image: mediaUrl(row.image), width: row.width || null, height: row.height || null }];
+  }
+  return list
+    .slice()
+    .sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0))
+    .map((item) => ({
+      image: mediaUrl(item.image),
+      width: Number(item.width) || null,
+      height: Number(item.height) || null,
+    }));
+}
+
 function postView(row) {
+  const media = postMedia(row);
   return {
     id: row.id,
-    image: mediaUrl(row.image),
-    width: row.width || null,
-    height: row.height || null,
+    image: media.length ? media[0].image : mediaUrl(row.image),
+    width: media.length ? media[0].width : row.width || null,
+    height: media.length ? media[0].height : row.height || null,
+    media,
     caption: row.caption || '',
     createdAt: row.created_at,
+    commentsEnabled: row.comments_enabled === undefined || row.comments_enabled === null
+      ? true
+      : !!Number(row.comments_enabled),
     author: {
       id: row.user_id,
       username: row.username,
@@ -220,7 +250,10 @@ const POST_SELECT = `
   SELECT p.*, u.username, u.display_name, u.avatar, u.is_creator,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
-    EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked
+    EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
+    (SELECT json_group_array(json_object(
+        'image', pm.image, 'width', pm.width, 'height', pm.height, 'position', pm.position))
+       FROM post_media pm WHERE pm.post_id = p.id) AS media_json
   FROM posts p JOIN users u ON u.id = p.user_id
 `;
 
@@ -859,36 +892,100 @@ async function getPost(_request, env, { user, params }) {
 
 async function createPost(request, env, { user }) {
   const contentType = request.headers.get('content-type') || '';
-  let image;
-  let caption;
-  let width;
-  let height;
+  let files = [];
+  let caption = '';
+  let dims = [];
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image, caption is required.
     const body = await request.json().catch(() => ({}));
     caption = clampText(body.caption ?? body.note ?? body.body, 280);
     if (!caption) throw new HttpError(400, 'A note cannot be empty.');
-    image = '';
-    width = null;
-    height = null;
   } else if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
-    const file = form.get('image');
-    image = await saveUpload(env, file, 'post', MAX_IMAGE_BYTES);
+    const gallery = form.getAll('images').filter((file) => file && typeof file !== 'string' && file.size > 0);
+    const single = form.get('image');
+    files = gallery.length ? gallery : (single && typeof single !== 'string' && single.size > 0 ? [single] : []);
+    if (!files.length) throw new HttpError(400, 'Please choose an image.');
+    if (files.length > MAX_CAROUSEL_IMAGES) {
+      throw new HttpError(400, `A post can hold up to ${MAX_CAROUSEL_IMAGES} photos.`);
+    }
     caption = clampText(form.get('caption'), 500);
-    width = Number(form.get('width')) || null;
-    height = Number(form.get('height')) || null;
+    const dimsRaw = form.get('dims');
+    if (dimsRaw) {
+      try {
+        const parsed = JSON.parse(dimsRaw);
+        if (Array.isArray(parsed)) {
+          dims = parsed.map((item) => ({
+            width: Number(item && item.width) || null,
+            height: Number(item && item.height) || null,
+          }));
+        }
+      } catch {
+        dims = [];
+      }
+    }
+    if (!dims.length) {
+      const widths = form.getAll('width');
+      const heights = form.getAll('height');
+      dims = files.map((_, i) => ({
+        width: Number(widths[i]) || null,
+        height: Number(heights[i]) || null,
+      }));
+    }
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
 
-  const result = await env.DB.prepare(
-    'INSERT INTO posts (user_id, image, width, height, caption, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-  )
-    .bind(user.id, image, width, height, caption, Date.now())
-    .run();
-  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, result.meta.last_row_id).first();
+  // Save every slide first; if any upload fails, remove the ones already saved
+  // so a failed carousel never leaves orphaned bytes behind.
+  const keys = [];
+  try {
+    for (const file of files) {
+      keys.push(await saveUpload(env, file, 'post', MAX_IMAGE_BYTES));
+    }
+  } catch (error) {
+    for (const key of keys) await removeUpload(env, key);
+    throw error;
+  }
+
+  const cover = keys[0] || '';
+  const coverDims = dims[0] || { width: null, height: null };
+  const createdAt = Date.now();
+  let postId;
+  try {
+    const result = await env.DB.prepare(
+      'INSERT INTO posts (user_id, image, width, height, caption, comments_enabled, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
+    )
+      .bind(user.id, cover, coverDims.width, coverDims.height, caption, createdAt)
+      .run();
+    postId = result.meta.last_row_id;
+    if (keys.length) {
+      await env.DB.batch(keys.map((key, index) => env.DB.prepare(
+        'INSERT INTO post_media (post_id, image, width, height, position, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ).bind(
+        postId,
+        key,
+        (dims[index] && dims[index].width) || null,
+        (dims[index] && dims[index].height) || null,
+        index,
+        createdAt,
+      )));
+    }
+  } catch (error) {
+    // The post row (and any media rows) must not survive a failed transaction.
+    if (postId) {
+      try {
+        await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId).run();
+      } catch {
+        /* the row may not have been created */
+      }
+    }
+    for (const key of keys) await removeUpload(env, key);
+    throw error;
+  }
+
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, postId).first();
   return json(201, { post: postView(row) });
 }
 
@@ -897,8 +994,10 @@ async function deletePost(_request, env, { user, params }) {
   const row = await env.DB.prepare('SELECT * FROM posts WHERE id = ?').bind(id).first();
   if (!row) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+  const media = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ?').bind(id).all();
   await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
-  await removeUpload(env, row.image);
+  const keys = new Set([row.image, ...(media.results || []).map((item) => item.image)].filter(Boolean));
+  for (const key of keys) await removeUpload(env, key);
   return json(200, { ok: true });
 }
 
@@ -932,10 +1031,30 @@ async function updatePost(request, env, { user, params }) {
 
   if (!image && !caption) throw new HttpError(400, 'A note cannot be empty.');
 
+  const mediaRows = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')
+    .bind(id)
+    .all();
+  const media = mediaRows.results || [];
+  if (replaced && media.length > 1) {
+    await removeUpload(env, replaced);
+    throw new HttpError(400, 'Carousel photos cannot be replaced one at a time.');
+  }
+
   await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, caption = ? WHERE id = ?')
     .bind(image, width, height, caption, id)
     .run();
-  if (replaced) await removeUpload(env, row.image);
+
+  if (replaced) {
+    // Keep the ordered slide table in step with the legacy cover column.
+    const oldKeys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
+    await env.DB.prepare('DELETE FROM post_media WHERE post_id = ?').bind(id).run();
+    await env.DB.prepare(
+      'INSERT INTO post_media (post_id, image, width, height, position, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+    )
+      .bind(id, replaced, width, height, Date.now())
+      .run();
+    for (const key of oldKeys) await removeUpload(env, key);
+  }
 
   const updated = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, id).first();
   return json(200, { post: postView(updated) });
@@ -966,65 +1085,129 @@ async function toggleLike(_request, env, { user, params }) {
   return json(200, { liked: !existing, likeCount: Number(count.n) });
 }
 
-async function listComments(_request, env, { params }) {
+function commentView(row) {
+  return {
+    id: row.id,
+    postId: row.post_id,
+    parentId: row.parent_id || null,
+    // A top-level comment is its own thread root; replies point at the root.
+    rootId: row.root_id || row.id,
+    body: row.body,
+    createdAt: row.created_at,
+    likeCount: Number(row.like_count) || 0,
+    liked: !!row.liked,
+    author: {
+      id: row.user_id,
+      username: row.username,
+      displayName: row.display_name || row.username,
+      avatar: mediaUrl(row.avatar),
+      isCreator: !!row.is_creator,
+    },
+  };
+}
+
+const COMMENT_SELECT = `
+  SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator,
+    (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
+    EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked
+  FROM comments c JOIN users u ON u.id = c.user_id
+`;
+
+async function listComments(_request, env, { user, params }) {
   const id = toStringId(params.id);
   const rows = await env.DB.prepare(
-    `SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator
-     FROM comments c JOIN users u ON u.id = c.user_id WHERE c.post_id = ? ORDER BY c.id ASC`,
+    `${COMMENT_SELECT} WHERE c.post_id = ? ORDER BY c.id ASC`,
   )
-    .bind(id)
+    .bind(user ? user.id : 0, id)
     .all();
   return json(200, {
-    comments: (rows.results || []).map((c) => ({
-      id: c.id,
-      postId: c.post_id,
-      body: c.body,
-      createdAt: c.created_at,
-      author: {
-        id: c.user_id,
-        username: c.username,
-        displayName: c.display_name || c.username,
-        avatar: mediaUrl(c.avatar),
-        isCreator: !!c.is_creator,
-      },
-    })),
+    comments: (rows.results || []).map(commentView),
   });
 }
 
 async function addComment(request, env, { user, params }) {
   const id = toStringId(params.id);
-  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  const post = await env.DB.prepare('SELECT id, user_id, comments_enabled FROM posts WHERE id = ?').bind(id).first();
   if (!post) throw new HttpError(404, 'That post is gone.');
+  if (post.comments_enabled !== undefined && post.comments_enabled !== null && !Number(post.comments_enabled)) {
+    throw new HttpError(403, 'Comments are disabled for this post.');
+  }
   const body = await readJson(request);
   const text = clampText(body.body, 500);
   if (!text) throw new HttpError(400, 'A comment cannot be empty.');
+
+  let parentId = null;
+  let rootId = null;
+  const requestedParent = toStringId(body.parentId);
+  if (requestedParent) {
+    const parent = await env.DB.prepare('SELECT id, user_id, post_id, root_id FROM comments WHERE id = ?')
+      .bind(requestedParent)
+      .first();
+    if (!parent || parent.post_id !== id) throw new HttpError(404, 'That comment is gone.');
+    parentId = parent.id;
+    rootId = parent.root_id || parent.id;
+  }
+
   const result = await env.DB.prepare(
-    'INSERT INTO comments (post_id, user_id, body, created_at) VALUES (?, ?, ?, ?)',
+    'INSERT INTO comments (post_id, user_id, parent_id, root_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
   )
-    .bind(id, user.id, text, Date.now())
+    .bind(id, user.id, parentId, rootId, text, Date.now())
     .run();
-  await notify(env, post.user_id, user.id, 'comment', { postId: id, commentId: result.meta.last_row_id, body: text });
-  const row = await env.DB.prepare(
-    `SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator
-     FROM comments c JOIN users u ON u.id = c.user_id WHERE c.id = ?`,
-  )
-    .bind(result.meta.last_row_id)
-    .first();
-  return json(201, {
-    comment: {
-      id: row.id,
-      postId: row.post_id,
-      body: row.body,
-      createdAt: row.created_at,
-      author: {
-        id: row.user_id,
-        username: row.username,
-        displayName: row.display_name || row.username,
-        avatar: mediaUrl(row.avatar),
-        isCreator: !!row.is_creator,
-      },
-    },
+  const commentId = result.meta.last_row_id;
+
+  const parent = parentId
+    ? await env.DB.prepare('SELECT user_id FROM comments WHERE id = ?').bind(parentId).first()
+    : null;
+  await notify(env, post.user_id, user.id, parentId ? 'reply' : 'comment', {
+    postId: id, commentId, body: text,
   });
+  // A reply also lets the person being answered know, without double-notifying
+  // the post owner when they are the same person.
+  if (parent && parent.user_id !== post.user_id) {
+    await notify(env, parent.user_id, user.id, 'reply', { postId: id, commentId, body: text });
+  }
+
+  const row = await env.DB.prepare(`${COMMENT_SELECT} WHERE c.id = ?`)
+    .bind(user.id, commentId)
+    .first();
+  return json(201, { comment: commentView(row) });
+}
+
+async function toggleCommentLike(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const comment = await env.DB.prepare('SELECT id, user_id, post_id FROM comments WHERE id = ?').bind(id).first();
+  if (!comment) throw new HttpError(404, 'That comment is gone.');
+
+  // The client sends the state it wants, so retrying a request is harmless.
+  let desired = null;
+  if ((request.headers.get('content-type') || '').includes('application/json')) {
+    const body = await readJson(request);
+    if (typeof body.liked === 'boolean') desired = body.liked;
+  }
+  const existing = await env.DB.prepare('SELECT 1 AS x FROM comment_likes WHERE comment_id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first();
+  const liked = desired === null ? !existing : desired;
+
+  if (liked && !existing) {
+    await env.DB.prepare('INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)')
+      .bind(id, user.id, Date.now())
+      .run();
+    await env.DB.prepare(`DELETE FROM notifications WHERE type = 'comment_like' AND actor_id = ? AND comment_id = ?`)
+      .bind(user.id, id)
+      .run();
+    await notify(env, comment.user_id, user.id, 'comment_like', { postId: comment.post_id, commentId: id });
+  } else if (!liked && existing) {
+    await env.DB.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?')
+      .bind(id, user.id)
+      .run();
+    await env.DB.prepare(`DELETE FROM notifications WHERE type = 'comment_like' AND actor_id = ? AND comment_id = ?`)
+      .bind(user.id, id)
+      .run();
+  }
+
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM comment_likes WHERE comment_id = ?').bind(id).first();
+  return json(200, { liked, likeCount: Number(count.n) || 0 });
 }
 
 async function deleteComment(_request, env, { user, params }) {
@@ -1038,8 +1221,40 @@ async function deleteComment(_request, env, { user, params }) {
   if (row.user_id !== user.id && row.post_owner !== user.id) {
     throw new HttpError(403, 'You cannot remove that comment.');
   }
-  await env.DB.prepare('DELETE FROM comments WHERE id = ?').bind(id).run();
-  return json(200, { ok: true });
+
+  // Collect the whole subtree explicitly: D1 databases have foreign keys on,
+  // and this also covers older rows created before that was true.
+  const all = await env.DB.prepare('SELECT id, parent_id FROM comments WHERE post_id = ?').bind(row.post_id).all();
+  const children = new Map();
+  for (const item of all.results || []) {
+    if (!item.parent_id) continue;
+    if (!children.has(item.parent_id)) children.set(item.parent_id, []);
+    children.get(item.parent_id).push(item.id);
+  }
+  const doomed = [];
+  const stack = [id];
+  while (stack.length) {
+    const current = stack.pop();
+    if (doomed.includes(current)) continue;
+    doomed.push(current);
+    for (const child of children.get(current) || []) stack.push(child);
+  }
+  const marks = doomed.map(() => '?').join(', ');
+  await env.DB.prepare(`DELETE FROM comment_likes WHERE comment_id IN (${marks})`).bind(...doomed).run();
+  await env.DB.prepare(`DELETE FROM notifications WHERE comment_id IN (${marks})`).bind(...doomed).run();
+  await env.DB.prepare(`DELETE FROM comments WHERE id IN (${marks})`).bind(...doomed).run();
+  return json(200, { ok: true, deleted: doomed });
+}
+
+async function setPostComments(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id, comments_enabled FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (post.user_id !== user.id) throw new HttpError(403, 'Only the post owner can change this.');
+  const body = await readJson(request);
+  const enabled = typeof body.enabled === 'boolean' ? body.enabled : !Number(post.comments_enabled);
+  await env.DB.prepare('UPDATE posts SET comments_enabled = ? WHERE id = ?').bind(enabled ? 1 : 0, id).run();
+  return json(200, { commentsEnabled: enabled });
 }
 
 async function listConversations(_request, env, { user }) {
@@ -1257,8 +1472,10 @@ const routes = [
   ['PATCH', /^\/api\/posts\/(\d+)$/, true, updatePost],
   ['DELETE', /^\/api\/posts\/(\d+)$/, true, deletePost],
   ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
+  ['PATCH', /^\/api\/posts\/(\d+)\/comments$/, true, setPostComments],
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
   ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
+  ['POST', /^\/api\/comments\/(\d+)\/like$/, true, toggleCommentLike],
   ['DELETE', /^\/api\/comments\/(\d+)$/, true, deleteComment],
   ['POST', /^\/api\/songs$/, true, createSong],
   ['DELETE', /^\/api\/songs\/(\d+)$/, true, deleteSong],
@@ -1285,8 +1502,10 @@ const PARAM_KEYS = {
   deletePost: ['id'],
   updatePost: ['id'],
   toggleLike: ['id'],
+  setPostComments: ['id'],
   listComments: ['id'],
   addComment: ['id'],
+  toggleCommentLike: ['id'],
   deleteComment: ['id'],
   deleteSong: ['id'],
   listMessages: ['id'],

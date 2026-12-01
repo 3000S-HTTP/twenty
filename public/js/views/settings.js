@@ -37,6 +37,7 @@ export function renderSettings(mount) {
           el('span', { class: 'sw ink', style: { background: theme.colors[2] } }),
         ),
         el('span', { class: 'theme-label' },
+          theme.id === 'christmas' ? icon('ornament', 'sm') : null,
           el('span', { text: t(theme.labelKey) }),
           active ? icon('check', 'sm') : null,
         ),
@@ -51,6 +52,9 @@ export function renderSettings(mount) {
       el('span', { class: 'settings-label', text: t('settings.theme') }),
       themeGrid,
       el('p', { class: 'hint', text: t('settings.themeHint') }),
+      getTheme() === 'christmas'
+        ? el('p', { class: 'hint christmas-hint' }, icon('snowflake', 'sm'), t('settings.christmasHint'))
+        : null,
     ]));
 
     /* ---- reaction style ---- */

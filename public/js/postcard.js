@@ -50,14 +50,181 @@ async function sharePost(post) {
   toast(t(copied ? 'share.copied' : 'share.failed'), copied ? 'success' : 'error');
 }
 
+/** Ordered slides for a post, falling back to the legacy single image. */
+function postSlides(post) {
+  if (Array.isArray(post.media) && post.media.length) return post.media;
+  if (!post.image) return [];
+  return [{ image: post.image, width: post.width || null, height: post.height || null }];
+}
+
 /**
- * Modal for editing your own post: change the caption/note text, and (for
- * photos) optionally swap in a new image. Resolves with the updated post, or
- * null if cancelled.
+ * Swipeable, keyboard-accessible carousel. One post keeps one set of likes and
+ * comments; this only changes which slide is visible.
+ */
+function carouselViewer(post, slides) {
+  const total = slides.length;
+  let index = 0;
+  let dragMoved = false;
+
+  const first = slides[0] || {};
+  const frame = el('div', {
+    class: 'carousel-frame',
+    role: 'region',
+    'aria-label': t('carousel.media'),
+    tabindex: '0',
+  });
+  // Reserve the slide area up front so lazy images never shift the page.
+  frame.style.aspectRatio = first.width && first.height
+    ? `${first.width} / ${first.height}`
+    : '4 / 3';
+
+  const track = el('div', { class: 'carousel-track' });
+  const imageEls = [];
+  const slideEls = slides.map((slide, i) => {
+    const img = el('img', {
+      alt: post.caption || t('card.photoBy', { name: post.author.displayName || post.author.username }),
+      loading: i === 0 ? 'eager' : 'lazy',
+      decoding: 'async',
+      draggable: 'false',
+    });
+    if (i === 0) img.src = slide.image;
+    else img.dataset.src = slide.image;
+    imageEls.push(img);
+    const slideEl = el('div', {
+      class: `carousel-slide${i === 0 ? ' active' : ''}`,
+      role: 'group',
+      'aria-roledescription': 'slide',
+    }, img);
+    track.appendChild(slideEl);
+    return slideEl;
+  });
+  frame.appendChild(track);
+
+  const prev = el('button', {
+    class: 'carousel-nav prev', type: 'button',
+    'aria-label': t('carousel.previous'), title: t('carousel.previous'),
+  }, icon('prevSlide'));
+  const next = el('button', {
+    class: 'carousel-nav next', type: 'button',
+    'aria-label': t('carousel.next'), title: t('carousel.next'),
+  }, icon('nextSlide'));
+
+  const dots = el('div', { class: 'carousel-dots' });
+  const dotEls = slides.map((_, i) => {
+    const dot = el('button', {
+      class: 'carousel-dot', type: 'button',
+      'aria-label': t('carousel.slide', { current: formatNumber(i + 1), total: formatNumber(total) }),
+      'aria-current': 'false',
+    });
+    dot.addEventListener('click', (event) => { event.stopPropagation(); show(i); });
+    dots.appendChild(dot);
+    return dot;
+  });
+
+  const counter = el('span', { class: 'carousel-count', 'aria-live': 'polite' });
+  const badge = el('span', { class: 'carousel-badge' },
+    icon('images', 'sm'),
+    t('carousel.count', { count: formatNumber(total) }),
+  );
+
+  frame.append(badge, prev, next, dots, counter);
+
+  function show(target) {
+    const nextIndex = Math.max(0, Math.min(total - 1, target));
+    index = nextIndex;
+    slideEls.forEach((node, i) => node.classList.toggle('active', i === index));
+    dotEls.forEach((dot, i) => {
+      dot.classList.toggle('active', i === index);
+      dot.setAttribute('aria-current', i === index ? 'true' : 'false');
+    });
+    const img = imageEls[index];
+    if (!img.src && img.dataset.src) img.src = img.dataset.src;
+    counter.textContent = `${formatNumber(index + 1)} / ${formatNumber(total)}`;
+    prev.disabled = index === 0;
+    next.disabled = index === total - 1;
+    frame.setAttribute('aria-label', t('carousel.slide', {
+      current: formatNumber(index + 1), total: formatNumber(total),
+    }));
+  }
+
+  prev.addEventListener('click', (event) => { event.stopPropagation(); show(index - 1); });
+  next.addEventListener('click', (event) => { event.stopPropagation(); show(index + 1); });
+
+  // Tap or Enter on the slide opens the post; swipes and control clicks do not.
+  frame.addEventListener('click', (event) => {
+    if (event.target.closest('button')) return;
+    if (dragMoved) { dragMoved = false; return; }
+    navigate(`/p/${post.id}`);
+  });
+  frame.addEventListener('keydown', (event) => {
+    const rtl = document.documentElement.dir === 'rtl';
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      const right = event.key === 'ArrowRight';
+      show(index + (right !== rtl ? 1 : -1));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      show(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      show(total - 1);
+    } else if (event.key === 'Enter') {
+      navigate(`/p/${post.id}`);
+    }
+  });
+
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+  frame.addEventListener('pointerdown', (event) => {
+    if (event.target.closest('button')) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    tracking = true;
+    dragMoved = false;
+    startX = event.clientX;
+    startY = event.clientY;
+    // Keep receiving pointerup even if the finger leaves the frame mid-swipe.
+    if (frame.setPointerCapture) {
+      try { frame.setPointerCapture(event.pointerId); } catch { /* older engines */ }
+    }
+  });
+  frame.addEventListener('pointermove', (event) => {
+    if (!tracking) return;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) dragMoved = true;
+  });
+  const endSwipe = (event) => {
+    if (!tracking) return;
+    tracking = false;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
+      // Swipe follows the reading direction: left goes forward in LTR.
+      const rtl = document.documentElement.dir === 'rtl';
+      const forward = rtl ? dx > 0 : dx < 0;
+      show(index + (forward ? 1 : -1));
+      dragMoved = true;
+    }
+  };
+  frame.addEventListener('pointerup', endSwipe);
+  frame.addEventListener('pointercancel', () => { tracking = false; });
+
+  show(0);
+  return frame;
+}
+
+/**
+ * Modal for editing your own post: change the caption/note text, and (for a
+ * single-photo post) optionally swap in a new image. Resolves with the updated
+ * post, or null if cancelled.
  */
 function editPostDialog(post) {
   return new Promise((resolve) => {
     const isNote = !post.image;
+    const slides = postSlides(post);
+    // The server only replaces a single slide; a carousel is shown read-only.
+    const hasCarousel = slides.length > 1;
     const textarea = el('textarea', { class: 'edit-caption', maxlength: isNote ? '280' : '500' });
     textarea.value = post.caption || '';
     const errorBox = el('div');
@@ -66,7 +233,7 @@ function editPostDialog(post) {
     let settled = false;
 
     let picker = null;
-    if (!isNote) {
+    if (!isNote && !hasCarousel) {
       const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
       const picked = el('span', { class: 'muted', text: t('edit.noChange') });
       const chooseBtn = el('button', { class: 'btn sm', type: 'button' },
@@ -107,6 +274,15 @@ function editPostDialog(post) {
         el('label', { text: isNote ? t('edit.captionNote') : t('edit.caption') }),
         textarea,
       ));
+      if (hasCarousel) {
+        box.appendChild(el('div', { class: 'field' },
+          el('label', { text: t('edit.carouselMedia') }),
+          el('div', { class: 'edit-media-strip' },
+            slides.map((slide) => el('img', { src: slide.image, alt: '', loading: 'lazy' })),
+          ),
+          el('p', { class: 'hint', text: t('edit.carouselMediaHint') }),
+        ));
+      }
       if (picker) box.appendChild(el('div', { class: 'field' }, el('label', { text: t('edit.photo') }), picker));
       box.appendChild(errorBox);
 
@@ -122,7 +298,7 @@ function editPostDialog(post) {
         saveBtn.disabled = true;
         try {
           let payload;
-          if (newImage) {
+          if (newImage && !hasCarousel) {
             payload = new FormData();
             payload.append('image', newImage.blob, newImage.name);
             payload.append('caption', text);
@@ -151,12 +327,15 @@ function editPostDialog(post) {
 }
 
 /** A single post card used by the feed, profiles and post pages. */
-export function postCard(post, { onDeleted } = {}) {
+export function postCard(post, { onDeleted, onCommentsChange } = {}) {
   const card = el('article', { class: 'post frame' });
   const isNote = !post.image;
+  const slides = postSlides(post);
+  const isCarousel = slides.length > 1;
 
   let liked = post.liked;
   let likeCount = post.likeCount;
+  if (typeof post.commentsEnabled !== 'boolean') post.commentsEnabled = true;
 
   const likeCountEl = el('b', { class: 'count' });
   const likeBtn = el('button', {
@@ -242,14 +421,49 @@ export function postCard(post, { onDeleted } = {}) {
     return btn;
   };
 
+  /* Owner-only switch for this post's comments. The server enforces ownership. */
+  const commentsToggle = () => {
+    const btn = el('button', { class: 'icon-btn plain', type: 'button' });
+    let saving = false;
+    const paintBtn = () => {
+      const enabled = post.commentsEnabled !== false;
+      btn.replaceChildren(icon(enabled ? 'commentsOn' : 'commentsOff'));
+      btn.setAttribute('aria-pressed', String(enabled));
+      btn.setAttribute('aria-label', t('post.commentsToggle'));
+      btn.setAttribute('title', t(enabled ? 'post.disableComments' : 'post.enableComments'));
+    };
+    paintBtn();
+    btn.addEventListener('click', async () => {
+      if (saving) return;
+      saving = true;
+      btn.disabled = true;
+      const next = post.commentsEnabled === false;
+      try {
+        const result = await api.setComments(post.id, next);
+        post.commentsEnabled = result.commentsEnabled;
+        paintBtn();
+        paintCommentsIndicator();
+        toast(t(post.commentsEnabled ? 'post.commentsEnabledToast' : 'post.commentsDisabledToast'), 'success');
+        onCommentsChange?.(post.commentsEnabled);
+      } catch (error) {
+        toast(error.message, 'error');
+      } finally {
+        saving = false;
+        btn.disabled = false;
+      }
+    });
+    return btn;
+  };
+
   /** Reflect an edited post in the DOM without rebuilding the whole card. */
   const applyUpdate = (updated) => {
     post.image = updated.image;
     post.caption = updated.caption;
+    if (Array.isArray(updated.media)) post.media = updated.media;
     if (isNote) {
       if (noteTextEl) noteTextEl.textContent = updated.caption;
     } else {
-      if (updated.image && mediaImg) {
+      if (!isCarousel && updated.image && mediaImg) {
         mediaImg.src = updated.image;
         mediaImg.alt = updated.caption || t('card.photoBy', { name: post.author.displayName || post.author.username });
       }
@@ -257,7 +471,7 @@ export function postCard(post, { onDeleted } = {}) {
     }
   };
 
-  const ownerActions = () => el('div', { class: 'owner-actions' }, editButton(), deleteButton());
+  const ownerActions = () => el('div', { class: 'owner-actions' }, commentsToggle(), editButton(), deleteButton());
 
   const head = el('div', { class: 'post-head' },
     avatar(post.author, 42),
@@ -276,13 +490,17 @@ export function postCard(post, { onDeleted } = {}) {
     state.user && post.author.id === state.user.id ? ownerActions() : null,
   );
 
-  const mediaImg = isNote ? null : el('img', {
+  const mediaImg = !isNote && !isCarousel ? el('img', {
     src: post.image,
     alt: post.caption || t('card.photoBy', { name: post.author.displayName || post.author.username }),
     loading: 'lazy',
     decoding: 'async',
-  });
-  const media = isNote ? null : el('a', { class: 'post-media', href: `#/p/${post.id}`, 'aria-label': t('card.open') }, mediaImg);
+  }) : null;
+  const media = isNote
+    ? null
+    : isCarousel
+      ? carouselViewer(post, slides)
+      : el('a', { class: 'post-media', href: `#/p/${post.id}`, 'aria-label': t('card.open') }, mediaImg);
 
   const noteTextEl = isNote ? el('p', { class: 'note-text', text: post.caption }) : null;
   const note = isNote
@@ -300,19 +518,35 @@ export function postCard(post, { onDeleted } = {}) {
     if (!isNote && post.caption) {
       captionSlot.appendChild(el('p', { class: 'post-caption' },
         el('a', { class: 'caption-user', href: `#/u/${encodeURIComponent(post.author.username)}`, text: post.author.username }),
+        ' ',
         el('span', { class: 'caption-text', dir: 'auto', text: post.caption }),
       ));
     }
   }
   paintCaption();
 
+  const commentsOff = el('span', { class: 'post-comments-off' },
+    icon('commentsOff', 'sm'), t('post.commentsOff'));
+  function paintCommentsIndicator() {
+    commentsOff.style.display = post.commentsEnabled === false ? '' : 'none';
+  }
+  paintCommentsIndicator();
+
+  const viewCommentsBtn = el('button', {
+    class: 'view-comments', type: 'button', onClick: () => navigate(`/p/${post.id}`),
+  });
+  function paintViewComments() {
+    viewCommentsBtn.textContent = t('post.viewAll', { count: formatNumber(post.commentCount || 0) });
+    viewCommentsBtn.style.display = post.commentCount > 0 ? '' : 'none';
+  }
+  paintViewComments();
+  // The post view updates the shared count after adding or deleting a comment.
+  card.addEventListener('comments:count', paintViewComments);
+
   const body = el('div', { class: 'post-body' },
-    el('div', { class: 'row' }, likeCountEl),
+    el('div', { class: 'row wrap' }, likeCountEl, commentsOff),
     captionSlot,
-    post.commentCount > 0
-      ? el('button', { class: 'view-comments', type: 'button', onClick: () => navigate(`/p/${post.id}`) },
-          t('post.viewAll', { count: formatNumber(post.commentCount) }))
-      : null,
+    viewCommentsBtn,
     el('p', { class: 'post-time', text: fullDate(post.createdAt) }),
   );
 
@@ -324,6 +558,7 @@ export function postCard(post, { onDeleted } = {}) {
 /** A square thumbnail for grids. */
 export function gridItem(post) {
   const isNote = !post.image;
+  const slides = postSlides(post);
   return el('button', {
     class: `grid-item${isNote ? ' grid-note' : ''}`,
     type: 'button',
@@ -333,6 +568,9 @@ export function gridItem(post) {
     isNote
       ? el('span', { class: 'grid-note-text', text: post.caption })
       : el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }),
+    slides.length > 1
+      ? el('span', { class: 'grid-carousel-badge' }, icon('images', 'sm'), formatNumber(slides.length))
+      : null,
     el('span', { class: 'grid-overlay' },
       el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),

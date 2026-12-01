@@ -11,6 +11,8 @@ function sentence(n) {
   switch (n.type) {
     case 'like': return t('notif.like', { name });
     case 'comment': return t('notif.comment', { name, body: n.body });
+    case 'reply': return t('notif.reply', { name, body: n.body });
+    case 'comment_like': return t('notif.commentLike', { name });
     case 'friend_request': return t('notif.friendRequest', { name });
     case 'friend_accept': return t('notif.friendAccepted', { name });
     default: return name;
