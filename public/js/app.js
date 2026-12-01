@@ -31,7 +31,7 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
 /* Bump this when shipping user-visible changes: each version shows the
    "What's new" popup once, on the next visit. */
-const APP_VERSION = '3';
+const APP_VERSION = '4';
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
@@ -230,10 +230,18 @@ function maybeShowWhatsNew() {
       el('h2', {}, icon('sparkle', 'sm'), ' ', t('whatsNew.title')),
     ));
     box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead') }));
+    const items = [
+      ['theme', t('whatsNew.item1')],
+      ['link', t('whatsNew.item2')],
+      ['people', t('whatsNew.item3')],
+      ['languages', t('whatsNew.item4')],
+      ['volumeOff', t('whatsNew.item5')],
+      ['close', t('whatsNew.item6')],
+      ['heart', t('whatsNew.item7')],
+      ['gear', t('whatsNew.item8')],
+    ];
     box.appendChild(el('ul', { class: 'whatsnew-list' },
-      el('li', {}, icon('images', 'sm'), el('span', { text: t('whatsNew.item1') })),
-      el('li', {}, icon('chat', 'sm'), el('span', { text: t('whatsNew.item2') })),
-      el('li', {}, icon('snowflake', 'sm'), el('span', { text: t('whatsNew.item3') })),
+      ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),
     ));
     box.appendChild(el('div', { class: 'modal-actions' },
       el('button', {

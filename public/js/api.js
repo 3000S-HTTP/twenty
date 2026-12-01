@@ -92,6 +92,9 @@ export const api = {
   removeFriend: (username) => request('DELETE', `/api/users/${encodeURIComponent(username)}/friend`),
   friends: (username) => request('GET', `/api/users/${encodeURIComponent(username)}/friends`),
   friendRequests: () => request('GET', '/api/friend-requests'),
+  muteUser: (username) => request('POST', `/api/users/${encodeURIComponent(username)}/mute`),
+  unmuteUser: (username) => request('DELETE', `/api/users/${encodeURIComponent(username)}/mute`),
+  mutes: () => request('GET', '/api/mutes'),
   notifications: () => request('GET', '/api/notifications'),
   markNotificationsRead: () => request('POST', '/api/notifications/read'),
 

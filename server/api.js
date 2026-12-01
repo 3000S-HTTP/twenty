@@ -25,6 +25,8 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5_000_000; // Songs are stored as files on the dev server.
 const MAX_CAROUSEL_IMAGES = 10;
+const MAX_PRONOUN_LENGTH = 24;
+const MAX_PROFILE_LINK_LENGTH = 300;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -58,12 +60,31 @@ function publicUser(row, viewerId) {
     username: row.username,
     displayName: row.deleted_at ? '' : row.display_name || row.username,
     bio: row.bio || '',
+    pronouns: row.deleted_at ? '' : row.pronouns || '',
+    link: row.deleted_at ? '' : row.profile_link || '',
     avatar: row.deleted_at ? null : mediaUrl(row.avatar),
     createdAt: row.created_at,
     isMe: viewerId === row.id,
     isCreator: !!row.is_creator,
     deleted: !!row.deleted_at,
   };
+}
+
+/** Validate a single profile link. Returns the normalised URL, '' for empty,
+ *  or null when the value is not a safe absolute http(s) URL. Rejects
+ *  javascript:, data: and any other non-http(s) scheme. */
+function sanitizeProfileLink(value) {
+  const text = clampText(value, MAX_PROFILE_LINK_LENGTH);
+  if (!text) return '';
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (!url.hostname || !url.hostname.includes('.')) return null;
+  return url.href;
 }
 
 function postMedia(row) {
@@ -410,6 +431,18 @@ async function updateProfile(req, res, { user }) {
   const displayName = 'displayName' in fields ? clampText(fields.displayName, 40) : user.display_name;
   const bio = 'bio' in fields ? clampText(fields.bio, 200) : user.bio;
 
+  // Optional public pronouns — never auto-assigned, '' means hidden.
+  const pronouns = 'pronouns' in fields ? clampText(fields.pronouns, MAX_PRONOUN_LENGTH) : user.pronouns;
+
+  // A single link, validated to a safe absolute http(s) URL. An invalid value
+  // is rejected rather than silently dropped so the user gets feedback.
+  let link = user.profile_link;
+  if ('link' in fields) {
+    const cleaned = sanitizeProfileLink(fields.link);
+    if (cleaned === null) throw new HttpError(400, 'That profile link is not a valid http or https address.');
+    link = cleaned;
+  }
+
   let avatar = user.avatar;
   const avatarFile = files.find((f) => f.name === 'avatar');
   if (avatarFile && avatarFile.data.length) {
@@ -421,9 +454,11 @@ async function updateProfile(req, res, { user }) {
     avatar = null;
   }
 
-  db.prepare('UPDATE users SET display_name = ?, bio = ?, avatar = ? WHERE id = ?').run(
+  db.prepare('UPDATE users SET display_name = ?, bio = ?, pronouns = ?, profile_link = ?, avatar = ? WHERE id = ?').run(
     displayName || user.username,
     bio,
+    pronouns,
+    link,
     avatar,
     user.id,
   );
@@ -545,7 +580,12 @@ function getProfile(req, res, { user, params }) {
     .all(target.id)
     .map(songView);
   json(res, 200, {
-    user: { ...publicUser(target, viewer), relation: relationBetween(viewer, target.id) },
+    user: {
+      ...publicUser(target, viewer),
+      relation: relationBetween(viewer, target.id),
+      // Muting is a private relationship: only the signed-in viewer learns it.
+      ...(viewer ? { muted: isMuted(viewer, target.id) } : {}),
+    },
     postCount: posts.length,
     friends: friendCount(target.id),
     posts: posts.map(postView),
@@ -647,10 +687,12 @@ const friendCount = (userId) => {
   return Number(row.n) || 0;
 };
 
-/** Decorate a list of user rows with the viewer's relation to each. */
+/** Decorate a list of user rows with the viewer's relation to each, plus
+ *  whether the viewer has muted them (private to the viewer). */
 function withRelation(rows, viewer) {
   const viewerId = viewer && typeof viewer === 'object' ? viewer.id : viewer;
   const map = new Map();
+  const muted = new Set();
   if (viewerId) {
     const rels = db
       .prepare(
@@ -662,11 +704,22 @@ function withRelation(rows, viewer) {
       const other = r.requester_id === viewerId ? r.addressee_id : r.requester_id;
       map.set(other, r.status === 'accepted' ? 'friends' : r.requester_id === viewerId ? 'outgoing' : 'incoming');
     }
+    for (const m of db.prepare('SELECT muted_id FROM mutes WHERE user_id = ?').all(viewerId)) {
+      muted.add(m.muted_id);
+    }
   }
   return rows.map((row) => ({
     ...publicUser(row, viewerId),
     relation: !viewerId ? 'none' : row.id === viewerId ? 'self' : map.get(row.id) || 'none',
+    muted: muted.has(row.id),
   }));
+}
+
+/** Whether the viewer has muted the given account (never exposed publicly). */
+function isMuted(viewerId, targetId) {
+  if (!viewerId || viewerId === targetId) return false;
+  const row = db.prepare('SELECT 1 AS x FROM mutes WHERE user_id = ? AND muted_id = ?').get(viewerId, targetId);
+  return !!row;
 }
 
 /**
@@ -750,6 +803,44 @@ function listFriendRequests(_req, res, { user }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Mutes                                                               */
+/* ------------------------------------------------------------------ */
+
+/** Mute someone: their posts disappear from the viewer's feed. Private, and
+ *  unrelated to blocking — friendships, comments and messages are untouched. */
+function muteUser(_req, res, { user, params }) {
+  const target = userByName(params.username);
+  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
+  if (target.id === user.id) throw new HttpError(400, 'You cannot mute yourself.');
+  db.prepare('INSERT OR IGNORE INTO mutes (user_id, muted_id, created_at) VALUES (?, ?, ?)').run(
+    user.id,
+    target.id,
+    now(),
+  );
+  json(res, 200, { muted: true });
+}
+
+/** Unmute someone; only the viewer's own record can be removed. */
+function unmuteUser(_req, res, { user, params }) {
+  const target = userByName(params.username);
+  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  db.prepare('DELETE FROM mutes WHERE user_id = ? AND muted_id = ?').run(user.id, target.id);
+  json(res, 200, { muted: false });
+}
+
+/** The accounts the viewer has muted, for the settings screen. */
+function listMutes(_req, res, { user }) {
+  const rows = db
+    .prepare(
+      `SELECT u.* FROM mutes m JOIN users u ON u.id = m.muted_id
+       WHERE m.user_id = ? AND u.deleted_at IS NULL
+       ORDER BY m.created_at DESC LIMIT 500`,
+    )
+    .all(user.id);
+  json(res, 200, { users: withRelation(rows, user) });
+}
+
+/* ------------------------------------------------------------------ */
 /* Notifications                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -810,9 +901,20 @@ function listPosts(req, res, { user, url }) {
   const before = toStringId(url.searchParams.get('before'));
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
-  const rows = before
-    ? db.prepare(`${POST_SELECT} WHERE p.id < ? ORDER BY p.id DESC LIMIT ?`).all(viewer, before, limit)
-    : db.prepare(`${POST_SELECT} ORDER BY p.id DESC LIMIT ?`).all(viewer, limit);
+
+  // A signed-in viewer never sees posts from accounts they have muted. This
+  // is applied in the query so muted posts are not even counted or paged.
+  const muteClause = viewer ? 'p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)' : null;
+  let rows;
+  if (muteClause) {
+    rows = before
+      ? db.prepare(`${POST_SELECT} WHERE ${muteClause} AND p.id < ? ORDER BY p.id DESC LIMIT ?`).all(viewer, viewer, before, limit)
+      : db.prepare(`${POST_SELECT} WHERE ${muteClause} ORDER BY p.id DESC LIMIT ?`).all(viewer, viewer, limit);
+  } else {
+    rows = before
+      ? db.prepare(`${POST_SELECT} WHERE p.id < ? ORDER BY p.id DESC LIMIT ?`).all(viewer, before, limit)
+      : db.prepare(`${POST_SELECT} ORDER BY p.id DESC LIMIT ?`).all(viewer, limit);
+  }
   const nextBefore = rows.length === limit ? rows[rows.length - 1].id : null;
   json(res, 200, { posts: rows.map(postView), nextBefore });
 }
@@ -1335,6 +1437,9 @@ const routes = [
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],
   ['GET', /^\/api\/users\/([^/]+)\/friends$/, false, listFriends],
   ['GET', /^\/api\/users\/([^/]+)$/, false, getProfile],
+  ['POST', /^\/api\/users\/([^/]+)\/mute$/, true, muteUser],
+  ['DELETE', /^\/api\/users\/([^/]+)\/mute$/, true, unmuteUser],
+  ['GET', /^\/api\/mutes$/, true, listMutes],
   ['GET', /^\/api\/posts$/, false, listPosts],
   ['POST', /^\/api\/posts$/, true, createPost],
   ['GET', /^\/api\/posts\/(\d+)$/, false, getPost],
@@ -1367,6 +1472,8 @@ const PARAM_KEYS = {
   addFriend: ['username'],
   removeFriend: ['username'],
   listFriends: ['username'],
+  muteUser: ['username'],
+  unmuteUser: ['username'],
   getPost: ['id'],
   deletePost: ['id'],
   updatePost: ['id'],

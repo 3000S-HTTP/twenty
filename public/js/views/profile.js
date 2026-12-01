@@ -103,6 +103,8 @@ export async function renderProfile(mount, { username }) {
         el('h1', { class: 'display-name name-row' },
           el('span', { text: user.displayName || user.username }),
           creatorBadge(user),
+          // Pronouns are only rendered when the person chose to share them.
+          user.pronouns ? el('span', { class: 'profile-pronouns', text: user.pronouns }) : null,
         ),
         el('span', { class: 'handle-row' },
           el('span', { class: 'handle', text: `@${user.username}` }),
@@ -116,6 +118,58 @@ export async function renderProfile(mount, { username }) {
 
     if (user.bio) card.appendChild(el('p', { class: 'profile-bio', text: user.bio }));
 
+    // One validated external link, shown safely and allowed to wrap.
+    if (user.link) {
+      card.appendChild(el('a', {
+        class: 'profile-link', href: user.link,
+        target: '_blank', rel: 'noopener noreferrer nofollow',
+      }, icon('link', 'sm'), el('span', { class: 'profile-link-url', text: user.link })));
+    }
+
+    if (user.muted) {
+      card.appendChild(el('p', { class: 'profile-muted-note' },
+        icon('volumeOff', 'sm'), el('span', { text: t('mute.mutedProfile') })));
+    }
+
+    /* Mute/unmute lives in a small profile menu, next to friend and message. */
+    function profileMenu() {
+      let muted = !!user.muted;
+      const btn = el('button', {
+        class: 'icon-btn plain', type: 'button',
+        'aria-label': t('mute.action'), title: t('mute.action'),
+      }, icon('dots'));
+      btn.addEventListener('click', () => {
+        openModal((box, close) => {
+          box.appendChild(el('div', { class: 'modal-head' },
+            el('h2', {}, icon('dots', 'sm'), ' ', `@${user.username}`),
+          ));
+          const sheet = el('div', { class: 'sheet' });
+          sheet.appendChild(el('button', {
+            class: 'sheet-item', type: 'button',
+            onClick: async () => {
+              close();
+              try {
+                if (muted) {
+                  await api.unmuteUser(user.username);
+                  muted = false; user.muted = false;
+                  toast(t('mute.unmutedToast', { username: user.username }), 'success');
+                } else {
+                  await api.muteUser(user.username);
+                  muted = true; user.muted = true;
+                  toast(t('mute.mutedToast', { username: user.username }), 'success');
+                }
+                load();
+              } catch (error) {
+                toast(error.message, 'error');
+              }
+            },
+          }, icon(muted ? 'volume' : 'volumeOff', 'sm'), el('span', { text: muted ? t('mute.unmute') : t('mute.action') })));
+          box.appendChild(sheet);
+        });
+      });
+      return btn;
+    }
+
     const actions = el('div', { class: 'profile-actions' });
     if (user.isMe) {
       actions.append(
@@ -128,6 +182,7 @@ export async function renderProfile(mount, { username }) {
       actions.append(
         friendButton(user, { size: '', onChange: (result) => setFriends(result.friends) }),
         messageButton(user),
+        profileMenu(),
       );
     }
     card.appendChild(actions);

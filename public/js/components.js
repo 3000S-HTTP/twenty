@@ -204,6 +204,22 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
       const bioInput = el('textarea', { maxlength: '200', placeholder: t('comp.bioPlaceholder') });
       bioInput.value = user.bio || '';
 
+      // Optional pronouns: free text with a few common suggestions.
+      const pronounsInput = el('input', {
+        type: 'text', value: user.pronouns || '', maxlength: '24',
+        placeholder: t('comp.pronounsPlaceholder'), list: 'pronoun-options',
+      });
+      const pronounList = el('datalist', { id: 'pronoun-options' },
+        ...['pronoun.he', 'pronoun.she', 'pronoun.they', 'pronoun.heThey', 'pronoun.sheThey', 'pronoun.any', 'pronoun.ask']
+          .map((key) => el('option', { value: t(key) })),
+      );
+
+      // One optional external link, validated to a safe http(s) address.
+      const linkInput = el('input', {
+        type: 'text', value: user.link || '', maxlength: '300',
+        placeholder: t('comp.profileLinkPlaceholder'),
+      });
+
       const errorBox = el('div');
       const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('action.save'));
 
@@ -213,6 +229,8 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
         const form = new FormData();
         form.append('displayName', displayInput.value);
         form.append('bio', bioInput.value);
+        form.append('pronouns', pronounsInput.value);
+        form.append('link', linkInput.value);
         if (avatarFile) form.append('avatar', avatarFile);
         try {
           const { user: updated } = await api.updateProfile(form);
@@ -254,6 +272,8 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
         ),
         el('div', { class: 'field' }, el('label', { text: t('comp.displayName') }), displayInput),
         el('div', { class: 'field' }, el('label', { text: t('comp.bio') }), bioInput),
+        el('div', { class: 'field' }, el('label', { text: t('comp.pronouns') }), pronounsInput, pronounList, el('span', { class: 'hint', text: t('comp.pronounsHint') })),
+        el('div', { class: 'field' }, el('label', { text: t('comp.profileLink') }), linkInput, el('span', { class: 'hint', text: t('comp.profileLinkHint') })),
         errorBox,
         el('div', { class: 'modal-actions' }, saveBtn),
       );

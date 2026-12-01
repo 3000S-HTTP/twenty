@@ -1,4 +1,4 @@
-import { el, icon, clear, avatar, creatorBadge, toast } from '../ui.js';
+import { el, icon, clear, avatar, creatorBadge, toast, spinner } from '../ui.js';
 import { state, emit, setUser } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { api } from '../api.js';
@@ -94,7 +94,7 @@ export function renderSettings(mount) {
 
     /* ---- language ---- */
     const langRow = el('div', { class: 'choice-row' });
-    for (const [code, key] of [['en', 'settings.languageEnglish'], ['fa', 'settings.languagePersian']]) {
+    for (const [code, key] of [['en', 'settings.languageEnglish'], ['fa', 'settings.languagePersian'], ['fr', 'settings.languageFrench']]) {
       const active = getLang() === code;
       const button = el('button', {
         class: `choice-option${active ? ' active' : ''}`,
@@ -272,6 +272,138 @@ export function renderSettings(mount) {
         }, icon('logout', 'sm'), t('action.logout')),
       ),
     ]));
+
+    /* ---- profile link + pronouns ---- */
+    const linkInput = el('input', {
+      id: 'settings-link', name: 'link', type: 'text', maxlength: '300',
+      autocomplete: 'off', spellcheck: 'false',
+      placeholder: t('comp.profileLinkPlaceholder'),
+    });
+    linkInput.value = user.link || '';
+    const pronounsInput = el('input', {
+      id: 'settings-pronouns', name: 'pronouns', type: 'text', maxlength: '24',
+      autocomplete: 'off', list: 'settings-pronoun-options',
+      placeholder: t('comp.pronounsPlaceholder'),
+    });
+    pronounsInput.value = user.pronouns || '';
+    const pronounOptions = el('datalist', { id: 'settings-pronoun-options' },
+      ...['pronoun.he', 'pronoun.she', 'pronoun.they', 'pronoun.heThey', 'pronoun.sheThey', 'pronoun.any', 'pronoun.ask']
+        .map((key) => el('option', { value: t(key) })),
+    );
+    const linkPreview = el('p', { class: 'hint settings-link-preview' });
+    const refreshLinkPreview = () => {
+      clear(linkPreview);
+      const value = linkInput.value.trim();
+      if (!value) return;
+      let url = null;
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') url = parsed.href;
+      } catch { url = null; }
+      if (url) {
+        linkPreview.append(icon('link', 'sm'), el('a', {
+          href: url, target: '_blank', rel: 'noopener noreferrer nofollow',
+          class: 'profile-link-url', text: url,
+        }));
+      } else {
+        linkPreview.append(el('span', { class: 'link-invalid', text: t('comp.linkInvalid') }));
+      }
+    };
+    linkInput.addEventListener('input', refreshLinkPreview);
+    refreshLinkPreview();
+
+    const profileStatus = el('p', { class: 'username-status', role: 'status', 'aria-live': 'polite' });
+    const saveProfile = el('button', { class: 'btn sm btn-primary', type: 'button' }, t('action.save'));
+    saveProfile.addEventListener('click', async () => {
+      saveProfile.disabled = true;
+      saveProfile.textContent = t('action.saving');
+      profileStatus.className = 'username-status';
+      profileStatus.textContent = '';
+      try {
+        const form = new FormData();
+        form.append('pronouns', pronounsInput.value);
+        form.append('link', linkInput.value);
+        const { user: updated } = await api.updateProfile(form);
+        setUser(updated);
+        linkInput.value = updated.link || '';
+        pronounsInput.value = updated.pronouns || '';
+        refreshLinkPreview();
+        toast(t('comp.profileUpdated'), 'success');
+      } catch (error) {
+        profileStatus.className = 'username-status error';
+        profileStatus.textContent = error.message;
+      } finally {
+        saveProfile.disabled = false;
+        saveProfile.textContent = t('action.save');
+      }
+    });
+    body.appendChild(card('user', 'profile.settings', [
+      el('div', { class: 'field' },
+        el('label', { for: 'settings-link', text: t('comp.profileLink') }),
+        linkInput,
+        linkPreview,
+        el('p', { class: 'hint', text: t('comp.profileLinkHint') }),
+      ),
+      el('div', { class: 'field' },
+        el('label', { for: 'settings-pronouns', text: t('comp.pronouns') }),
+        pronounsInput,
+        pronounOptions,
+        el('p', { class: 'hint', text: t('comp.pronounsHint') }),
+      ),
+      profileStatus,
+      el('div', { class: 'settings-row' }, el('div', { class: 'spacer' }), saveProfile),
+    ]));
+
+    /* ---- muted accounts ---- */
+    const mutedList = el('div', { class: 'user-list', style: { marginTop: '.6rem', minHeight: '2.5rem' } });
+    mutedList.appendChild(spinner());
+    const mutedCard = card('volumeOff', 'mute.settingsTitle', [
+      el('p', { class: 'hint', text: t('mute.settingsHint') }),
+      mutedList,
+    ]);
+    body.appendChild(mutedCard);
+
+    (async () => {
+      try {
+        const { users } = await api.mutes();
+        clear(mutedList);
+        if (!users.length) {
+          mutedList.appendChild(el('p', { class: 'muted', text: t('mute.none') }));
+          return;
+        }
+        for (const muted of users) {
+          const unmuteBtn = el('button', { class: 'btn sm', type: 'button' },
+            icon('volume', 'sm'), t('mute.unmute'));
+          const row = el('div', { class: 'user-row frame' },
+            avatar(muted, 46),
+            el('div', { class: 'who' },
+              el('a', { href: `#/u/${encodeURIComponent(muted.username)}`, class: 'name', text: muted.displayName || muted.username }),
+              el('span', { class: 'handle', text: `@${muted.username}` }),
+            ),
+            el('div', { class: 'spacer' }),
+            unmuteBtn,
+          );
+          unmuteBtn.addEventListener('click', async () => {
+            unmuteBtn.disabled = true;
+            try {
+              await api.unmuteUser(muted.username);
+              toast(t('mute.unmutedToast', { username: muted.username }), 'success');
+              row.remove();
+              if (!mutedList.querySelector('.user-row')) {
+                mutedList.appendChild(el('p', { class: 'muted', text: t('mute.none') }));
+              }
+            } catch (error) {
+              toast(error.message, 'error');
+              unmuteBtn.disabled = false;
+            }
+          });
+          mutedList.appendChild(row);
+        }
+      } catch (error) {
+        clear(mutedList);
+        mutedList.appendChild(el('p', { class: 'muted', text: error.message }));
+      }
+    })();
 
     /* ---- danger zone ---- */
     if (user.isCreator) {

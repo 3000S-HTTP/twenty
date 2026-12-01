@@ -473,6 +473,46 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
 
   const ownerActions = () => el('div', { class: 'owner-actions' }, commentsToggle(), editButton(), deleteButton());
 
+  /* A three-dot menu for other people's posts. Muting hides their posts from
+     the viewer's feed; it is private and never blocks them. */
+  const postMenu = () => {
+    if (!state.user || post.author.deleted || post.author.id === state.user.id) return null;
+    let muted = false;
+    const btn = el('button', {
+      class: 'icon-btn plain', type: 'button',
+      'aria-label': t('mute.action'), title: t('mute.action'),
+    }, icon('dots'));
+    btn.addEventListener('click', () => {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', {}, icon('dots', 'sm'), ' ', `@${post.author.username}`),
+        ));
+        const sheet = el('div', { class: 'sheet' });
+        sheet.appendChild(el('button', {
+          class: 'sheet-item', type: 'button',
+          onClick: async () => {
+            close();
+            try {
+              if (muted) {
+                await api.unmuteUser(post.author.username);
+                muted = false;
+                toast(t('mute.unmutedToast', { username: post.author.username }), 'success');
+              } else {
+                await api.muteUser(post.author.username);
+                muted = true;
+                toast(t('mute.mutedToast', { username: post.author.username }), 'success');
+              }
+            } catch (error) {
+              toast(error.message, 'error');
+            }
+          },
+        }, icon(muted ? 'volume' : 'volumeOff', 'sm'), el('span', { text: muted ? t('mute.unmute') : t('mute.action') })));
+        box.appendChild(sheet);
+      });
+    });
+    return btn;
+  };
+
   const head = el('div', { class: 'post-head' },
     avatar(post.author, 42),
     el('div', { class: 'who' },
@@ -489,7 +529,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
       ),
     ),
     el('div', { class: 'spacer' }),
-    state.user && post.author.id === state.user.id ? ownerActions() : null,
+    state.user && post.author.id === state.user.id ? ownerActions() : postMenu(),
   );
 
   const mediaImg = !isNote && !isCarousel ? el('img', {

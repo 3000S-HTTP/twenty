@@ -16,7 +16,7 @@ export const THEMES = [
   { id: 'mono-dark', labelKey: 'settings.theme.monoDark', colors: ['#151515', '#e8e8e8', '#f2f2f2'], meta: '#151515' },
   { id: 'amber', labelKey: 'settings.theme.amber', colors: ['#140d04', '#ffb347', '#ffd9a0'], meta: '#140d04' },
   { id: 'christmas', labelKey: 'settings.theme.christmas', colors: ['#0b211a', '#b23a48', '#f6ecd2'], meta: '#0b211a' },
-  { id: 'iron', labelKey: 'settings.theme.iron', colors: ['#747e87', '#56616b', '#182027', '#e1e6ea'], meta: '#747e87' },
+  { id: 'iron', labelKey: 'settings.theme.iron', colors: ['#68737d', '#4e5963', '#151e26', '#d8e0e6'], meta: '#68737d' },
 ];
 
 const IDS = new Set(THEMES.map((theme) => theme.id));

@@ -16,13 +16,9 @@ export const REACTIONS = [
   { id: 'star', icon: 'star', labelKey: 'reaction.star' },
   { id: 'sparkle', icon: 'sparkle', labelKey: 'reaction.sparkle' },
   { id: 'thumbsUp', icon: 'thumbsUp', labelKey: 'reaction.thumbsUp' },
-  { id: 'smile', icon: 'smile', labelKey: 'reaction.smile' },
 ];
 
 const IDS = new Set(REACTIONS.map((reaction) => reaction.id));
-
-/* Reactions that read best as a solid shape once the post is liked. */
-const SOLID = new Set(['heart']);
 
 /** The stored reaction id, always a valid one (falls back to "heart"). */
 export function getReaction() {
@@ -41,9 +37,9 @@ export function reactionIcon() {
   return reaction.icon;
 }
 
-/** Whether the current reaction should be filled in once the post is liked. */
+/** Every like control reads as a solid, filled shape once it is liked. */
 export function reactionFills() {
-  return SOLID.has(getReaction());
+  return true;
 }
 
 export function setReaction(id) {

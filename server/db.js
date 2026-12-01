@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS users (
   display_name  TEXT NOT NULL DEFAULT '',
   bio           TEXT NOT NULL DEFAULT '',
   avatar        TEXT,
+  pronouns      TEXT NOT NULL DEFAULT '',
+  profile_link  TEXT NOT NULL DEFAULT '',
   is_creator    INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
@@ -109,6 +111,13 @@ CREATE TABLE IF NOT EXISTS friendships (
   PRIMARY KEY (requester_id, addressee_id)
 );
 
+CREATE TABLE IF NOT EXISTS mutes (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  muted_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, muted_id)
+);
+
 CREATE TABLE IF NOT EXISTS notifications (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -161,6 +170,7 @@ CREATE INDEX IF NOT EXISTS idx_convs_b          ON conversations(user_b, last_me
 CREATE INDEX IF NOT EXISTS idx_friendships_req  ON friendships(requester_id, status);
 CREATE INDEX IF NOT EXISTS idx_friendships_addr ON friendships(addressee_id, status);
 CREATE INDEX IF NOT EXISTS idx_notifs_user      ON notifications(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_mutes_user       ON mutes(user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -178,6 +188,14 @@ if (!userColumns.some((column) => column.name === 'is_creator')) {
 // longer sign in.
 if (!userColumns.some((column) => column.name === 'deleted_at')) {
   db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER');
+}
+
+// Optional public profile fields: pronouns and a single external link.
+if (!userColumns.some((column) => column.name === 'pronouns')) {
+  db.exec("ALTER TABLE users ADD COLUMN pronouns TEXT NOT NULL DEFAULT ''");
+}
+if (!userColumns.some((column) => column.name === 'profile_link')) {
+  db.exec("ALTER TABLE users ADD COLUMN profile_link TEXT NOT NULL DEFAULT ''");
 }
 
 // Older databases predate message replies and edits.
