@@ -1,9 +1,9 @@
-import { el, icon, avatar, timeAgo, clear, spinner, toast } from '../ui.js';
+import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName } from '../ui.js';
 import { api } from '../api.js';
 import { navigate, refreshNotifications } from '../store.js';
 import { t } from '../i18n.js';
 
-const actorName = (n) => n.actor.displayName || n.actor.username;
+const actorName = (n) => authorName(n.actor);
 
 /** The sentence shown for each kind of activity. */
 function sentence(n) {
@@ -21,10 +21,12 @@ function sentence(n) {
 
 function row(n) {
   const item = el('div', { class: `notif-item frame${n.read ? '' : ' unread'}` });
-  const avatarLink = el('a', {
-    class: 'notif-avatar', href: `#/u/${encodeURIComponent(n.actor.username)}`,
-    onClick: (event) => event.stopPropagation(),
-  }, avatar(n.actor, 44));
+  const avatarLink = n.actor.deleted
+    ? el('span', { class: 'notif-avatar' }, avatar(n.actor, 44))
+    : el('a', {
+        class: 'notif-avatar', href: `#/u/${encodeURIComponent(n.actor.username)}`,
+        onClick: (event) => event.stopPropagation(),
+      }, avatar(n.actor, 44));
 
   const body = el('div', { class: 'notif-body' },
     el('p', { class: 'notif-text', text: sentence(n) }),
@@ -38,7 +40,7 @@ function row(n) {
   item.append(avatarLink, body);
   if (thumb) item.append(thumb);
 
-  if (n.type === 'friend_request') {
+  if (n.type === 'friend_request' && !n.actor.deleted) {
     const accept = el('button', { class: 'btn sm btn-primary friend-btn', type: 'button' },
       icon('check', 'sm'), t('friends.accept'));
     const decline = el('button', { class: 'btn sm btn-ghost friend-btn', type: 'button' }, t('friends.decline'));

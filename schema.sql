@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_salt TEXT NOT NULL,
   reset_token   TEXT,
   reset_expires INTEGER,
+  deleted_at    INTEGER,
   created_at    INTEGER NOT NULL
 );
 

@@ -695,28 +695,32 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 
 /* ---------- theme signature decorations --------------------------------- */
 
-/* One ornamental slot inside the header flow, right beside the wordmark.
-   Visibility is driven purely by the active theme, so switching themes swaps
-   the artwork with no re-render and every other theme stays clean. Because it
-   is a normal flex item it can never overlap the brand, navigation or account
-   controls; on narrow layouts the header's space-between rule centres it. It
-   is decorative only and ignores pointer events. */
-.theme-crest {
-  flex: none;
-  height: 2.5rem;
+/* Two ornamental slots, each shown only by its own theme and decorative only
+   (aria-hidden, pointer-events none, no focus). The CHRISTMAS tree keeps the
+   compact slot beside the wordmark; the IRON SILVER sword lives on its own
+   full-width band beneath the bar, so a long horizontal blade always renders
+   complete and can never crowd or overlap the navigation. Switching themes
+   simply swaps which slot is visible, with no re-render. */
+.theme-crest,
+.theme-band {
   display: none;
   align-items: center;
   justify-content: center;
-  margin-inline-start: .15rem;
   pointer-events: none;
   user-select: none;
 }
-.theme-crest svg { display: none; height: 100%; width: auto; overflow: visible; }
-[data-theme='iron'] .theme-crest,
+.theme-crest svg,
+.theme-band svg { display: block; overflow: visible; }
+
+/* CHRISTMAS — compact tree beside the wordmark. */
+.theme-crest { flex: none; height: 3rem; margin-inline-start: .15rem; }
+.theme-crest svg { height: 100%; width: auto; }
 [data-theme='christmas'] .theme-crest { display: inline-flex; }
-[data-theme='iron'] .theme-crest .crest-sword { display: block; }
-[data-theme='christmas'] .theme-crest .crest-tree { display: block; }
-[data-theme='christmas'] .theme-crest { height: 3rem; }
+
+/* IRON SILVER — the sword band under the bar, centred and never cropped. */
+.theme-band { width: 100%; padding: .05rem 0 .15rem; }
+.theme-band .crest-sword { width: min(380px, 72vw); max-width: 100%; height: auto; }
+[data-theme='iron'] .theme-band { display: flex; }
 
 /* A slow, low-key twinkle for the tree's star and lights only. */
 @media (prefers-reduced-motion: no-preference) {
@@ -729,12 +733,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 @keyframes crest-glow { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
 
 @media (max-width: 720px) {
-  .theme-crest { height: 2.1rem; }
-  [data-theme='christmas'] .theme-crest { height: 2.4rem; }
+  .theme-crest { height: 2.4rem; }
 }
 @media (max-width: 380px) {
-  .theme-crest { height: 1.8rem; }
-  [data-theme='christmas'] .theme-crest { height: 2rem; }
+  .theme-crest { height: 2rem; }
 }
 
 .main { flex: 1; width: 100%; padding: 1.1rem 1rem 5rem; }
@@ -1370,6 +1372,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .username-status { min-height: 1.2em; margin: 0; font-size: .82rem; line-height: 1.4; color: var(--muted); }
 .username-status.ok { color: var(--green); }
 .username-status.error { color: var(--danger); }
+.danger-card { border-color: var(--danger); }
+.danger-card h2 { color: var(--danger); }
+.danger-card .field { margin-bottom: 0; }
 
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: .7rem; }
 .theme-option {

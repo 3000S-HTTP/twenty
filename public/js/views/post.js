@@ -1,5 +1,5 @@
 import {
-  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge,
+  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, authorName,
 } from '../ui.js';
 import { api } from '../api.js';
 import { state, navigate } from '../store.js';
@@ -78,7 +78,7 @@ export async function renderPost(mount, { id }) {
   paintCount();
 
   function displayName(user) {
-    return (user && (user.displayName || user.username)) || '';
+    return authorName(user);
   }
 
   function replyToggleText(count, open) {
@@ -207,11 +207,13 @@ export async function renderPost(mount, { id }) {
 
     bubble.appendChild(el('div', { class: 'comment-meta' },
       el('span', { class: 'name-row' },
-        el('a', {
-          class: 'name',
-          href: `#/u/${encodeURIComponent(comment.author.username)}`,
-          text: displayName(comment.author),
-        }),
+        comment.author.deleted
+          ? el('span', { class: 'name', text: displayName(comment.author) })
+          : el('a', {
+              class: 'name',
+              href: `#/u/${encodeURIComponent(comment.author.username)}`,
+              text: displayName(comment.author),
+            }),
         creatorBadge(comment.author),
       ),
       el('span', { text: timeAgo(comment.createdAt) }),

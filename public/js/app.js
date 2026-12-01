@@ -5,7 +5,7 @@ import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initContentTypography } from './text.js';
-import { themeCrest } from './decor.js';
+import { themeCrest, themeBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderFeed } from './views/feed.js';
 import { renderCreate } from './views/create.js';
@@ -94,6 +94,7 @@ function renderShell() {
         }, icon('logout')),
       ),
     ),
+    themeBand(),
   );
   const main = el('main', { class: 'main', id: 'main', tabindex: '-1' });
   const mobileInner = el('div', { class: 'mobile-nav-inner' });
@@ -241,6 +242,12 @@ function maybeShowWhatsNew() {
       }, t('whatsNew.ok')),
     ));
   }, { onClose: markSeen });
+
+  /* Treat the announcement as seen the moment it is shown, so a refresh, a new
+   * tab or a later login never repeats it — even if the visitor just navigates
+   * away without pressing the button. `whatsNewShowing` still guards this
+   * session in case localStorage is unavailable. */
+  try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION); } catch { /* ignore */ }
 }
 
 async function boot() {
@@ -303,7 +310,10 @@ async function boot() {
     refreshNotifications();
   }
   route();
-  if (state.user) maybeShowWhatsNew();
+  /* One-time "What's new" pop-up for the current release. It is shown to every
+   * visitor — signed in or not — exactly once per version, then remembered in
+   * localStorage so refreshes, new sessions and later logins stay quiet. */
+  maybeShowWhatsNew();
 }
 
 boot();

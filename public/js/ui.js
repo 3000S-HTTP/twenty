@@ -177,17 +177,28 @@ export function fragment(...children) {
 
 export function avatar(user, size = 40) {
   const box = el('span', { class: 'avatar', style: { '--av-size': `${size}px` } });
-  if (user && user.avatar) {
+  const closed = user && user.deleted;
+  if (user && user.avatar && !closed) {
     box.appendChild(el('img', { src: user.avatar, alt: '', loading: 'lazy', decoding: 'async' }));
   } else {
     box.classList.add('is-fallback');
-    box.textContent = (user && user.username ? user.username[0] : '?');
+    box.textContent = (!closed && user && user.username ? user.username[0] : '?');
   }
   return box;
 }
 
+/** The label to show for someone: a localised marker once they have closed
+ *  their account, otherwise their display name. */
+export function authorName(user) {
+  if (!user) return '';
+  return user.deleted ? t('user.deleted') : user.displayName || user.username || '';
+}
+
 export function userLink(user, extraClass = '') {
-  return el('a', { href: `#/u/${encodeURIComponent(user.username)}`, class: extraClass, text: user.displayName || user.username });
+  const label = authorName(user);
+  // A closed account has no profile left to visit, so render plain text.
+  if (user && user.deleted) return el('span', { class: extraClass, text: label });
+  return el('a', { href: `#/u/${encodeURIComponent(user.username)}`, class: extraClass, text: label });
 }
 
 /** A small red light that blinks next to the creator's name. */

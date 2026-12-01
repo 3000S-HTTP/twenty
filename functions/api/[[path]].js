@@ -179,12 +179,13 @@ function publicUser(row, viewerId) {
   return {
     id: row.id,
     username: row.username,
-    displayName: row.display_name || row.username,
+    displayName: row.deleted_at ? '' : row.display_name || row.username,
     bio: row.bio || '',
-    avatar: mediaUrl(row.avatar),
+    avatar: row.deleted_at ? null : mediaUrl(row.avatar),
     createdAt: row.created_at,
     isMe: viewerId === row.id,
     isCreator: !!row.is_creator,
+    deleted: !!row.deleted_at,
   };
 }
 
@@ -226,9 +227,10 @@ function postView(row) {
     author: {
       id: row.user_id,
       username: row.username,
-      displayName: row.display_name || row.username,
-      avatar: mediaUrl(row.avatar),
+      displayName: row.deleted_at ? '' : row.display_name || row.username,
+      avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       isCreator: !!row.is_creator,
+      deleted: !!row.deleted_at,
     },
     likeCount: Number(row.like_count) || 0,
     commentCount: Number(row.comment_count) || 0,
@@ -247,7 +249,7 @@ function songView(row) {
 }
 
 const POST_SELECT = `
-  SELECT p.*, u.username, u.display_name, u.avatar, u.is_creator,
+  SELECT p.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -260,7 +262,7 @@ const POST_SELECT = `
 const CONV_SELECT = `
   SELECT c.id, c.last_message_at,
     CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
-    u.username, u.display_name, u.avatar, u.is_creator,
+    u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
     (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
     (SELECT sender_id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at,
@@ -278,9 +280,10 @@ function conversationView(row, viewerId) {
     other: {
       id: row.other_id,
       username: row.username,
-      displayName: row.display_name || row.username,
-      avatar: mediaUrl(row.avatar),
+      displayName: row.deleted_at ? '' : row.display_name || row.username,
+      avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       isCreator: !!row.is_creator,
+      deleted: !!row.deleted_at,
     },
     lastMessage: row.last_body
       ? { body: row.last_body, createdAt: row.last_at, mine: row.last_sender === viewerId }
@@ -320,6 +323,7 @@ async function currentUser(request, env) {
     .first();
   if (!session) return { user: null };
   const user = await userRow(env, session.user_id);
+  if (!user || user.deleted_at) return { user: null };
   return { user };
 }
 
@@ -448,7 +452,7 @@ async function login(request, env) {
   )
     .bind(identifier, identifier)
     .first();
-  if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
+  if (!row || row.deleted_at || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
     throw new HttpError(401, 'Wrong username or password.');
   }
   const token = await startSession(env, row.id);
@@ -600,16 +604,51 @@ async function changeUsername(request, env, { user }) {
   return json(200, { user: publicUser(await userRow(env, user.id), user.id), previous: user.username });
 }
 
+/** Close the signed-in account without destroying its history. Sign-in stops
+ *  immediately, the password is cleared and the username/email are rewritten to
+ *  free them for reuse, while every post, comment and message stays and shows
+ *  the author as "[deleted]". The account row is kept, so it can be restored by
+ *  an administrator. */
+async function deleteAccount(request, env, { user }) {
+  const body = await readJson(request);
+  const password = String(body.password ?? '');
+  const typed = clampText(body.username, 40);
+  if (user.is_creator) throw new HttpError(403, 'The creator account cannot be deleted.');
+  if (user.deleted_at) throw new HttpError(400, 'This account is already closed.');
+  if (!(await verifyPassword(password, user.password_salt, user.password_hash))) {
+    throw new HttpError(403, 'Your current password is not correct.');
+  }
+  if (typed.toLowerCase() !== user.username.toLowerCase()) {
+    throw new HttpError(400, 'Type your username to confirm.');
+  }
+
+  // A hyphen is not allowed in usernames, so these tombstones can never be
+  // claimed by a real account while still freeing the original values.
+  const tombstone = `deleted-${user.id}`;
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE users
+          SET deleted_at = ?, username = ?, email = ?,
+              password_hash = '', password_salt = '',
+              reset_token = NULL, reset_expires = NULL
+        WHERE id = ?`,
+    ).bind(Date.now(), tombstone, `${tombstone}@deleted.invalid`, user.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+  ]);
+
+  return json(200, { ok: true, deleted: true }, { 'set-cookie': clearedCookie() });
+}
+
 async function searchUsers(_request, env, { user, url }) {
   const q = clampText(url.searchParams.get('q'), 40);
   const rows = q
     ? await env.DB.prepare(
-        `SELECT * FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ?
+        `SELECT * FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ? AND deleted_at IS NULL
          ORDER BY username LIMIT 20`,
       )
         .bind(`%${q}%`, `%${q}%`, user ? user.id : 0)
         .all()
-    : await env.DB.prepare('SELECT * FROM users WHERE id <> ? ORDER BY id DESC LIMIT 20')
+    : await env.DB.prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 20')
         .bind(user ? user.id : 0)
         .all();
   return json(200, { users: await withRelation(env, rows.results || [], user ? user.id : null) });
@@ -617,7 +656,7 @@ async function searchUsers(_request, env, { user, url }) {
 
 async function getProfile(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
-  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
   const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC`)
     .bind(viewer, target.id)
@@ -867,7 +906,7 @@ async function listFriendRequests(_request, env, { user }) {
 /* ------------------------------------------------------------------ */
 
 const NOTIF_SELECT = `
-  SELECT n.*, u.username, u.display_name, u.avatar, u.is_creator,
+  SELECT n.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
          p.image AS post_image, p.caption AS post_caption
   FROM notifications n
   JOIN users u ON u.id = n.actor_id
@@ -885,9 +924,10 @@ function notificationView(row) {
     actor: {
       id: row.actor_id,
       username: row.username,
-      displayName: row.display_name || row.username,
-      avatar: mediaUrl(row.avatar),
+      displayName: row.deleted_at ? '' : row.display_name || row.username,
+      avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       isCreator: !!row.is_creator,
+      deleted: !!row.deleted_at,
     },
   };
 }
@@ -1148,15 +1188,16 @@ function commentView(row) {
     author: {
       id: row.user_id,
       username: row.username,
-      displayName: row.display_name || row.username,
-      avatar: mediaUrl(row.avatar),
+      displayName: row.deleted_at ? '' : row.display_name || row.username,
+      avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       isCreator: !!row.is_creator,
+      deleted: !!row.deleted_at,
     },
   };
 }
 
 const COMMENT_SELECT = `
-  SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator,
+  SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
     EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked
   FROM comments c JOIN users u ON u.id = c.user_id
@@ -1512,6 +1553,7 @@ const routes = [
   ['PATCH', /^\/api\/me$/, true, updateProfile],
   ['PATCH', /^\/api\/me\/username$/, true, changeUsername],
   ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
+  ['DELETE', /^\/api\/me$/, true, deleteAccount],
   ['GET', /^\/api\/users$/, false, searchUsers],
   ['POST', /^\/api\/users\/([^/]+)\/friend$/, true, addFriend],
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],

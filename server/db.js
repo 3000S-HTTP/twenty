@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_salt TEXT NOT NULL,
   reset_token   TEXT,
   reset_expires INTEGER,
+  deleted_at    INTEGER,
   created_at    INTEGER NOT NULL
 );
 
@@ -171,6 +172,12 @@ CREATE TABLE IF NOT EXISTS meta (
 const userColumns = db.prepare('PRAGMA table_info(users)').all();
 if (!userColumns.some((column) => column.name === 'is_creator')) {
   db.exec('ALTER TABLE users ADD COLUMN is_creator INTEGER NOT NULL DEFAULT 0');
+}
+
+// Soft-delete marker: a closed account keeps its rows but is hidden and can no
+// longer sign in.
+if (!userColumns.some((column) => column.name === 'deleted_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER');
 }
 
 // Older databases predate message replies and edits.

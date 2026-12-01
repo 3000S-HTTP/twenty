@@ -84,6 +84,7 @@ export const api = {
   updateProfile: (form) => request('PATCH', '/api/me', form),
   checkUsername: (username) => request('GET', `/api/username/check${qs({ username })}`),
   changeUsername: (username) => request('PATCH', '/api/me/username', { username }),
+  deleteAccount: (data) => request('DELETE', '/api/me', data),
 
   searchUsers: (q) => request('GET', `/api/users${qs({ q })}`),
   profile: (username) => request('GET', `/api/users/${encodeURIComponent(username)}`),

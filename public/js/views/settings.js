@@ -273,6 +273,88 @@ export function renderSettings(mount) {
       ),
     ]));
 
+    /* ---- danger zone ---- */
+    if (user.isCreator) {
+      const dzCard = card('close', 'settings.dangerZone', [
+        el('p', { class: 'hint' }, icon('lock', 'sm'), ' ', t('err.creatorLocked')),
+      ]);
+      dzCard.classList.add('danger-card');
+      body.appendChild(dzCard);
+    } else {
+      const deletePassword = el('input', {
+        id: 'settings-delete-password', name: 'delete-password', type: 'password',
+        autocomplete: 'current-password',
+      });
+      const deleteConfirm = el('input', {
+        id: 'settings-delete-confirm', name: 'delete-confirm', type: 'text',
+        autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+        placeholder: user.username,
+      });
+      const deleteStatus = el('p', { class: 'username-status', role: 'status', 'aria-live': 'polite' });
+      const deleteLabel = el('span', { text: t('settings.deleteButton') });
+      const deleteButton = el('button', {
+        class: 'btn sm btn-danger', type: 'button', disabled: true, title: t('settings.deleteButton'),
+      }, icon('close', 'sm'), deleteLabel);
+
+      const deleteReady = () =>
+        deletePassword.value.length > 0 &&
+        deleteConfirm.value.trim().toLowerCase() === user.username.toLowerCase();
+
+      const syncDelete = () => {
+        const typed = deleteConfirm.value.trim();
+        const matches = typed.toLowerCase() === user.username.toLowerCase();
+        deleteButton.disabled = !(deletePassword.value.length > 0 && matches);
+        if (typed && !matches) {
+          deleteStatus.className = 'username-status error';
+          deleteStatus.textContent = t('err.confirmUsername');
+        } else {
+          deleteStatus.className = 'username-status';
+          deleteStatus.textContent = '';
+        }
+      };
+      deletePassword.addEventListener('input', syncDelete);
+      deleteConfirm.addEventListener('input', syncDelete);
+
+      deleteButton.addEventListener('click', async () => {
+        if (!deleteReady()) return;
+        deleteButton.disabled = true;
+        deletePassword.disabled = true;
+        deleteConfirm.disabled = true;
+        deleteLabel.textContent = t('settings.deleting');
+        try {
+          await api.deleteAccount({
+            password: deletePassword.value,
+            username: deleteConfirm.value.trim(),
+          });
+          toast(t('settings.accountDeleted'), 'success');
+          emit('logout');
+        } catch (error) {
+          deleteStatus.className = 'username-status error';
+          deleteStatus.textContent = error.message;
+          deletePassword.disabled = false;
+          deleteConfirm.disabled = false;
+          deleteLabel.textContent = t('settings.deleteButton');
+          syncDelete();
+        }
+      });
+
+      const dzCard = card('close', 'settings.dangerZone', [
+        el('p', { class: 'hint', text: t('settings.deleteIntro') }),
+        el('div', { class: 'field' },
+          el('label', { for: 'settings-delete-password', text: t('settings.deletePassword') }),
+          deletePassword,
+        ),
+        el('div', { class: 'field' },
+          el('label', { for: 'settings-delete-confirm', text: t('settings.deleteConfirm') }),
+          deleteConfirm,
+          deleteStatus,
+        ),
+        el('div', { class: 'settings-row' }, el('div', { class: 'spacer' }), deleteButton),
+      ]);
+      dzCard.classList.add('danger-card');
+      body.appendChild(dzCard);
+    }
+
     /* ---- about ---- */
     body.appendChild(card('sparkle', 'settings.about', [
       el('p', { text: t('settings.aboutText') }),

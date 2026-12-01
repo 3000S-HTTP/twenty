@@ -1,4 +1,4 @@
-import { el, icon, avatar, timeAgo, clockTime, dayLabel, toast, clear, spinner, creatorBadge, openModal, confirmDialog } from '../ui.js';
+import { el, icon, avatar, timeAgo, clockTime, dayLabel, toast, clear, spinner, creatorBadge, openModal, confirmDialog, authorName } from '../ui.js';
 import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
@@ -72,7 +72,7 @@ export async function renderMessages(mount, { id } = {}) {
       el('div', { class: 'who' },
         el('span', { class: 'name' },
           el('span', { class: 'name-row' },
-            el('span', { text: conv.other.displayName || conv.other.username }),
+            el('span', { text: authorName(conv.other) }),
             creatorBadge(conv.other),
           ),
           conv.unread ? el('span', { class: 'badge', text: formatNumber(conv.unread) }) : null,
@@ -144,7 +144,7 @@ export async function renderMessages(mount, { id } = {}) {
     let selectMode = false;
     let repliedTo = null;
 
-    const otherName = conv.other.displayName || conv.other.username;
+    const otherName = authorName(conv.other);
 
     /* ---- rendering ---------------------------------------------------- */
 

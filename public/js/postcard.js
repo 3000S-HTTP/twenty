@@ -1,4 +1,4 @@
-import { el, icon, avatar, timeAgo, fullDate, toast, confirmDialog, creatorBadge, openModal, clear } from './ui.js';
+import { el, icon, avatar, timeAgo, fullDate, toast, confirmDialog, creatorBadge, openModal, clear, authorName } from './ui.js';
 import { api } from './api.js';
 import { state, navigate } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
@@ -35,7 +35,7 @@ async function copyText(text) {
 /** Share the post link through the OS share sheet, or copy it. */
 async function sharePost(post) {
   const url = `${location.origin}${location.pathname}#/p/${post.id}`;
-  const name = post.author.displayName || post.author.username;
+  const name = authorName(post.author);
   const title = t('share.title', { name });
   if (navigator.share) {
     try {
@@ -82,7 +82,7 @@ function carouselViewer(post, slides) {
   const imageEls = [];
   const slideEls = slides.map((slide, i) => {
     const img = el('img', {
-      alt: post.caption || t('card.photoBy', { name: post.author.displayName || post.author.username }),
+      alt: post.caption || t('card.photoBy', { name: authorName(post.author) }),
       loading: i === 0 ? 'eager' : 'lazy',
       decoding: 'async',
       draggable: 'false',
@@ -465,7 +465,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     } else {
       if (!isCarousel && updated.image && mediaImg) {
         mediaImg.src = updated.image;
-        mediaImg.alt = updated.caption || t('card.photoBy', { name: post.author.displayName || post.author.username });
+        mediaImg.alt = updated.caption || t('card.photoBy', { name: authorName(post.author) });
       }
       paintCaption();
     }
@@ -477,12 +477,14 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     avatar(post.author, 42),
     el('div', { class: 'who' },
       el('span', { class: 'name-row' },
-        el('a', { href: `#/u/${encodeURIComponent(post.author.username)}`, text: post.author.displayName || post.author.username }),
+        post.author.deleted
+          ? el('span', { class: 'name-text', text: authorName(post.author) })
+          : el('a', { href: `#/u/${encodeURIComponent(post.author.username)}`, text: authorName(post.author) }),
         creatorBadge(post.author),
       ),
       el('span', { class: 'meta' },
-        el('span', { class: 'handle', text: `@${post.author.username}` }),
-        ' · ',
+        post.author.deleted ? null : el('span', { class: 'handle', text: `@${post.author.username}` }),
+        post.author.deleted ? null : ' · ',
         el('span', { text: timeAgo(post.createdAt) }),
       ),
     ),
@@ -492,7 +494,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
 
   const mediaImg = !isNote && !isCarousel ? el('img', {
     src: post.image,
-    alt: post.caption || t('card.photoBy', { name: post.author.displayName || post.author.username }),
+    alt: post.caption || t('card.photoBy', { name: authorName(post.author) }),
     loading: 'lazy',
     decoding: 'async',
   }) : null;

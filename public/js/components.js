@@ -1,4 +1,4 @@
-import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge } from './ui.js';
+import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge, authorName } from './ui.js';
 import { api } from './api.js';
 import { state, setUser } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
@@ -10,10 +10,12 @@ export function userRow(user, { action } = {}) {
     avatar(user, 46),
     el('div', { class: 'who' },
       el('span', { class: 'name-row' },
-        el('a', { href: `#/u/${encodeURIComponent(user.username)}`, class: 'name', text: user.displayName || user.username }),
+        user.deleted
+          ? el('span', { class: 'name', text: authorName(user) })
+          : el('a', { href: `#/u/${encodeURIComponent(user.username)}`, class: 'name', text: authorName(user) }),
         creatorBadge(user),
       ),
-      el('span', { class: 'handle', text: `@${user.username}` }),
+      user.deleted ? null : el('span', { class: 'handle', text: `@${user.username}` }),
     ),
     el('div', { class: 'spacer' }),
     action || null,
@@ -69,6 +71,8 @@ export function openUserPicker(onPick) {
  * (click to cancel), accept an incoming request, or unfriend.
  */
 export function friendButton(user, { size = 'sm', onChange } = {}) {
+  // A closed account can't be friended, so show no action at all.
+  if (user.deleted) return null;
   let relation = user.relation || 'none';
   const btn = el('button', { class: `btn friend-btn${size === 'sm' ? ' sm' : ''}`, type: 'button' });
   const paint = () => {
