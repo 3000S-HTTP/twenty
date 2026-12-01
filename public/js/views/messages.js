@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
+import { playSfx } from '../sfx.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -433,6 +434,7 @@ export async function renderMessages(mount, { id } = {}) {
       const replyTarget = repliedTo;
       try {
         const { message } = await api.sendMessage(targetId, body, replyTarget ? replyTarget.id : undefined);
+        playSfx('send');
         repliedTo = null;
         paintReplyBar();
         append(message);

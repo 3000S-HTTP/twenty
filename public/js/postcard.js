@@ -4,6 +4,7 @@ import { state, navigate } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t, formatNumber } from './i18n.js';
 import { getReaction, reactionIcon, reactionFills } from './reactions.js';
+import { playSfx } from './sfx.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -341,7 +342,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
   const likeBtn = el('button', {
     class: 'action-btn', type: 'button',
     'aria-label': t('card.likeAria'),
-    dataset: { reaction: getReaction() },
+    dataset: { reaction: getReaction(), sfx: 'custom' },
   }, icon(reactionIcon()));
   const commentBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.viewCommentsAria') }, icon('chat'));
   const shareBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.shareAria'), title: t('card.shareAria') }, icon('share'));
@@ -367,6 +368,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     const prevCount = likeCount;
     liked = !liked;
     likeCount += liked ? 1 : -1;
+    playSfx(liked ? 'like' : 'unlike');
     paint();
     likeBtn.classList.remove('pop');
     void likeBtn.offsetWidth;

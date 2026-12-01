@@ -3,6 +3,8 @@ import { state, emit, setUser } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
+import { FONTS, getFont, setFont } from '../font.js';
+import { isSfxEnabled, setSfxEnabled } from '../sfx.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { openEditProfile } from '../components.js';
 
@@ -51,6 +53,46 @@ export function renderSettings(mount) {
       });
       themeGrid.appendChild(button);
     }
+    const fontRow = el('div', { class: 'choice-row' });
+    for (const font of FONTS) {
+      const active = getFont() === font.id;
+      const button = el('button', {
+        class: `choice-option${active ? ' active' : ''}`,
+        type: 'button',
+        'aria-pressed': String(active),
+        dir: 'ltr',
+      },
+        el('span', { text: t(font.labelKey) }),
+        active ? icon('check', 'sm') : null,
+      );
+      button.addEventListener('click', () => {
+        if (getFont() === font.id) return;
+        setFont(font.id);
+        paint();
+      });
+      fontRow.appendChild(button);
+    }
+
+    const sfxRow = el('div', { class: 'choice-row' });
+    for (const [val, key] of [[true, 'settings.sfx.on'], [false, 'settings.sfx.off']]) {
+      const active = isSfxEnabled() === val;
+      const button = el('button', {
+        class: `choice-option${active ? ' active' : ''}`,
+        type: 'button',
+        'aria-pressed': String(active),
+        dataset: { sfx: 'custom' },
+      },
+        el('span', { text: t(key) }),
+        active ? icon('check', 'sm') : null,
+      );
+      button.addEventListener('click', () => {
+        if (isSfxEnabled() === val) return;
+        setSfxEnabled(val);
+        paint();
+      });
+      sfxRow.appendChild(button);
+    }
+
     body.appendChild(card('theme', 'settings.appearance', [
       el('span', { class: 'settings-label', text: t('settings.theme') }),
       themeGrid,
@@ -61,6 +103,12 @@ export function renderSettings(mount) {
       getTheme() === 'iron'
         ? el('p', { class: 'hint iron-hint' }, icon('gear', 'sm'), t('settings.ironHint'))
         : null,
+      el('span', { class: 'settings-label mt', text: t('settings.font') }),
+      fontRow,
+      el('p', { class: 'hint', text: t('settings.fontHint') }),
+      el('span', { class: 'settings-label mt', text: t('settings.sfx') }),
+      sfxRow,
+      el('p', { class: 'hint', text: t('settings.sfxHint') }),
     ]));
 
     /* ---- reaction style ---- */
