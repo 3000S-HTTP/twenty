@@ -217,34 +217,36 @@ html[lang='fa'] {
   --like: #d94a5c;
 }
 
-/* IRON SILVER: deep iron panels, brushed steel surfaces and cool platinum
-   highlights. Cold, precise and industrial, but built from the same pixel
-   primitives so it still reads as TWENTY. */
+/* IRON SILVER: a mid-tone metallic palette — brushed silver and refined steel
+   under soft natural light. It intentionally sits BETWEEN light and dark mode:
+   not a black-and-silver interface, and not a plain white-and-grey one. The
+   surfaces are layered greys with dark, readable text and restrained platinum
+   highlights, built from the same pixel primitives as every other theme. */
 [data-theme='iron'] {
-  color-scheme: dark;
-  --bg: #17191c;
-  --bg-2: #1d2125;
-  --card: #22262b;
-  --card-2: #2c3137;
-  --ink: #edf1f4;
-  --muted: #a9b2ba;
-  --line: #505961;
-  --shadow: #0b0d0f;
-  --accent: #bfc7ce;
-  --accent-2: #e0e5e9;
-  --accent-ink: #14171a;
-  --green: #8fbf9f;
-  --blue: #8fb3c7;
-  --yellow: #d8c48a;
-  --danger: #cf8b84;
-  --ring: #a8becd;
-  --glow: #c9d3db;
-  --like: #cf7f7a;
-  /* Metal-only tokens: subtle sheen on top edges, raised/sunken steel fills. */
-  --steel-sheen: rgba(255, 255, 255, .06);
-  --steel-edge: rgba(255, 255, 255, .11);
-  --steel-raise: linear-gradient(180deg, #343b42 0%, #282d33 55%, #22262b 100%);
-  --steel-sunken: linear-gradient(180deg, #1b1f23 0%, #21252a 100%);
+  color-scheme: light;
+  --bg: #747e87;         /* main background — medium steel */
+  --bg-2: #808a93;       /* secondary background */
+  --card: #89939c;       /* card surfaces */
+  --card-2: #98a2aa;     /* elevated surfaces */
+  --ink: #151d24;        /* primary text — near-black steel */
+  --muted: #232d35;      /* secondary/muted text, dark enough on steel */
+  --line: #aeb8c0;       /* brushed borders and bevel edges */
+  --shadow: #3a434c;     /* gunmetal pixel drop-shadow */
+  --accent: #56616b;     /* deep steel — primary actions and marks */
+  --accent-2: #424c56;   /* dark gunmetal — hover/pressed steel */
+  --accent-ink: #e9eef2; /* platinum text on dark steel */
+  --green: #3f6f52;
+  --blue: #3a5f80;
+  --yellow: #8a6d22;
+  --danger: #8f4038;
+  --ring: #56616b;
+  --glow: #e1e6ea;
+  --like: #a84f49;
+  /* Metal-only tokens: a bright top bevel, a raised plate and a sunken slot. */
+  --steel-sheen: rgba(255, 255, 255, .55);
+  --steel-edge: rgba(255, 255, 255, .4);
+  --steel-raise: linear-gradient(180deg, #aeb8c0 0%, #9aa4ac 52%, #8b959e 100%);
+  --steel-sunken: linear-gradient(180deg, #7b858e 0%, #858f98 100%);
 }
 
 * { box-sizing: border-box; }
@@ -299,13 +301,13 @@ body {
 
 /* ---------- IRON SILVER visual language --------------------------------- */
 
-/* A fine brushed texture over the quiet pixel grid. Everything is static:
-   no drifting reflections, no continuous shine. */
+/* A fine brushed texture over the quiet pixel grid, lit softly from the top.
+   Everything is static: no drifting reflections, no continuous shine. */
 [data-theme='iron'] body {
   background-color: var(--bg);
   background-image:
-    linear-gradient(180deg, rgba(224, 229, 233, .045), transparent 220px),
-    repeating-linear-gradient(90deg, rgba(255, 255, 255, .012) 0 1px, transparent 1px 4px),
+    linear-gradient(180deg, rgba(255, 255, 255, .16), transparent 260px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .05) 0 1px, transparent 1px 4px),
     linear-gradient(var(--bg-2) 1px, transparent 1px),
     linear-gradient(90deg, var(--bg-2) 1px, transparent 1px);
   background-size: auto, auto, 24px 24px, 24px 24px;
@@ -313,108 +315,111 @@ body {
 }
 [data-theme='iron'] ::selection { background: var(--accent); color: var(--accent-ink); }
 
-/* Panels: a shallow steel gradient with a single top highlight, still framed
-   by the pixel border and hard offset shadow used across the app. */
+/* Panels: a shallow brushed-steel gradient with a bright top bevel, still
+   framed by the pixel border and hard offset shadow used across the app. */
 [data-theme='iron'] .frame,
 [data-theme='iron'] .modal,
 [data-theme='iron'] .toast {
-  background: linear-gradient(180deg, #262b31 0%, #202429 100%);
+  background: linear-gradient(180deg, #97a1a9 0%, #8c969f 46%, #858f98 100%);
   box-shadow:
     inset 0 1px 0 var(--steel-sheen),
+    inset 0 -1px 0 rgba(58, 67, 76, .3),
     calc(var(--shadow-off) * var(--shadow-dir)) var(--shadow-off) 0 0 var(--shadow);
 }
 [data-theme='iron'] .frame,
-[data-theme='iron'] .modal { border-color: #4b545c; }
+[data-theme='iron'] .modal { border-color: #b7c1c8; }
 
 [data-theme='iron'] .topbar {
-  background: linear-gradient(180deg, #2b3138 0%, #1f2429 100%);
-  border-bottom-color: #4d565e;
-  box-shadow: inset 0 1px 0 var(--steel-edge);
+  background: linear-gradient(180deg, #9aa4ac 0%, #8b959e 100%);
+  border-bottom-color: #b7c1c8;
+  box-shadow: inset 0 1px 0 var(--steel-sheen), 0 1px 0 rgba(58, 67, 76, .3);
 }
 [data-theme='iron'] .topbar::after {
   content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
   height: 1px; pointer-events: none;
-  background: linear-gradient(90deg, transparent, rgba(224, 229, 233, .55), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .8), transparent);
 }
 [data-theme='iron'] .brand .logo-badge {
-  background: linear-gradient(180deg, #edf2f5 0%, #c2cbd2 52%, #9aa5ae 100%);
-  color: #15181b; border-color: #6d7780;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+  background: linear-gradient(180deg, #5f6a74 0%, #4b5560 52%, #3d4650 100%);
+  color: #e9eef2; border-color: #333c45;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .32), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
 
-/* Navigation: hover is a cool highlight, the active item is a raised steel
-   tab with platinum icons. */
-[data-theme='iron'] .nav-item:hover { background: linear-gradient(180deg, #2f353b, #262b30); }
-[data-theme='iron'] .nav-item:hover .pixel-icon { color: #e4ebf1; }
+/* Navigation: hover is a cool silver highlight, the active item is a raised
+   steel tab with a dark gunmetal icon. */
+[data-theme='iron'] .nav-item:hover { background: linear-gradient(180deg, #9ea8b0, #909aa3); }
+[data-theme='iron'] .nav-item:hover .pixel-icon { color: #151d24; }
 [data-theme='iron'] .nav-item.active {
-  background: linear-gradient(180deg, #30363d, #252a2f);
-  border-color: #5f6972;
-  box-shadow: inset 0 1px 0 var(--steel-sheen), inset 0 -1px 0 rgba(0, 0, 0, .4);
+  background: linear-gradient(180deg, #a2acb4, #939da6);
+  border-color: #6f7982;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .85), inset 0 -1px 0 rgba(58, 67, 76, .35);
 }
 [data-theme='iron'] .nav-item.active .pixel-icon { color: var(--accent-2); }
 
-/* Buttons: raised dark steel with a thin highlight, a clean lighter hover and
-   a real pressed-in state. Primary actions use polished silver/platinum. */
+/* Buttons: raised brushed-steel plates with a bright top bevel, a clean
+   lighter hover and a real pressed-in state. Primary actions use dark
+   polished steel with platinum text so they read clearly on the mid tone. */
 [data-theme='iron'] .btn,
 [data-theme='iron'] .icon-btn {
   background: var(--steel-raise);
-  border-color: #5b646c;
+  border-color: #7b858e;
   box-shadow:
     inset 0 1px 0 var(--steel-sheen),
     calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
 [data-theme='iron'] .btn:hover,
 [data-theme='iron'] .icon-btn:hover {
-  background: linear-gradient(180deg, #3d454d 0%, #2e343a 55%, #272c31 100%);
-  border-color: #6c767f;
+  background: linear-gradient(180deg, #bcc6cd 0%, #a6b0b8 55%, #98a2aa 100%);
+  border-color: #8b959e;
 }
 [data-theme='iron'] .btn:active,
 [data-theme='iron'] .icon-btn:active {
-  background: linear-gradient(180deg, #1d2125 0%, #262b30 100%);
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .55), 0 0 0 0 var(--shadow);
+  background: linear-gradient(180deg, #79838c 0%, #858f98 100%);
+  box-shadow: inset 0 2px 5px rgba(20, 26, 32, .45), 0 0 0 0 var(--shadow);
 }
 [data-theme='iron'] .btn[disabled],
 [data-theme='iron'] .icon-btn[disabled] {
-  color: #737d86;
-  background: linear-gradient(180deg, #2a2f34, #252a2f);
-  border-color: #454d54;
+  color: #5c666f;
+  background: linear-gradient(180deg, #8d97a0, #858f98);
+  border-color: #838d96;
   box-shadow: none;
 }
-[data-theme='iron'] .btn[disabled]:hover { background: linear-gradient(180deg, #2a2f34, #252a2f); }
+[data-theme='iron'] .btn[disabled]:hover { background: linear-gradient(180deg, #8d97a0, #858f98); }
 
 [data-theme='iron'] .btn-primary {
-  background: linear-gradient(180deg, #f2f6f8 0%, #cdd6dd 45%, #a6b0b9 100%);
+  background: linear-gradient(180deg, #616c76 0%, #4d5761 50%, #414a54 100%);
   color: var(--accent-ink);
-  border-color: #7c868f;
+  border-color: #39424b;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, .9),
+    inset 0 1px 0 rgba(255, 255, 255, .3),
     calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
 [data-theme='iron'] .btn-primary:hover {
-  background: linear-gradient(180deg, #ffffff 0%, #dde5ea 45%, #b9c3ca 100%);
-  color: var(--accent-ink);
+  background: linear-gradient(180deg, #6e7983 0%, #58626c 50%, #4a545e 100%);
+  color: #f4f8fa;
 }
 [data-theme='iron'] .btn-primary:active {
-  background: linear-gradient(180deg, #aab4bc 0%, #c6cfd6 100%);
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .35);
+  background: linear-gradient(180deg, #39424b 0%, #47515b 100%);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .45);
 }
 [data-theme='iron'] .btn-ghost { background: transparent; box-shadow: none; border-color: var(--line); }
-[data-theme='iron'] .btn-ghost:hover { background: rgba(191, 199, 206, .1); }
+[data-theme='iron'] .btn-ghost:hover { background: rgba(255, 255, 255, .16); }
 [data-theme='iron'] .btn-danger {
-  background: var(--steel-raise); color: var(--danger); border-color: #8a5f5b;
+  background: var(--steel-raise); color: #732f28; border-color: #9c655e;
   box-shadow: inset 0 1px 0 var(--steel-sheen), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
-[data-theme='iron'] .btn-danger:hover { background: linear-gradient(180deg, #4a2f2d, #3a2624); color: #e8a8a1; }
+[data-theme='iron'] .btn-danger:hover { background: linear-gradient(180deg, #9c4b42, #7d3a33); color: #f6ecea; }
 
-[data-theme='iron'] .icon-btn.plain { background: transparent; border-color: transparent; box-shadow: none; color: var(--accent); }
-[data-theme='iron'] .icon-btn.plain:hover { background: rgba(191, 199, 206, .1); color: var(--accent-2); }
+[data-theme='iron'] .icon-btn.plain { background: transparent; border-color: transparent; box-shadow: none; color: #38424b; }
+[data-theme='iron'] .icon-btn.plain:hover { background: rgba(45, 54, 62, .14); color: #151d24; }
 [data-theme='iron'] .icon-btn.active {
-  background: linear-gradient(180deg, #eef2f5 0%, #bcc6ce 100%);
-  color: var(--accent-ink); border-color: #7c868f;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  background: linear-gradient(180deg, #616c76 0%, #454f59 100%);
+  color: var(--accent-ink); border-color: #39424b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
 
-/* Inputs sit slightly sunken into the panel, like a machined slot. */
+/* Inputs sit slightly sunken into the panel, like a machined slot, but stay
+   light enough that the dark ink remains highly readable. */
 [data-theme='iron'] input[type='text'],
 [data-theme='iron'] input[type='email'],
 [data-theme='iron'] input[type='password'],
@@ -423,36 +428,37 @@ body {
 [data-theme='iron'] textarea,
 [data-theme='iron'] select {
   background: var(--steel-sunken);
-  border-color: #4d565e;
-  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .45), inset 0 -1px 0 rgba(255, 255, 255, .05);
+  border-color: #7b858e;
+  box-shadow: inset 0 2px 3px rgba(20, 26, 32, .35), inset 0 -1px 0 rgba(255, 255, 255, .35);
 }
 [data-theme='iron'] input:focus,
 [data-theme='iron'] textarea:focus,
 [data-theme='iron'] select:focus {
-  border-color: #8b969f;
-  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .45), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  border-color: #56616b;
+  box-shadow: inset 0 2px 3px rgba(20, 26, 32, .35), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
 [data-theme='iron'] input::placeholder,
-[data-theme='iron'] textarea::placeholder { color: #8a949c; opacity: .9; }
+[data-theme='iron'] textarea::placeholder { color: #4d5760; opacity: .85; }
 
-/* Carousel controls: small machined plates so they stay legible over photos. */
-[data-theme='iron'] .carousel-frame { background: linear-gradient(180deg, #202429, #17191c); }
-[data-theme='iron'] .carousel-slide img { background: #1a1d21; }
+/* Carousel controls: small dark machined plates so they stay legible over
+   photos, with platinum glyphs. */
+[data-theme='iron'] .carousel-frame { background: linear-gradient(180deg, #6f7982, #5f6871); }
+[data-theme='iron'] .carousel-slide img { background: #6a747d; }
 [data-theme='iron'] .carousel-nav,
 [data-theme='iron'] .carousel-count {
-  background: linear-gradient(180deg, rgba(54, 61, 68, .96), rgba(29, 33, 38, .96));
-  border-color: #66707a; color: var(--accent-2);
-  box-shadow: inset 0 1px 0 var(--steel-sheen), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+  background: linear-gradient(180deg, rgba(70, 80, 89, .96), rgba(48, 56, 64, .96));
+  border-color: #2f3840; color: #e9eef2;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
-[data-theme='iron'] .carousel-nav:hover { background: linear-gradient(180deg, #434c54, #2b3035); color: #f5f8fa; }
-[data-theme='iron'] .carousel-nav[disabled] { color: var(--muted); }
-[data-theme='iron'] .carousel-dot { background: #4c555d; }
-[data-theme='iron'] .carousel-dot.active { background: var(--accent-2); }
+[data-theme='iron'] .carousel-nav:hover { background: linear-gradient(180deg, #5a656f, #414b54); color: #ffffff; }
+[data-theme='iron'] .carousel-nav[disabled] { color: #8b959e; }
+[data-theme='iron'] .carousel-dot { background: #5b656e; }
+[data-theme='iron'] .carousel-dot.active { background: #eef2f5; }
 
 /* Menus and modals open with a short, restrained steel slide. */
-[data-theme='iron'] .modal-overlay { background: rgba(7, 9, 11, .66); }
+[data-theme='iron'] .modal-overlay { background: rgba(30, 36, 42, .6); }
 [data-theme='iron'] .modal {
-  border-color: #616b74;
+  border-color: #b7c1c8;
   animation: iron-modal-in .16s cubic-bezier(.2, .7, .3, 1);
 }
 @keyframes iron-modal-in {
@@ -460,19 +466,19 @@ body {
   to { transform: none; opacity: 1; }
 }
 
-/* Selected controls read as inset steel with a clear silver edge. */
+/* Selected controls read as a raised silver plate with a clear steel edge. */
 [data-theme='iron'] .theme-option.active,
 [data-theme='iron'] .choice-option.active,
 [data-theme='iron'] .reaction-option.active {
-  background: linear-gradient(180deg, #333a41, #262b30);
+  background: linear-gradient(180deg, #a2acb4, #919ba4);
   border-color: var(--accent);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, .1),
-    inset 0 -1px 0 rgba(0, 0, 0, .35),
+    inset 0 1px 0 rgba(255, 255, 255, .85),
+    inset 0 -1px 0 rgba(58, 67, 76, .3),
     calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
-[data-theme='iron'] .theme-option[data-theme-id='iron'] .theme-label .pixel-icon { color: var(--accent-2); }
-.iron-hint { display: flex; align-items: center; gap: .4rem; color: var(--accent-2); }
+[data-theme='iron'] .theme-option[data-theme-id='iron'] .theme-label .pixel-icon { color: var(--accent); }
+.iron-hint { display: flex; align-items: center; gap: .4rem; color: #333d47; }
 .iron-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; }
 
 /* A brief platinum shine when a reaction is chosen. Motion is opt-out. */
@@ -717,9 +723,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .theme-crest svg { height: 100%; width: auto; }
 [data-theme='christmas'] .theme-crest { display: inline-flex; }
 
-/* IRON SILVER — the sword band under the bar, centred and never cropped. */
-.theme-band { width: 100%; padding: .05rem 0 .15rem; }
-.theme-band .crest-sword { width: min(380px, 72vw); max-width: 100%; height: auto; }
+/* IRON SILVER — the ceremonial sword and its ornaments sit on their own
+   full-width band under the bar, centred and never cropped. The single inline
+   SVG keeps the whole display symmetrical and horizontal at every size. */
+.theme-band { width: 100%; padding: .1rem 0 .2rem; }
+.theme-band .crest-sword { width: min(560px, 94vw); max-width: 100%; height: auto; }
 [data-theme='iron'] .theme-band { display: flex; }
 
 /* A slow, low-key twinkle for the tree's star and lights only. */
@@ -1391,12 +1399,12 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .theme-swatch .sw.accent { flex: 1; }
 .theme-swatch .sw.ink { flex: 1; }
 .theme-swatch .sw.extra { flex: 1; }
-/* Iron Silver preview: dark iron, graphite steel, silver and platinum with a
-   single static brushed sheen so the card reads metallic before selection. */
-.theme-option[data-theme-id='iron'] .theme-swatch { position: relative; background: linear-gradient(180deg, #2c3137, #17191c); }
+/* Iron Silver preview: brushed-steel plates, deep steel and platinum with a
+   single static sheen so the card reads metallic before selection. */
+.theme-option[data-theme-id='iron'] .theme-swatch { position: relative; background: linear-gradient(180deg, #98a2aa, #747e87); }
 .theme-option[data-theme-id='iron'] .theme-swatch::after {
   content: ''; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, .18) 50%, transparent 58%);
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, .3) 50%, transparent 58%);
 }
 .theme-label { display: flex; align-items: center; justify-content: space-between; gap: .3rem; font-family: var(--font-pixel); font-size: .82rem; line-height: 1.35; }
 .theme-label .pixel-icon { width: .9rem; height: .9rem; color: var(--accent); }

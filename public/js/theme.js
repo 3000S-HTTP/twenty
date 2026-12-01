@@ -1,7 +1,7 @@
 /**
  * Theme switching. Eight choices: follow the system, light, dark, monochrome,
  * monochrome-dark, amber (a warm retro-terminal look), Christmas (a cozy
- * evergreen palette) and Iron Silver (a cool brushed-steel industrial look).
+ * evergreen palette) and Iron Silver (a mid-tone brushed-steel metallic look).
  * The chosen theme is stored locally and applied to <html data-theme="...">;
  * "system" removes the attribute and lets the CSS media query decide.
  */
@@ -16,7 +16,7 @@ export const THEMES = [
   { id: 'mono-dark', labelKey: 'settings.theme.monoDark', colors: ['#151515', '#e8e8e8', '#f2f2f2'], meta: '#151515' },
   { id: 'amber', labelKey: 'settings.theme.amber', colors: ['#140d04', '#ffb347', '#ffd9a0'], meta: '#140d04' },
   { id: 'christmas', labelKey: 'settings.theme.christmas', colors: ['#0b211a', '#b23a48', '#f6ecd2'], meta: '#0b211a' },
-  { id: 'iron', labelKey: 'settings.theme.iron', colors: ['#17191c', '#2c3137', '#bfc7ce', '#e0e5e9'], meta: '#17191c' },
+  { id: 'iron', labelKey: 'settings.theme.iron', colors: ['#747e87', '#56616b', '#182027', '#e1e6ea'], meta: '#747e87' },
 ];
 
 const IDS = new Set(THEMES.map((theme) => theme.id));
