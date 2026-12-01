@@ -4,6 +4,8 @@ import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifi
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
+import { initFont } from './font.js';
+import { initSfx } from './sfx.js';
 import { initContentTypography } from './text.js';
 import { themeCrest } from './decor.js';
 import { renderAuth } from './views/auth.js';
@@ -245,6 +247,8 @@ function maybeShowWhatsNew() {
 
 async function boot() {
   initTheme();
+  initFont();
+  initSfx();
   applyDocumentLanguage();
   initContentTypography();
 

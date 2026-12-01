@@ -13,14 +13,18 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pixelify+Sans:wght@400;500;600;700&family=Silkscreen:wght@400;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Jersey+10&family=Jersey+15&family=Silkscreen:wght@400;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script>
-    // Apply the saved theme and language before first paint to avoid a flash.
+    // Apply the saved theme, font and language before first paint to avoid a flash.
     (function () {
       var root = document.documentElement;
       try {
         var theme = localStorage.getItem('twenty_theme');
         if (theme && theme !== 'system') root.dataset.theme = theme;
+      } catch (e) {}
+      try {
+        var font = localStorage.getItem('twenty_font');
+        if (font === 'jersey') root.dataset.font = 'jersey';
       } catch (e) {}
       try {
         if (localStorage.getItem('twenty_lang') === 'fa') {
@@ -30,7 +34,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="css/app.css?v=11">
+  <link rel="stylesheet" href="css/app.css?v=13">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>

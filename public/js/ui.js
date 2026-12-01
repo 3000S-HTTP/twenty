@@ -8,6 +8,7 @@
  */
 
 import { t, locale, formatNumber } from './i18n.js';
+import { playSfx } from './sfx.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -247,6 +248,8 @@ const toastRoot = () => document.getElementById('toasts');
 export function toast(message, type = '') {
   const root = toastRoot();
   if (!root) return;
+  if (type === 'success') playSfx('success');
+  else if (type === 'error') playSfx('error');
   const node = el('div', { class: `toast ${type}`.trim(), role: 'status' },
     icon(type === 'error' ? 'close' : type === 'success' ? 'check' : 'sparkle', 'sm'),
     el('span', { text: message }),
@@ -264,6 +267,7 @@ export function toast(message, type = '') {
 /* ------------------------------------------------------------------ */
 
 export function openModal(render, { onClose } = {}) {
+  playSfx('open');
   const root = document.getElementById('modal-root');
   const overlay = el('div', { class: 'modal-overlay' });
   const box = el('div', { class: 'modal frame', role: 'dialog', 'aria-modal': 'true' });
