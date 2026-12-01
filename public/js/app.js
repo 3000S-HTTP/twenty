@@ -4,6 +4,8 @@ import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifi
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
+import { initContentTypography } from './text.js';
+import { themeCrest } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderFeed } from './views/feed.js';
 import { renderCreate } from './views/create.js';
@@ -73,6 +75,7 @@ function renderShell() {
       el('a', { class: 'brand', href: '#/' },
         el('span', { class: 'logo-badge' }, brandIcon()),
         el('span', { class: 'brand-name', text: 'twenty' })),
+      themeCrest(),
       desktopNav,
       el('div', { class: 'topbar-actions' },
         el('button', {
@@ -243,6 +246,7 @@ function maybeShowWhatsNew() {
 async function boot() {
   initTheme();
   applyDocumentLanguage();
+  initContentTypography();
 
   try {
     const { user, realtime } = await Promise.race([
@@ -267,6 +271,15 @@ async function boot() {
     maybeShowWhatsNew();
   });
   on('logout', logout);
+  on('username', () => {
+    /* A rename changes the author name on existing posts, comments and
+     * conversations. Pull the fresh joins and repaint the current route so no
+     * stale username lingers in cached views. */
+    refreshConversations();
+    refreshNotifications();
+    forceShell = true;
+    route();
+  });
   on('lang', () => {
     applyDocumentLanguage();
     forceShell = true;

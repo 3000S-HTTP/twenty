@@ -1,6 +1,7 @@
-import { el, icon, clear, avatar, creatorBadge } from '../ui.js';
-import { state, emit } from '../store.js';
+import { el, icon, clear, avatar, creatorBadge, toast } from '../ui.js';
+import { state, emit, setUser } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
+import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { openEditProfile } from '../components.js';
@@ -29,15 +30,17 @@ export function renderSettings(mount) {
       const button = el('button', {
         class: `theme-option${active ? ' active' : ''}`,
         type: 'button',
+        'data-theme-id': theme.id,
         'aria-pressed': String(active),
       },
         el('span', { class: 'theme-swatch', 'aria-hidden': 'true' },
-          el('span', { class: 'sw bg', style: { background: theme.colors[0] } }),
-          el('span', { class: 'sw accent', style: { background: theme.colors[1] } }),
-          el('span', { class: 'sw ink', style: { background: theme.colors[2] } }),
+          theme.colors.map((color, index) => el('span', {
+            class: `sw ${['bg', 'accent', 'ink', 'extra'][index] || 'extra'}`,
+            style: { background: color },
+          })),
         ),
         el('span', { class: 'theme-label' },
-          theme.id === 'christmas' ? icon('ornament', 'sm') : null,
+          theme.id === 'christmas' || theme.id === 'iron' ? icon(theme.id === 'iron' ? 'gear' : 'ornament', 'sm') : null,
           el('span', { text: t(theme.labelKey) }),
           active ? icon('check', 'sm') : null,
         ),
@@ -54,6 +57,9 @@ export function renderSettings(mount) {
       el('p', { class: 'hint', text: t('settings.themeHint') }),
       getTheme() === 'christmas'
         ? el('p', { class: 'hint christmas-hint' }, icon('snowflake', 'sm'), t('settings.christmasHint'))
+        : null,
+      getTheme() === 'iron'
+        ? el('p', { class: 'hint iron-hint' }, icon('gear', 'sm'), t('settings.ironHint'))
         : null,
     ]));
 
@@ -124,9 +130,129 @@ export function renderSettings(mount) {
         el('span', { class: 'muted handle', text: `@${user.username}` }),
       ),
     );
+    const usernameInput = el('input', {
+      id: 'settings-username', name: 'username', type: 'text',
+      autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+      maxlength: '20', placeholder: user.username,
+      'aria-describedby': 'settings-username-status',
+    });
+    const usernameStatus = el('p', {
+      class: 'username-status', id: 'settings-username-status',
+      role: 'status', 'aria-live': 'polite',
+    });
+    const saveUsername = el('button', { class: 'btn sm btn-primary', type: 'button', disabled: true }, t('action.save'));
+    const cancelUsername = el('button', { class: 'btn sm btn-ghost', type: 'button' }, t('action.cancel'));
+
+    let usernameToken = 0;
+    let usernameTimer = null;
+    let usernameReady = false;
+
+    const setUsernameStatus = (kind, message) => {
+      usernameStatus.className = `username-status${kind ? ` ${kind}` : ''}`;
+      usernameStatus.textContent = message;
+    };
+
+    const validateUsername = (raw) => {
+      const value = raw.trim();
+      if (!value) return { state: 'empty' };
+      if (value.toLowerCase() === user.username.toLowerCase()) return { state: 'same' };
+      if (!/^[A-Za-z0-9_]{3,20}$/.test(value)) return { state: 'invalid' };
+      return { state: 'check', value };
+    };
+
+    const checkUsername = async (raw) => {
+      const local = validateUsername(raw);
+      const token = ++usernameToken;
+      usernameReady = false;
+      saveUsername.disabled = true;
+      if (local.state === 'empty') { setUsernameStatus('', ''); return; }
+      if (local.state === 'same') { setUsernameStatus('error', t('settings.usernameSame')); return; }
+      if (local.state === 'invalid') { setUsernameStatus('error', t('err.usernameInvalid')); return; }
+      setUsernameStatus('checking', t('settings.usernameChecking'));
+      try {
+        const result = await api.checkUsername(local.value);
+        if (token !== usernameToken) return;
+        if (result.available) {
+          usernameReady = true;
+          setUsernameStatus('ok', t('settings.usernameAvailable'));
+          saveUsername.disabled = false;
+        } else {
+          setUsernameStatus('error', result.reason === 'same' ? t('settings.usernameSame') : t('err.usernameTaken'));
+        }
+      } catch (error) {
+        if (token !== usernameToken) return;
+        setUsernameStatus('error', error.message);
+      }
+    };
+
+    usernameInput.addEventListener('input', () => {
+      clearTimeout(usernameTimer);
+      const local = validateUsername(usernameInput.value);
+      usernameReady = false;
+      saveUsername.disabled = true;
+      if (local.state === 'empty') { setUsernameStatus('', ''); return; }
+      if (local.state === 'same') { setUsernameStatus('error', t('settings.usernameSame')); return; }
+      if (local.state === 'invalid') { setUsernameStatus('error', t('err.usernameInvalid')); return; }
+      setUsernameStatus('checking', t('settings.usernameChecking'));
+      usernameTimer = setTimeout(() => checkUsername(usernameInput.value), 320);
+    });
+
+    usernameInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (usernameReady) saveUsername.click();
+      }
+    });
+
+    saveUsername.addEventListener('click', async () => {
+      if (!usernameReady) return;
+      const value = usernameInput.value.trim();
+      usernameReady = false;
+      saveUsername.disabled = true;
+      usernameInput.disabled = true;
+      saveUsername.textContent = t('action.saving');
+      try {
+        const { user: updated } = await api.changeUsername(value);
+        setUser(updated);
+        toast(t('settings.usernameUpdated'), 'success');
+        emit('username', updated);
+        return;
+      } catch (error) {
+        setUsernameStatus('error', error.message);
+        usernameInput.disabled = false;
+        saveUsername.textContent = t('action.save');
+        checkUsername(value);
+      }
+    });
+
+    cancelUsername.addEventListener('click', () => {
+      ++usernameToken;
+      clearTimeout(usernameTimer);
+      usernameReady = false;
+      usernameInput.value = '';
+      usernameInput.disabled = false;
+      saveUsername.disabled = true;
+      saveUsername.textContent = t('action.save');
+      setUsernameStatus('', '');
+    });
+
     body.appendChild(card('user', 'settings.account', [
       el('span', { class: 'settings-label', text: t('settings.signedInAs') }),
       identity,
+      el('div', { class: 'username-panel' },
+        el('span', { class: 'settings-label', text: t('settings.usernameSection') }),
+        el('p', { class: 'hint' },
+          t('settings.usernameCurrent'), ' ',
+          el('bdi', { class: 'handle', text: `@${user.username}` })),
+        el('div', { class: 'field' },
+          el('label', { for: 'settings-username', text: t('settings.usernameNew') }),
+          usernameInput,
+          usernameStatus,
+          el('p', { class: 'hint', text: t('settings.usernameHint') }),
+        ),
+        el('div', { class: 'settings-row' }, saveUsername, cancelUsername),
+        el('p', { class: 'hint', text: t('settings.usernameNote') }),
+      ),
       el('div', { class: 'settings-row' },
         el('button', {
           class: 'btn sm', type: 'button',

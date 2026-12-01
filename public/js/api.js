@@ -82,6 +82,8 @@ export const api = {
   reset: (data) => request('POST', '/api/auth/reset', data),
   changePassword: (data) => request('POST', '/api/auth/password', data),
   updateProfile: (form) => request('PATCH', '/api/me', form),
+  checkUsername: (username) => request('GET', `/api/username/check${qs({ username })}`),
+  changeUsername: (username) => request('PATCH', '/api/me/username', { username }),
 
   searchUsers: (q) => request('GET', `/api/users${qs({ q })}`),
   profile: (username) => request('GET', `/api/users/${encodeURIComponent(username)}`),

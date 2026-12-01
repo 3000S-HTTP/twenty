@@ -551,6 +551,55 @@ async function updateProfile(request, env, { user }) {
   return json(200, { user: publicUser(await userRow(env, user.id), user.id) });
 }
 
+/** Availability probe for the settings form. Never exposes account details. */
+async function usernameAvailable(_request, env, { user, url }) {
+  const username = clampText(url.searchParams.get('username'), 20);
+  if (!username) return json(200, { username, available: false, valid: false, reason: 'empty' });
+  if (!USERNAME_RE.test(username)) {
+    return json(200, { username, available: false, valid: false, reason: 'invalid' });
+  }
+  if (username.toLowerCase() === user.username.toLowerCase()) {
+    return json(200, { username, available: false, valid: true, reason: 'same' });
+  }
+  const taken = await env.DB.prepare('SELECT 1 AS x FROM users WHERE username = ? COLLATE NOCASE')
+    .bind(username)
+    .first();
+  return json(200, { username, available: !taken, valid: true, reason: taken ? 'taken' : 'ok' });
+}
+
+/** Rename the signed-in account in place: the user id (and everything that
+ *  points at it) never changes. Uniqueness is enforced by the database and
+ *  re-checked atomically so two concurrent claims cannot both win. */
+async function changeUsername(request, env, { user }) {
+  const body = await readJson(request);
+  const username = clampText(body.username, 20);
+  if (!USERNAME_RE.test(username)) {
+    throw new HttpError(400, 'Usernames use 3–20 letters, numbers or underscores.');
+  }
+  if (username.toLowerCase() === user.username.toLowerCase()) {
+    throw new HttpError(400, 'That is already your username.');
+  }
+  let changes = 0;
+  try {
+    const result = await env.DB.prepare(
+      `UPDATE users SET username = ?
+       WHERE id = ? AND NOT EXISTS (
+         SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id <> ?
+       )`,
+    )
+      .bind(username, user.id, username, user.id)
+      .run();
+    changes = Number(result?.meta?.changes ?? result?.changes ?? 0);
+  } catch (error) {
+    if (/unique|constraint/i.test(String(error && error.message))) {
+      throw new HttpError(409, 'That username is already taken.');
+    }
+    throw error;
+  }
+  if (changes !== 1) throw new HttpError(409, 'That username is already taken.');
+  return json(200, { user: publicUser(await userRow(env, user.id), user.id), previous: user.username });
+}
+
 async function searchUsers(_request, env, { user, url }) {
   const q = clampText(url.searchParams.get('q'), 40);
   const rows = q
@@ -1461,6 +1510,8 @@ const routes = [
   ['POST', /^\/api\/auth\/reset$/, false, reset],
   ['POST', /^\/api\/auth\/password$/, true, changePassword],
   ['PATCH', /^\/api\/me$/, true, updateProfile],
+  ['PATCH', /^\/api\/me\/username$/, true, changeUsername],
+  ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
   ['GET', /^\/api\/users$/, false, searchUsers],
   ['POST', /^\/api\/users\/([^/]+)\/friend$/, true, addFriend],
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],

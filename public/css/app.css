@@ -27,6 +27,11 @@
   --font-pixel: 'Pixelify Sans', 'Segoe UI', system-ui, sans-serif;
   /* Everything reads in a pixel face now — notes, captions, messages, inputs. */
   --font-body: 'Pixelify Sans', 'Inter', -apple-system, 'Segoe UI', Roboto, sans-serif;
+  /* User-written text is language-aware: Latin glyphs take the English pixel
+     face, while Persian/Arabic glyphs fall through to Rooyin Free. The browser
+     resolves this per character, so mixed captions are correct in any UI
+     language — no per-locale switching and no DOM rewriting. */
+  --font-content: 'Pixelify Sans', 'RooyinFree', 'Vazirmatn', 'Segoe UI', Tahoma, system-ui, sans-serif;
 
   --radius: 0px;
   --bw: 3px;
@@ -212,6 +217,36 @@ html[lang='fa'] {
   --like: #d94a5c;
 }
 
+/* IRON SILVER: deep iron panels, brushed steel surfaces and cool platinum
+   highlights. Cold, precise and industrial, but built from the same pixel
+   primitives so it still reads as TWENTY. */
+[data-theme='iron'] {
+  color-scheme: dark;
+  --bg: #17191c;
+  --bg-2: #1d2125;
+  --card: #22262b;
+  --card-2: #2c3137;
+  --ink: #edf1f4;
+  --muted: #a9b2ba;
+  --line: #505961;
+  --shadow: #0b0d0f;
+  --accent: #bfc7ce;
+  --accent-2: #e0e5e9;
+  --accent-ink: #14171a;
+  --green: #8fbf9f;
+  --blue: #8fb3c7;
+  --yellow: #d8c48a;
+  --danger: #cf8b84;
+  --ring: #a8becd;
+  --glow: #c9d3db;
+  --like: #cf7f7a;
+  /* Metal-only tokens: subtle sheen on top edges, raised/sunken steel fills. */
+  --steel-sheen: rgba(255, 255, 255, .06);
+  --steel-edge: rgba(255, 255, 255, .11);
+  --steel-raise: linear-gradient(180deg, #343b42 0%, #282d33 55%, #22262b 100%);
+  --steel-sunken: linear-gradient(180deg, #1b1f23 0%, #21252a 100%);
+}
+
 * { box-sizing: border-box; }
 
 html, body { height: 100%; }
@@ -259,6 +294,194 @@ body {
   @keyframes christmas-snow {
     from { background-position: 0 0, 40px 60px, 90px 20px, -1px -1px, -1px -1px; }
     to { background-position: 0 220px, 40px 320px, 90px 200px, -1px -1px, -1px -1px; }
+  }
+}
+
+/* ---------- IRON SILVER visual language --------------------------------- */
+
+/* A fine brushed texture over the quiet pixel grid. Everything is static:
+   no drifting reflections, no continuous shine. */
+[data-theme='iron'] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(180deg, rgba(224, 229, 233, .045), transparent 220px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .012) 0 1px, transparent 1px 4px),
+    linear-gradient(var(--bg-2) 1px, transparent 1px),
+    linear-gradient(90deg, var(--bg-2) 1px, transparent 1px);
+  background-size: auto, auto, 24px 24px, 24px 24px;
+  background-position: 0 0, 0 0, -1px -1px, -1px -1px;
+}
+[data-theme='iron'] ::selection { background: var(--accent); color: var(--accent-ink); }
+
+/* Panels: a shallow steel gradient with a single top highlight, still framed
+   by the pixel border and hard offset shadow used across the app. */
+[data-theme='iron'] .frame,
+[data-theme='iron'] .modal,
+[data-theme='iron'] .toast {
+  background: linear-gradient(180deg, #262b31 0%, #202429 100%);
+  box-shadow:
+    inset 0 1px 0 var(--steel-sheen),
+    calc(var(--shadow-off) * var(--shadow-dir)) var(--shadow-off) 0 0 var(--shadow);
+}
+[data-theme='iron'] .frame,
+[data-theme='iron'] .modal { border-color: #4b545c; }
+
+[data-theme='iron'] .topbar {
+  background: linear-gradient(180deg, #2b3138 0%, #1f2429 100%);
+  border-bottom-color: #4d565e;
+  box-shadow: inset 0 1px 0 var(--steel-edge);
+}
+[data-theme='iron'] .topbar::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
+  height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(224, 229, 233, .55), transparent);
+}
+[data-theme='iron'] .brand .logo-badge {
+  background: linear-gradient(180deg, #edf2f5 0%, #c2cbd2 52%, #9aa5ae 100%);
+  color: #15181b; border-color: #6d7780;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+}
+
+/* Navigation: hover is a cool highlight, the active item is a raised steel
+   tab with platinum icons. */
+[data-theme='iron'] .nav-item:hover { background: linear-gradient(180deg, #2f353b, #262b30); }
+[data-theme='iron'] .nav-item:hover .pixel-icon { color: #e4ebf1; }
+[data-theme='iron'] .nav-item.active {
+  background: linear-gradient(180deg, #30363d, #252a2f);
+  border-color: #5f6972;
+  box-shadow: inset 0 1px 0 var(--steel-sheen), inset 0 -1px 0 rgba(0, 0, 0, .4);
+}
+[data-theme='iron'] .nav-item.active .pixel-icon { color: var(--accent-2); }
+
+/* Buttons: raised dark steel with a thin highlight, a clean lighter hover and
+   a real pressed-in state. Primary actions use polished silver/platinum. */
+[data-theme='iron'] .btn,
+[data-theme='iron'] .icon-btn {
+  background: var(--steel-raise);
+  border-color: #5b646c;
+  box-shadow:
+    inset 0 1px 0 var(--steel-sheen),
+    calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .btn:hover,
+[data-theme='iron'] .icon-btn:hover {
+  background: linear-gradient(180deg, #3d454d 0%, #2e343a 55%, #272c31 100%);
+  border-color: #6c767f;
+}
+[data-theme='iron'] .btn:active,
+[data-theme='iron'] .icon-btn:active {
+  background: linear-gradient(180deg, #1d2125 0%, #262b30 100%);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .55), 0 0 0 0 var(--shadow);
+}
+[data-theme='iron'] .btn[disabled],
+[data-theme='iron'] .icon-btn[disabled] {
+  color: #737d86;
+  background: linear-gradient(180deg, #2a2f34, #252a2f);
+  border-color: #454d54;
+  box-shadow: none;
+}
+[data-theme='iron'] .btn[disabled]:hover { background: linear-gradient(180deg, #2a2f34, #252a2f); }
+
+[data-theme='iron'] .btn-primary {
+  background: linear-gradient(180deg, #f2f6f8 0%, #cdd6dd 45%, #a6b0b9 100%);
+  color: var(--accent-ink);
+  border-color: #7c868f;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .9),
+    calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .btn-primary:hover {
+  background: linear-gradient(180deg, #ffffff 0%, #dde5ea 45%, #b9c3ca 100%);
+  color: var(--accent-ink);
+}
+[data-theme='iron'] .btn-primary:active {
+  background: linear-gradient(180deg, #aab4bc 0%, #c6cfd6 100%);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, .35);
+}
+[data-theme='iron'] .btn-ghost { background: transparent; box-shadow: none; border-color: var(--line); }
+[data-theme='iron'] .btn-ghost:hover { background: rgba(191, 199, 206, .1); }
+[data-theme='iron'] .btn-danger {
+  background: var(--steel-raise); color: var(--danger); border-color: #8a5f5b;
+  box-shadow: inset 0 1px 0 var(--steel-sheen), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .btn-danger:hover { background: linear-gradient(180deg, #4a2f2d, #3a2624); color: #e8a8a1; }
+
+[data-theme='iron'] .icon-btn.plain { background: transparent; border-color: transparent; box-shadow: none; color: var(--accent); }
+[data-theme='iron'] .icon-btn.plain:hover { background: rgba(191, 199, 206, .1); color: var(--accent-2); }
+[data-theme='iron'] .icon-btn.active {
+  background: linear-gradient(180deg, #eef2f5 0%, #bcc6ce 100%);
+  color: var(--accent-ink); border-color: #7c868f;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+
+/* Inputs sit slightly sunken into the panel, like a machined slot. */
+[data-theme='iron'] input[type='text'],
+[data-theme='iron'] input[type='email'],
+[data-theme='iron'] input[type='password'],
+[data-theme='iron'] input[type='search'],
+[data-theme='iron'] input[type='file'],
+[data-theme='iron'] textarea,
+[data-theme='iron'] select {
+  background: var(--steel-sunken);
+  border-color: #4d565e;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .45), inset 0 -1px 0 rgba(255, 255, 255, .05);
+}
+[data-theme='iron'] input:focus,
+[data-theme='iron'] textarea:focus,
+[data-theme='iron'] select:focus {
+  border-color: #8b969f;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .45), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] input::placeholder,
+[data-theme='iron'] textarea::placeholder { color: #8a949c; opacity: .9; }
+
+/* Carousel controls: small machined plates so they stay legible over photos. */
+[data-theme='iron'] .carousel-frame { background: linear-gradient(180deg, #202429, #17191c); }
+[data-theme='iron'] .carousel-slide img { background: #1a1d21; }
+[data-theme='iron'] .carousel-nav,
+[data-theme='iron'] .carousel-count {
+  background: linear-gradient(180deg, rgba(54, 61, 68, .96), rgba(29, 33, 38, .96));
+  border-color: #66707a; color: var(--accent-2);
+  box-shadow: inset 0 1px 0 var(--steel-sheen), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+}
+[data-theme='iron'] .carousel-nav:hover { background: linear-gradient(180deg, #434c54, #2b3035); color: #f5f8fa; }
+[data-theme='iron'] .carousel-nav[disabled] { color: var(--muted); }
+[data-theme='iron'] .carousel-dot { background: #4c555d; }
+[data-theme='iron'] .carousel-dot.active { background: var(--accent-2); }
+
+/* Menus and modals open with a short, restrained steel slide. */
+[data-theme='iron'] .modal-overlay { background: rgba(7, 9, 11, .66); }
+[data-theme='iron'] .modal {
+  border-color: #616b74;
+  animation: iron-modal-in .16s cubic-bezier(.2, .7, .3, 1);
+}
+@keyframes iron-modal-in {
+  from { transform: translateY(5px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* Selected controls read as inset steel with a clear silver edge. */
+[data-theme='iron'] .theme-option.active,
+[data-theme='iron'] .choice-option.active,
+[data-theme='iron'] .reaction-option.active {
+  background: linear-gradient(180deg, #333a41, #262b30);
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .1),
+    inset 0 -1px 0 rgba(0, 0, 0, .35),
+    calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .theme-option[data-theme-id='iron'] .theme-label .pixel-icon { color: var(--accent-2); }
+.iron-hint { display: flex; align-items: center; gap: .4rem; color: var(--accent-2); }
+.iron-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; }
+
+/* A brief platinum shine when a reaction is chosen. Motion is opt-out. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme='iron'] .action-btn.pop .pixel-icon { animation: iron-shine .26s ease; }
+  @keyframes iron-shine {
+    0% { transform: scale(1); filter: none; }
+    45% { transform: scale(1.26); filter: drop-shadow(0 0 4px rgba(224, 229, 233, .6)); }
+    100% { transform: scale(1); filter: none; }
   }
 }
 
@@ -395,6 +618,8 @@ input[type='text'], input[type='email'], input[type='password'], input[type='sea
   font: inherit; font-size: 1rem; line-height: 1.45; color: var(--ink); background: var(--card);
   border: var(--bw) solid var(--line); padding: .6rem .7rem; width: 100%;
   border-radius: 0; transition: box-shadow .1s ease;
+  /* Composing text is content too: Persian typed here should show Rooyin. */
+  font-family: var(--font-content);
 }
 input:focus, textarea:focus, select:focus { outline: none; box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow); }
 input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid var(--ring); outline-offset: 1px; }
@@ -466,6 +691,50 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .notif-btn .notif-badge {
   position: absolute; top: -.15rem; inset-inline-end: -.15rem;
   min-width: 1.05rem; height: 1.05rem; font-size: .62rem;
+}
+
+/* ---------- theme signature decorations --------------------------------- */
+
+/* One ornamental slot inside the header flow, right beside the wordmark.
+   Visibility is driven purely by the active theme, so switching themes swaps
+   the artwork with no re-render and every other theme stays clean. Because it
+   is a normal flex item it can never overlap the brand, navigation or account
+   controls; on narrow layouts the header's space-between rule centres it. It
+   is decorative only and ignores pointer events. */
+.theme-crest {
+  flex: none;
+  height: 2.5rem;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: .15rem;
+  pointer-events: none;
+  user-select: none;
+}
+.theme-crest svg { display: none; height: 100%; width: auto; overflow: visible; }
+[data-theme='iron'] .theme-crest,
+[data-theme='christmas'] .theme-crest { display: inline-flex; }
+[data-theme='iron'] .theme-crest .crest-sword { display: block; }
+[data-theme='christmas'] .theme-crest .crest-tree { display: block; }
+[data-theme='christmas'] .theme-crest { height: 3rem; }
+
+/* A slow, low-key twinkle for the tree's star and lights only. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-theme='christmas'] .theme-crest .crest-star { animation: crest-twinkle 4.5s ease-in-out infinite; }
+  [data-theme='christmas'] .theme-crest .crest-light { animation: crest-glow 3.2s ease-in-out infinite; }
+  [data-theme='christmas'] .theme-crest .crest-light:nth-of-type(3n) { animation-delay: 1.1s; }
+  [data-theme='christmas'] .theme-crest .crest-light:nth-of-type(3n + 1) { animation-delay: 2.2s; }
+}
+@keyframes crest-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: .72; } }
+@keyframes crest-glow { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+
+@media (max-width: 720px) {
+  .theme-crest { height: 2.1rem; }
+  [data-theme='christmas'] .theme-crest { height: 2.4rem; }
+}
+@media (max-width: 380px) {
+  .theme-crest { height: 1.8rem; }
+  [data-theme='christmas'] .theme-crest { height: 2rem; }
 }
 
 .main { flex: 1; width: 100%; padding: 1.1rem 1rem 5rem; }
@@ -1093,6 +1362,15 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .settings-row { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
 .settings-row .spacer { margin-inline-start: auto; }
 
+.username-panel {
+  display: flex; flex-direction: column; gap: .55rem;
+  margin: .9rem 0; padding-top: .9rem; border-top: 2px dashed var(--line);
+}
+.username-panel .field { margin-bottom: 0; }
+.username-status { min-height: 1.2em; margin: 0; font-size: .82rem; line-height: 1.4; color: var(--muted); }
+.username-status.ok { color: var(--green); }
+.username-status.error { color: var(--danger); }
+
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: .7rem; }
 .theme-option {
   display: flex; flex-direction: column; gap: .5rem; padding: .5rem; cursor: pointer;
@@ -1107,6 +1385,14 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .theme-swatch .sw.bg { flex: 2; }
 .theme-swatch .sw.accent { flex: 1; }
 .theme-swatch .sw.ink { flex: 1; }
+.theme-swatch .sw.extra { flex: 1; }
+/* Iron Silver preview: dark iron, graphite steel, silver and platinum with a
+   single static brushed sheen so the card reads metallic before selection. */
+.theme-option[data-theme-id='iron'] .theme-swatch { position: relative; background: linear-gradient(180deg, #2c3137, #17191c); }
+.theme-option[data-theme-id='iron'] .theme-swatch::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, .18) 50%, transparent 58%);
+}
 .theme-label { display: flex; align-items: center; justify-content: space-between; gap: .3rem; font-family: var(--font-pixel); font-size: .82rem; line-height: 1.35; }
 .theme-label .pixel-icon { width: .9rem; height: .9rem; color: var(--accent); }
 
@@ -1220,6 +1506,56 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .wrap { flex-wrap: wrap; }
 .stack { display: flex; flex-direction: column; gap: 1rem; }
 .mt { margin-top: 1rem; }
+
+/* ==========================================================================
+   Language-aware user content
+   --------------------------------------------------------------------------
+   Persian text keeps the Rooyin pixel face even when the interface is in
+   English, and English text keeps its pixel face when the interface is in
+   Persian. Direction comes from the content (the `dir` values set at render
+   time in js/text.js plus unicode-bidi below), never from the UI locale.
+   ========================================================================== */
+
+.caption-text,
+.note-text,
+.grid-note-text,
+.comment-body,
+.reply-quote-text,
+.profile-bio,
+.msg-text,
+.conv-item .who .last,
+.notif-text,
+.post-head .who a,
+.user-row .who .name,
+.comment .comment-meta .name,
+.reply-target .name,
+.reply-quote-name,
+.profile-meta .display-name,
+.conv-item .who .name,
+.chat-head .who .name {
+  font-family: var(--font-content);
+}
+
+/* Let each paragraph pick its base direction from its own first strong
+   character. Startup/formatting characters and Persian digits stay neutral so
+   URLs and numbers are not reordered. */
+.caption-text,
+.note-text,
+.grid-note-text,
+.comment-body,
+.reply-quote-text,
+.profile-bio,
+.msg-text,
+.conv-item .who .last,
+.notif-text,
+.post-head .who a,
+.user-row .who .name,
+.comment .comment-meta .name,
+.reply-target .name,
+.reply-quote-name {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
 
 /* Tablets keep the desktop bar, but icons alone until there is room for all
    five labels without pushing the header past the viewport. */

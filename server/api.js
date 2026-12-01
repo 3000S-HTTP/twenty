@@ -425,6 +425,52 @@ async function updateProfile(req, res, { user }) {
   json(res, 200, { user: publicUser(userRow(user.id), user.id) });
 }
 
+/** Availability probe for the settings form. Never exposes account details. */
+function usernameAvailable(_req, res, { user, url }) {
+  const username = clampText(url.searchParams.get('username'), 20);
+  if (!username) return json(res, 200, { username, available: false, valid: false, reason: 'empty' });
+  if (!USERNAME_RE.test(username)) {
+    return json(res, 200, { username, available: false, valid: false, reason: 'invalid' });
+  }
+  if (username.toLowerCase() === user.username.toLowerCase()) {
+    return json(res, 200, { username, available: false, valid: true, reason: 'same' });
+  }
+  const taken = db.prepare('SELECT 1 AS x FROM users WHERE username = ? COLLATE NOCASE').get(username);
+  return json(res, 200, { username, available: !taken, valid: true, reason: taken ? 'taken' : 'ok' });
+}
+
+/** Rename the signed-in account in place: the user id (and everything that
+ *  points at it) never changes. Uniqueness is enforced by the database and
+ *  re-checked atomically so two concurrent claims cannot both win. */
+async function changeUsername(req, res, { user }) {
+  const body = await readJson(req);
+  const username = clampText(body.username, 20);
+  if (!USERNAME_RE.test(username)) {
+    throw new HttpError(400, 'Usernames use 3–20 letters, numbers or underscores.');
+  }
+  if (username.toLowerCase() === user.username.toLowerCase()) {
+    throw new HttpError(400, 'That is already your username.');
+  }
+  try {
+    const result = db
+      .prepare(
+        `UPDATE users SET username = ?
+         WHERE id = ? AND NOT EXISTS (
+           SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id <> ?
+         )`,
+      )
+      .run(username, user.id, username, user.id);
+    if (result.changes !== 1) throw new HttpError(409, 'That username is already taken.');
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    if (/unique|constraint/i.test(String(error.message))) {
+      throw new HttpError(409, 'That username is already taken.');
+    }
+    throw error;
+  }
+  json(res, 200, { user: publicUser(userRow(user.id), user.id), previous: user.username });
+}
+
 function searchUsers(req, res, { user, url }) {
   const q = clampText(url.searchParams.get('q'), 40);
   const rows = q
@@ -1233,6 +1279,8 @@ const routes = [
   ['POST', /^\/api\/auth\/reset$/, false, reset],
   ['POST', /^\/api\/auth\/password$/, true, changePassword],
   ['PATCH', /^\/api\/me$/, true, updateProfile],
+  ['PATCH', /^\/api\/me\/username$/, true, changeUsername],
+  ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
   ['GET', /^\/api\/users$/, false, searchUsers],
   ['POST', /^\/api\/users\/([^/]+)\/friend$/, true, addFriend],
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],
