@@ -296,8 +296,9 @@ async function boot() {
     // If this browser already granted permission, make sure the server knows
     // about the current subscription (idempotent).
     syncPushSubscription();
-    if (parseHash().path === '/') route();
-    else location.hash = '/';
+    // Honor a deep link (for example a tapped notification after an expired
+    // session); otherwise the router falls back to the feed.
+    route();
     maybeShowWhatsNew();
   });
   on('logout', logout);
