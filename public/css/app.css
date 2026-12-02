@@ -843,6 +843,16 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 }
 .post-grid .grid-carousel-badge .pixel-icon { width: .8rem; height: .8rem; }
 
+/* A repost is marked by this one small icon. It sits inside the tile so it
+   never changes a cell's size, and uses logical inset so RTL mirrors it. */
+.post-grid .grid-repost-flag {
+  position: absolute; top: .3rem; inset-inline-start: .3rem; z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.15rem; height: 1.15rem; line-height: 0;
+  background: var(--card); color: var(--ink); border: 2px solid var(--line);
+}
+.post-grid .grid-repost-flag .pixel-icon { width: .72rem; height: .72rem; }
+
 .post-actions { display: flex; align-items: center; gap: .35rem; padding: .55rem .65rem .25rem; }
 .post-actions .count { font-family: var(--font-pixel); font-weight: 600; }
 .action-btn {

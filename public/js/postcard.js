@@ -724,8 +724,9 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
   return card;
 }
 
-/** A square thumbnail for grids. */
-export function gridItem(post) {
+/** A square thumbnail for grids. `reposted` adds only the small repost mark
+ *  used on profiles, so a repost stays visually identical to an original. */
+export function gridItem(post, { reposted = false } = {}) {
   const isNote = !post.image;
   const slides = postSlides(post);
   return el('button', {
@@ -737,6 +738,11 @@ export function gridItem(post) {
     isNote
       ? el('span', { class: 'grid-note-text', text: post.caption })
       : el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }),
+    reposted
+      ? el('span', {
+          class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label'),
+        }, icon('repost', 'sm'))
+      : null,
     slides.length > 1
       ? el('span', { class: 'grid-carousel-badge' }, icon('images', 'sm'), formatNumber(slides.length))
       : null,

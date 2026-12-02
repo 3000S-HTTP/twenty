@@ -4,7 +4,7 @@ import {
 } from '../ui.js';
 import { api } from '../api.js';
 import { navigate } from '../store.js';
-import { gridItem, repostCard } from '../postcard.js';
+import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
@@ -46,9 +46,24 @@ export async function renderProfile(mount, { username }) {
       content.appendChild(songsSection(profile.user, songs, load));
     }
 
-    if (profile.posts.length) {
+    // One Posts collection: originals and reposts share the grid, ordered by
+    // when each entry actually appeared on this profile (a repost by its
+    // repost time, an original by its creation time). This keeps the timeline
+    // chronological without a second tab; a repost carries only a small icon.
+    const entries = [
+      ...profile.posts.map((post) => ({ post, at: Number(post.createdAt) || 0, reposted: false })),
+      ...(profile.reposts || []).map((repost) => ({
+        post: repost.post,
+        at: Number(repost.repostedAt) || 0,
+        reposted: true,
+      })),
+    ].sort((a, b) => b.at - a.at);
+
+    if (entries.length) {
       const grid = el('div', { class: 'post-grid' });
-      for (const post of profile.posts) grid.appendChild(gridItem(post));
+      for (const entry of entries) {
+        grid.appendChild(gridItem(entry.post, { reposted: entry.reposted }));
+      }
       content.append(el('h2', { class: 'grid-title' }, icon('image'), t('profile.posts')), grid);
     } else {
       content.appendChild(emptyState('image', t('profile.noPosts'),
@@ -59,17 +74,6 @@ export async function renderProfile(mount, { username }) {
           ? el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
               icon('plus', 'sm'), t('feed.sharePhoto'))
           : null));
-    }
-
-    // Reposts keep their own section: they are a different kind of entry from
-    // an original post, and the repost card already shows the resharer + note.
-    const reposts = profile.reposts || [];
-    if (reposts.length) {
-      const list = el('div', { class: 'reposts-list' });
-      for (const repost of reposts) {
-        list.appendChild(repostCard(repost, { onDeleted: () => load() }));
-      }
-      content.append(el('h2', { class: 'grid-title' }, icon('repost'), t('repost.onProfile')), list);
     }
   }
 
