@@ -54,7 +54,31 @@ async function conversationIsOnScreen(conversationId) {
   ]);
 }
 
-self.addEventListener('push', (event) => {
+function isSafari() {
+  const ua = (self.navigator && self.navigator.userAgent) || '';
+  return /Safari/.test(ua) && !/Chrome|CriOS|Chromium|Edg|EdgiOS|Android|OPR|Firefox|FxiOS/.test(ua);
+}
+
+function isAbsoluteUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+/** Normalize either the declarative payload or the legacy flat payload. */
+function readPush(event) {
+  // Mutable declarative push (Safari 18.4+): a proposed notification is attached.
+  if (event.notification) {
+    const n = event.notification;
+    const data = n.data && typeof n.data === 'object' ? n.data : {};
+    return {
+      title: n.title || 'twenty',
+      body: n.body || 'New message',
+      tag: n.tag || 'twenty-message',
+      navigate: n.navigate || data.url || '/',
+      data,
+      conversationId: data.conversationId == null ? null : Number(data.conversationId) || null,
+    };
+  }
+
   let payload = {};
   try {
     payload = event.data ? event.data.json() : {};
@@ -62,46 +86,105 @@ self.addEventListener('push', (event) => {
     payload = {};
   }
 
-  const conversationId = payload.conversationId == null ? null : Number(payload.conversationId) || null;
-  const title = payload.title || 'twenty';
-  const url = payload.url || (conversationId ? `/#/messages/${conversationId}` : '/');
-  const options = {
-    body: payload.body || 'New message',
-    icon: payload.icon || DEFAULT_ICON,
-    badge: payload.badge || DEFAULT_BADGE,
-    tag: payload.tag || 'twenty-message',
-    renotify: !!payload.renotify,
-    data: { url, conversationId },
-  };
+  // Declarative shape delivered to an older/other browser as a classic push.
+  if (payload && payload.web_push === 8030 && payload.notification && typeof payload.notification === 'object') {
+    const n = payload.notification;
+    const data = n.data && typeof n.data === 'object' ? n.data : {};
+    return {
+      title: n.title || 'twenty',
+      body: n.body || 'New message',
+      tag: n.tag || 'twenty-message',
+      navigate: n.navigate || data.url || '/',
+      data,
+      conversationId: data.conversationId == null ? null : Number(data.conversationId) || null,
+    };
+  }
 
+  // Legacy flat shape.
+  return {
+    title: payload.title || 'twenty',
+    body: payload.body || 'New message',
+    tag: payload.tag || 'twenty-message',
+    navigate: payload.url || '/',
+    data: {
+      conversationId: payload.conversationId,
+      messageId: payload.messageId,
+      url: payload.url,
+    },
+    conversationId: payload.conversationId == null ? null : Number(payload.conversationId) || null,
+  };
+}
+
+self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
-    // Already reading this chat in a visible window — the page handles it.
-    if (conversationId && (await conversationIsOnScreen(conversationId))) return;
+    const info = readPush(event);
+
+    // Suppress only where it is safe. On Safari, skipping showNotification is a
+    // "silent push" and WebKit revokes the subscription after the third one, so
+    // Safari must always display something. Chrome/Firefox tolerate it.
+    if (info.conversationId && !isSafari() && (await conversationIsOnScreen(info.conversationId))) {
+      return;
+    }
+
+    const data = info.data && typeof info.data === 'object'
+      ? { ...info.data, url: info.navigate }
+      : { url: info.navigate };
+    const options = {
+      body: info.body,
+      icon: DEFAULT_ICON,
+      badge: DEFAULT_BADGE,
+      tag: info.tag,
+      data,
+    };
+    // Safari 18.4+ opens this URL directly on tap (no notificationclick), but
+    // only accepts an absolute URL.
+    if (isAbsoluteUrl(info.navigate)) options.navigate = info.navigate;
+
     try {
-      await self.registration.showNotification(title, options);
+      await self.registration.showNotification(info.title, options);
     } catch {
-      // Fall back to the minimum required options so a bad icon or data field
-      // can never swallow the notification entirely.
+      // A bad option must never swallow the notification entirely.
       try {
-        await self.registration.showNotification(title, { body: options.body, tag: options.tag });
+        await self.registration.showNotification(info.title, { body: info.body, tag: info.tag });
       } catch {
-        /* Nothing else we can do here. */
+        try {
+          await self.registration.showNotification('twenty', { body: 'New message' });
+        } catch {
+          /* Nothing else we can do. */
+        }
       }
     }
   })());
 });
 
 self.addEventListener('notificationclick', (event) => {
+  // Some WebKit builds only process the click reliably with this call.
+  if (typeof event.preventDefault === 'function') event.preventDefault();
   event.notification.close();
   const data = event.notification.data || {};
-  const url = data.url || '/';
+  const url = data.url || event.notification.navigate || '/';
 
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const target = windows.find((client) => new URL(client.url).origin === self.location.origin);
+    const target = windows.find((client) => {
+      try {
+        return new URL(client.url).origin === self.location.origin;
+      } catch {
+        return false;
+      }
+    });
     if (target) {
-      // Focus the existing app and ask it to navigate, so no duplicate tab.
       await target.focus();
+      // Navigate the existing window directly when supported; otherwise ask the
+      // page to route. Avoids the iOS race where postMessage is dropped.
+      if ('navigate' in target) {
+        try {
+          await target.navigate(url);
+          return;
+        } catch {
+          /* fall through to postMessage */
+        }
+      }
       target.postMessage({ type: 'navigate', url });
       return;
     }

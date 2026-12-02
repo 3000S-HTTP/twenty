@@ -282,8 +282,20 @@ export async function deliverPush(db, userId, payload, vapid) {
   return delivered;
 }
 
-/** Build the notification body from a message, respecting the preview toggle. */
-export function messageNotification({ senderName, body, kind, conversationId, messageId, preview }) {
+/**
+ * Build a message in the standard Declarative Web Push shape
+ * (https://webkit.org/blog/16535/meet-declarative-web-push/).
+ *
+ * Sending this JSON to every push service is backwards compatible: Safari 18.4+
+ * shows the notification itself from the payload (no service worker, and exempt
+ * from the silent-push penalty), while Chrome/Firefox/older Safari deliver the
+ * same JSON to the service worker, which renders it as a classic notification.
+ *
+ * `origin` must be the absolute site origin so `notification.navigate` is a
+ * valid absolute URL; WebKit rejects the whole declarative message if it is
+ * relative (it then falls back to the service worker, which still works).
+ */
+export function messageNotification({ senderName, body, kind, conversationId, messageId, preview, origin }) {
   let text;
   if (preview) {
     const trimmed = String(body || '').replace(/\s+/g, ' ').trim();
@@ -302,13 +314,19 @@ export function messageNotification({ senderName, body, kind, conversationId, me
   } else {
     text = 'New message';
   }
+  const base = String(origin || '').replace(/\/+$/, '');
+  const navigate = `${base}/#/messages/${conversationId}`;
   return {
-    title: senderName || 'New message',
-    body: text,
-    tag: `twenty-conv-${conversationId}`,
-    renotify: false,
-    conversationId,
-    messageId,
-    url: `/#/messages/${conversationId}`,
+    web_push: 8030,
+    notification: {
+      title: senderName || 'New message',
+      body: text,
+      navigate,
+      tag: `twenty-conv-${conversationId}`,
+      lang: 'en',
+      dir: 'auto',
+      silent: false,
+      data: { conversationId, messageId, url: navigate },
+    },
   };
 }

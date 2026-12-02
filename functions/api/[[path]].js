@@ -1357,7 +1357,7 @@ const pushDb = (env) => ({
  *  the message is committed and never lets a delivery problem reach the sender.
  *  The recipient's global switch and per-chat mute are both checked here, on
  *  the server — never trusted from the client. */
-async function notifyNewMessage(env, recipientId, sender, { conversationId, messageId, body, kind }) {
+async function notifyNewMessage(env, recipientId, sender, { conversationId, messageId, body, kind, origin }) {
   try {
     const prefs = await env.DB.prepare(
       'SELECT notifications_enabled, notification_preview FROM users WHERE id = ?',
@@ -1381,6 +1381,7 @@ async function notifyNewMessage(env, recipientId, sender, { conversationId, mess
       conversationId,
       messageId,
       preview: Number(prefs.notification_preview) !== 0,
+      origin,
     }), vapid);
   } catch {
     /* Delivery must never interrupt messaging. */
@@ -1439,15 +1440,22 @@ async function pushUnsubscribe(request, env, { user }) {
 }
 
 /** Deliver a visible test notification to the caller's own devices only. */
-async function pushTest(_request, env, { user }) {
+async function pushTest(request, env, { user }) {
   const vapid = await loadVapid(env);
   if (!vapid) throw new HttpError(503, 'Notifications are not configured on this server.');
+  const navigate = `${new URL(request.url).origin}/#/settings`;
   const delivered = await deliverPush(pushDb(env), user.id, {
-    title: 'twenty',
-    body: 'Notifications are working on this device.',
-    tag: 'twenty-test',
-    renotify: false,
-    url: '/#/settings',
+    web_push: 8030,
+    notification: {
+      title: 'twenty',
+      body: 'Notifications are working on this device.',
+      navigate,
+      tag: 'twenty-test',
+      lang: 'en',
+      dir: 'auto',
+      silent: false,
+      data: { url: navigate },
+    },
   }, vapid);
   return json(200, { ok: true, delivered });
 }
@@ -2105,6 +2113,7 @@ async function sendMessage(request, env, { user, params, context }) {
     messageId,
     body: text,
     kind: attachment ? attachment.kind : '',
+    origin: new URL(request.url).origin,
   });
   if (context && typeof context.waitUntil === 'function') context.waitUntil(push);
 

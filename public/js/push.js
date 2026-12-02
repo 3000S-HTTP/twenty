@@ -30,6 +30,9 @@ export function registerServiceWorker() {
   if (!registrationPromise) {
     registrationPromise = navigator.serviceWorker
       .register(SW_URL, { scope: SW_SCOPE })
+      // WebKit rejects subscribe() with InvalidStateError until a worker is
+      // actually active, so wait for `ready`, not just registration.
+      .then(() => navigator.serviceWorker.ready)
       .catch(() => null);
   }
   return registrationPromise;
@@ -157,12 +160,28 @@ export async function disablePush() {
   }
 }
 
-/** Re-register an existing subscription with the server (idempotent). */
+/**
+ * Re-register an existing subscription with the server (idempotent), and quietly
+ * re-subscribe when WebKit has revoked it. iOS never fires
+ * `pushsubscriptionchange`, so without this a revoked subscription would stay
+ * dead until the person manually toggled notifications again.
+ */
 export async function syncPushSubscription() {
   if (!pushSupported || Notification.permission !== 'granted') return;
   try {
     const reg = await registerServiceWorker();
-    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (!reg) return;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const key = cachedPublicKey || (await api.pushKey()).publicKey;
+      if (!key) return;
+      cachedPublicKey = key;
+      // Permission is already granted, so no user gesture is required here.
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(key),
+      });
+    }
     if (sub) await api.pushSubscribe(sub.toJSON());
   } catch {
     /* transient; the settings screen reports the real state next time */
