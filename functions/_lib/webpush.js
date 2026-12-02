@@ -267,7 +267,11 @@ export async function deliverPush(db, userId, payload, vapid) {
     }
     if (status === 0) {
       queue('UPDATE push_subscriptions SET fail_count = fail_count + 1 WHERE id = ?', row.id);
+      try { console.warn(`[webpush] network error for subscription ${row.id}`); } catch { /* ignore */ }
       return;
+    }
+    if (status >= 400 && status !== 404 && status !== 410) {
+      try { console.warn(`[webpush] push service returned ${status} for subscription ${row.id}`); } catch { /* ignore */ }
     }
     if (status >= 200 && status < 300) {
       delivered += 1;

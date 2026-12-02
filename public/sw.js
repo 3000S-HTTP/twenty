@@ -11,27 +11,12 @@
 const DEFAULT_ICON = '/icons/icon-192.png';
 const DEFAULT_BADGE = '/icons/icon-32.png';
 
-// Which conversation the app currently has open AND visible. When a push
-// arrives for that exact chat, the page is already showing it, so the system
-// notification is suppressed to avoid a duplicate. Set to null whenever the
-// app is hidden or closed.
-let activeConversation = null;
-
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
-});
-
-self.addEventListener('message', (event) => {
-  const data = event.data || {};
-  if (data.type === 'active-conversation') {
-    activeConversation = data.conversationId == null ? null : Number(data.conversationId) || null;
-  } else if (data.type === 'ping') {
-    // The app asks whether we are alive; nothing to do.
-  }
 });
 
 function base64UrlToUint8Array(value) {
@@ -43,6 +28,32 @@ function base64UrlToUint8Array(value) {
   return bytes;
 }
 
+/**
+ * True only when a *currently visible* app window is already showing this exact
+ * conversation. This deliberately checks the live clients instead of a value
+ * kept in memory: a stale flag used to suppress notifications long after the
+ * chat had been closed, which made messages silently never notify.
+ */
+async function conversationIsOnScreen(conversationId) {
+  if (!conversationId) return false;
+  const check = (async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    return windows.some((client) => {
+      if (client.visibilityState !== 'visible') return false;
+      try {
+        return new URL(client.url).hash === `#/messages/${conversationId}`;
+      } catch {
+        return false;
+      }
+    });
+  })().catch(() => false);
+  // Never let a slow client lookup hold up (or swallow) the notification.
+  return Promise.race([
+    check,
+    new Promise((resolve) => setTimeout(() => resolve(false), 1200)),
+  ]);
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   try {
@@ -52,9 +63,6 @@ self.addEventListener('push', (event) => {
   }
 
   const conversationId = payload.conversationId == null ? null : Number(payload.conversationId) || null;
-  // Already reading this chat in a visible tab — let the page handle it.
-  if (conversationId && activeConversation === conversationId) return;
-
   const title = payload.title || 'twenty';
   const url = payload.url || (conversationId ? `/#/messages/${conversationId}` : '/');
   const options = {
@@ -66,7 +74,21 @@ self.addEventListener('push', (event) => {
     data: { url, conversationId },
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil((async () => {
+    // Already reading this chat in a visible window — the page handles it.
+    if (conversationId && (await conversationIsOnScreen(conversationId))) return;
+    try {
+      await self.registration.showNotification(title, options);
+    } catch {
+      // Fall back to the minimum required options so a bad icon or data field
+      // can never swallow the notification entirely.
+      try {
+        await self.registration.showNotification(title, { body: options.body, tag: options.tag });
+      } catch {
+        /* Nothing else we can do here. */
+      }
+    }
+  })());
 });
 
 self.addEventListener('notificationclick', (event) => {
