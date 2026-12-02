@@ -3,7 +3,6 @@ import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
-import { setActiveConversation } from '../push.js';
 import {
   MAX_ATTACHMENT_BYTES, formatBytes, kindFromFile, kindLabel, prepareAttachment, uploadBlob,
   CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
@@ -1534,27 +1533,18 @@ export async function renderMessages(mount, { id } = {}) {
       paintStatus();
     });
 
-    const reportActive = () => {
-      // Only claim the conversation as "actively viewed" while the page is
-      // visible, so a hidden tab still receives a real push notification.
-      setActiveConversation(document.visibilityState === 'visible' ? targetId : null);
-    };
     const onVisibility = () => {
       if (!document.body.contains(chatPanel)) {
         document.removeEventListener('visibilitychange', onVisibility);
-        setActiveConversation(null);
         return;
       }
-      reportActive();
       if (document.visibilityState === 'visible') markReadNow();
       else stopTypingSignal();
     };
     const onPageHide = () => {
       stopTypingSignal();
-      setActiveConversation(null);
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
-    reportActive();
   }
 }

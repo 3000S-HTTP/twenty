@@ -18,7 +18,6 @@ import {
 } from './util.js';
 import { db, UPLOAD_DIR, now } from './db.js';
 import * as sse from './sse.js';
-import { loadVapid, deliverPush, messageNotification } from '../functions/_lib/webpush.js';
 
 const SESSION_COOKIE = 'pg_session';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -83,10 +82,6 @@ function publicUser(row, viewerId) {
         ? true : !!Number(row.read_receipts),
       typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
         ? true : !!Number(row.typing_indicators),
-      notificationsEnabled: row.notifications_enabled === undefined || row.notifications_enabled === null
-        ? true : !!Number(row.notifications_enabled),
-      notificationPreview: row.notification_preview === undefined || row.notification_preview === null
-        ? true : !!Number(row.notification_preview),
     } : {}),
   };
 }
@@ -1173,113 +1168,6 @@ function markNotificationsRead(_req, res, { user }) {
   json(res, 200, { unread: 0 });
 }
 
-/* ------------------------------------------------------------------ */
-/* Web Push                                                            */
-/* ------------------------------------------------------------------ */
-
-const pushDb = {
-  all: (sql, ...params) => db.prepare(sql).all(...params),
-  run: (sql, ...params) => db.prepare(sql).run(...params),
-  get: (sql, ...params) => db.prepare(sql).get(...params),
-};
-
-/** Fire a Web Push notification for a freshly stored direct message. Runs after
- *  the message is committed and never lets a delivery problem reach the sender.
- *  The recipient's global switch and per-chat mute are both checked here, on
- *  the server — never trusted from the client. */
-async function notifyNewMessage(recipientId, sender, { conversationId, messageId, body, kind, origin }) {
-  try {
-    const prefs = db
-      .prepare('SELECT notifications_enabled, notification_preview FROM users WHERE id = ?')
-      .get(recipientId);
-    if (!prefs || Number(prefs.notifications_enabled) === 0) return;
-    const muted = db
-      .prepare('SELECT 1 FROM conversation_mutes WHERE conversation_id = ? AND user_id = ?')
-      .get(conversationId, recipientId);
-    if (muted) return;
-    const vapid = await loadVapid(process.env);
-    if (!vapid) return;
-    const senderName = sender.deleted_at ? 'twenty' : (sender.display_name || sender.username || 'Someone');
-    await deliverPush(pushDb, recipientId, messageNotification({
-      senderName,
-      body,
-      kind,
-      conversationId,
-      messageId,
-      preview: Number(prefs.notification_preview) !== 0,
-      origin,
-    }), vapid);
-  } catch {
-    /* Delivery must never interrupt messaging. */
-  }
-}
-
-function pushKey(_req, res) {
-  const publicKey = String(process.env.VAPID_PUBLIC_KEY || '').trim();
-  json(res, 200, { enabled: !!publicKey, publicKey });
-}
-
-async function pushSubscribe(req, res, { user }) {
-  const body = await readJson(req);
-  const endpoint = clampText(body.endpoint, 1500);
-  const keys = body.keys || {};
-  const p256dh = clampText(keys.p256dh, 400);
-  const auth = clampText(keys.auth, 200);
-  let valid = false;
-  try {
-    const parsed = new URL(endpoint);
-    valid = parsed.protocol === 'https:' && !!p256dh && !!auth;
-  } catch {
-    valid = false;
-  }
-  if (!valid) throw new HttpError(400, 'That push subscription is not valid.');
-  const ua = clampText(req.headers['user-agent'], 200);
-  db.prepare(
-    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at, last_used_at, fail_count)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, 0)
-     ON CONFLICT(endpoint) DO UPDATE SET
-       user_id = excluded.user_id,
-       p256dh = excluded.p256dh,
-       auth = excluded.auth,
-       user_agent = excluded.user_agent,
-       fail_count = 0`,
-  ).run(user.id, endpoint, p256dh, auth, ua, now());
-  const count = db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(user.id).n;
-  json(res, 200, { ok: true, devices: Number(count) || 0 });
-}
-
-async function pushUnsubscribe(req, res, { user }) {
-  const body = await readJson(req);
-  const endpoint = clampText(body.endpoint, 1500);
-  if (!endpoint) throw new HttpError(400, 'Missing subscription endpoint.');
-  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').run(endpoint, user.id);
-  const count = db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(user.id).n;
-  json(res, 200, { ok: true, devices: Number(count) || 0 });
-}
-
-/** Deliver a visible test notification to the caller's own devices only. */
-async function pushTest(req, res, { user }) {
-  const vapid = await loadVapid(process.env);
-  if (!vapid) throw new HttpError(503, 'Notifications are not configured on this server.');
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  const origin = `${forwardedProto || (req.socket && req.socket.encrypted ? 'https' : 'http')}://${req.headers.host || 'localhost'}`;
-  const navigate = `${origin}/#/settings`;
-  const delivered = await deliverPush(pushDb, user.id, {
-    web_push: 8030,
-    notification: {
-      title: 'twenty',
-      body: 'Notifications are working on this device.',
-      navigate,
-      tag: 'twenty-test',
-      lang: 'en',
-      dir: 'auto',
-      silent: false,
-      data: { url: navigate },
-    },
-  }, vapid);
-  json(res, 200, { ok: true, delivered });
-}
-
 /** Mute a conversation for the signed-in user only. Membership is verified. */
 function muteConversation(_req, res, { user, params }) {
   const id = toStringId(params.id);
@@ -1861,19 +1749,6 @@ async function sendMessage(req, res, { user, params }) {
     message: { ...message, mine: false },
   });
 
-  // Server-triggered Web Push for the recipient. Fire-and-forget: the message
-  // is already stored, so a slow or failing push service must not hold the
-  // sender's request open. Every gate is re-checked inside the helper.
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  const origin = `${forwardedProto || (req.socket && req.socket.encrypted ? 'https' : 'http')}://${req.headers.host || 'localhost'}`;
-  notifyNewMessage(otherId, user, {
-    conversationId: id,
-    messageId,
-    body: text,
-    kind: attachment ? attachment.kind : '',
-    origin,
-  });
-
   json(res, 201, { message });
 }
 
@@ -2075,20 +1950,13 @@ async function setPrivacy(req, res, { user }) {
   const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
   const typingIndicators = typeof body.typingIndicators === 'boolean'
     ? body.typingIndicators : Number(user.typing_indicators) !== 0;
-  const notificationsEnabled = typeof body.notificationsEnabled === 'boolean'
-    ? body.notificationsEnabled : Number(user.notifications_enabled) !== 0;
-  const notificationPreview = typeof body.notificationPreview === 'boolean'
-    ? body.notificationPreview : Number(user.notification_preview) !== 0;
   db.prepare(
     `UPDATE users
-        SET read_receipts = ?, typing_indicators = ?,
-            notifications_enabled = ?, notification_preview = ?
+        SET read_receipts = ?, typing_indicators = ?
       WHERE id = ?`,
   ).run(
     readReceipts ? 1 : 0,
     typingIndicators ? 1 : 0,
-    notificationsEnabled ? 1 : 0,
-    notificationPreview ? 1 : 0,
     user.id,
   );
   if (!typingIndicators) db.prepare('DELETE FROM typing WHERE user_id = ?').run(user.id);
@@ -2252,10 +2120,6 @@ const routes = [
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
   ['POST', /^\/api\/conversations\/(\d+)\/mute$/, true, muteConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)\/mute$/, true, unmuteConversation],
-  ['GET', /^\/api\/push\/key$/, true, pushKey],
-  ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
-  ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
-  ['POST', /^\/api\/push\/test$/, true, pushTest],
 ];
 
 const PARAM_KEYS = {

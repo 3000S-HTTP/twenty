@@ -16,7 +16,6 @@ import { renderSettings } from './views/settings.js';
 import { renderFriends } from './views/friends.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
-import { registerServiceWorker, syncPushSubscription, onPushNavigate, setActiveConversation } from './push.js';
 
 const app = document.getElementById('app');
 
@@ -170,9 +169,6 @@ async function route() {
   const { path, parts, query } = parseHash();
   currentPath = path;
   clearRouteBindings();
-  // Leaving whatever was on screen: stop claiming a conversation is being read,
-  // so a message arriving right after navigation still shows a notification.
-  setActiveConversation(null);
   // Views opt into a locked, full-height layout themselves; start clean so a
   // previous conversation can never leak that state into another route.
   document.body.classList.remove('chat-open');
@@ -247,7 +243,6 @@ function maybeShowWhatsNew() {
       ['share', t('whatsNew.media7')],
       ['theme', t('whatsNew.media8')],
       ['video', t('whatsNew.media9')],
-      ['bell', t('whatsNew.media10')],
     ];
     box.appendChild(el('ul', { class: 'whatsnew-list' },
       ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),
@@ -271,9 +266,13 @@ async function boot() {
   initTheme();
   applyDocumentLanguage();
   initContentTypography();
-  // Register the push service worker early; permission is only ever requested
-  // from an explicit tap in Settings, never automatically here.
-  registerServiceWorker();
+  // Push notifications were removed. Unregister any service worker left behind
+  // by an older release so no background worker keeps running on this device.
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations()
+      .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
+      .catch(() => {});
+  }
 
   try {
     const { user, realtime } = await Promise.race([
@@ -293,11 +292,8 @@ async function boot() {
     startRealtimeSession();
     refreshConversations();
     refreshNotifications();
-    // If this browser already granted permission, make sure the server knows
-    // about the current subscription (idempotent).
-    syncPushSubscription();
-    // Honor a deep link (for example a tapped notification after an expired
-    // session); otherwise the router falls back to the feed.
+    // Honor a deep link (for example a shared URL after an expired session);
+    // otherwise the router falls back to the feed.
     route();
     maybeShowWhatsNew();
   });
@@ -328,21 +324,10 @@ async function boot() {
   window.addEventListener('hashchange', route);
   if (!location.hash) history.replaceState(null, '', '#/');
 
-  // A tapped notification asks the open app to switch to the right chat.
-  onPushNavigate((url) => {
-    try {
-      const target = new URL(url, location.origin);
-      if (target.hash) location.hash = target.hash;
-    } catch {
-      /* ignore malformed URLs */
-    }
-  });
-
   if (state.user) {
     startRealtimeSession();
     refreshConversations();
     refreshNotifications();
-    syncPushSubscription();
   }
   route();
   /* One-time "What's new" pop-up for the current release. It is shown to every
