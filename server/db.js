@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS users (
   profile_link  TEXT NOT NULL DEFAULT '',
   read_receipts     INTEGER NOT NULL DEFAULT 1,
   typing_indicators INTEGER NOT NULL DEFAULT 1,
+  notifications_enabled INTEGER NOT NULL DEFAULT 1,
+  notification_preview  INTEGER NOT NULL DEFAULT 1,
   is_creator    INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
@@ -230,6 +232,33 @@ CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id
 CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_attach_key   ON message_attachments(key);
 
+-- One Web Push subscription per browser/device. The bytes needed to encrypt a
+-- payload for the device are the endpoint plus the p256dh/auth client keys.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint     TEXT NOT NULL,
+  p256dh       TEXT NOT NULL,
+  auth         TEXT NOT NULL,
+  user_agent   TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  fail_count   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (endpoint)
+);
+
+-- Private per-user, per-conversation mute. Not blocking: the chat still works,
+-- only push and in-app message alerts stop for the muting person.
+CREATE TABLE IF NOT EXISTS conversation_mutes (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subs_user   ON push_subscriptions(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_conv_mutes_user  ON conversation_mutes(user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -263,6 +292,15 @@ if (!userColumns.some((column) => column.name === 'read_receipts')) {
 }
 if (!userColumns.some((column) => column.name === 'typing_indicators')) {
   db.exec('ALTER TABLE users ADD COLUMN typing_indicators INTEGER NOT NULL DEFAULT 1');
+}
+
+// Web Push preferences. Both default ON so existing accounts keep receiving
+// message alerts the way they always did.
+if (!userColumns.some((column) => column.name === 'notifications_enabled')) {
+  db.exec('ALTER TABLE users ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1');
+}
+if (!userColumns.some((column) => column.name === 'notification_preview')) {
+  db.exec('ALTER TABLE users ADD COLUMN notification_preview INTEGER NOT NULL DEFAULT 1');
 }
 
 // Older databases predate message replies and edits.

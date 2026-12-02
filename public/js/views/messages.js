@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
+import { setActiveConversation } from '../push.js';
 import {
   MAX_ATTACHMENT_BYTES, formatBytes, kindFromFile, kindLabel, prepareAttachment, uploadBlob,
   CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
@@ -106,6 +107,11 @@ export async function renderMessages(mount, { id } = {}) {
           el('span', { class: 'name-row' },
             el('span', { text: authorName(conv.other) }),
             creatorBadge(conv.other),
+            conv.muted ? el('span', {
+              class: 'muted-mark',
+              title: t('messages.mutedBadge'),
+              'aria-label': t('messages.mutedBadge'),
+            }, icon('volumeOff', 'sm')) : null,
           ),
           conv.unread ? el('span', { class: 'badge', text: formatNumber(conv.unread) }) : null,
         ),
@@ -747,6 +753,19 @@ export async function renderMessages(mount, { id } = {}) {
 
     /* ---- head + composer --------------------------------------------- */
 
+    let muted = !!conv.muted;
+
+    const mutedNote = el('span', {
+      class: 'muted-note', title: t('messages.mutedBadge'), 'aria-label': t('messages.mutedBadge'),
+      style: { display: muted ? '' : 'none' },
+    }, icon('volumeOff', 'sm'));
+
+    const menuBtn = el('button', {
+      class: 'icon-btn plain', type: 'button',
+      'aria-label': t('messages.chatMenu'), title: t('messages.chatMenu'),
+    }, icon('dots'));
+    menuBtn.addEventListener('click', () => openChatMenu());
+
     const head = el('div', { class: 'chat-head' },
       el('button', { class: 'icon-btn plain chat-back', type: 'button', 'aria-label': t('messages.back'), onClick: () => navigate('/messages') }, icon('back')),
       avatar(conv.other, 40),
@@ -754,14 +773,65 @@ export async function renderMessages(mount, { id } = {}) {
         el('span', { class: 'name name-row' },
           el('span', { text: otherName }),
           creatorBadge(conv.other),
+          mutedNote,
         ),
         el('span', { class: 'handle', text: `@${conv.other.username}` }),
       ),
       typingEl,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
       el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
-      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.deleteChat'), title: t('messages.deleteChat'), onClick: removeConversation }, icon('trash')),
+      menuBtn,
     );
+
+    /* ---- chat options menu -------------------------------------------- */
+
+    function openChatMenu() {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('messages.chatMenu') })));
+        const sheet = el('div', { class: 'sheet' });
+        const item = (label, iconName, danger, onClick) => el('button', {
+          class: `sheet-item${danger ? ' danger' : ''}`, type: 'button',
+          onClick: () => { close(); onClick(); },
+        }, icon(iconName, 'sm'), el('span', { text: label }));
+
+        sheet.appendChild(item(
+          muted ? t('messages.unmuteChat') : t('messages.muteChat'),
+          muted ? 'volume' : 'volumeOff',
+          false,
+          () => toggleChatMute(),
+        ));
+        sheet.appendChild(item(
+          t('messages.select'),
+          'select',
+          false,
+          () => setSelectMode(true),
+        ));
+        sheet.appendChild(item(
+          t('messages.deleteChat'),
+          'trash',
+          true,
+          () => removeConversation(),
+        ));
+        box.appendChild(sheet);
+      });
+    }
+
+    async function toggleChatMute() {
+      const next = !muted;
+      try {
+        if (next) await api.muteConversation(targetId);
+        else await api.unmuteConversation(targetId);
+        muted = next;
+        conv.muted = next;
+        mutedNote.style.display = muted ? '' : 'none';
+        const cached = state.conversations.find((item) => item.id === targetId);
+        if (cached) cached.muted = next;
+        paintList();
+        toast(t(next ? 'messages.mutedToast' : 'messages.unmutedToast', { name: conv.other.username }), 'success');
+      } catch (error) {
+        toast(error.message || t('messages.muteFailed'), 'error');
+      }
+    }
 
     // A textarea (not a single-line input) so long messages wrap instead of
     // scrolling sideways, and it grows with the text up to a fixed ceiling.
@@ -1464,15 +1534,27 @@ export async function renderMessages(mount, { id } = {}) {
       paintStatus();
     });
 
+    const reportActive = () => {
+      // Only claim the conversation as "actively viewed" while the page is
+      // visible, so a hidden tab still receives a real push notification.
+      setActiveConversation(document.visibilityState === 'visible' ? targetId : null);
+    };
     const onVisibility = () => {
       if (!document.body.contains(chatPanel)) {
         document.removeEventListener('visibilitychange', onVisibility);
+        setActiveConversation(null);
         return;
       }
+      reportActive();
       if (document.visibilityState === 'visible') markReadNow();
       else stopTypingSignal();
     };
+    const onPageHide = () => {
+      stopTypingSignal();
+      setActiveConversation(null);
+    };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', stopTypingSignal);
+    window.addEventListener('pagehide', onPageHide);
+    reportActive();
   }
 }

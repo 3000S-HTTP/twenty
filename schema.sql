@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS users (
   profile_link  TEXT NOT NULL DEFAULT '',
   read_receipts     INTEGER NOT NULL DEFAULT 1,
   typing_indicators INTEGER NOT NULL DEFAULT 1,
+  notifications_enabled INTEGER NOT NULL DEFAULT 1,
+  notification_preview  INTEGER NOT NULL DEFAULT 1,
   is_creator    INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
@@ -233,6 +235,34 @@ CREATE TABLE IF NOT EXISTS typing (
   PRIMARY KEY (conversation_id, user_id)
 );
 
+-- One row per browser/device that has agreed to receive Web Push notifications.
+-- The endpoint is the browser push service URL; p256dh and auth are the client
+-- keys the server uses to encrypt a payload for that device. A subscription is
+-- owned by exactly one account.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint     TEXT NOT NULL,
+  p256dh       TEXT NOT NULL,
+  auth         TEXT NOT NULL,
+  user_agent   TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  fail_count   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (endpoint)
+);
+
+-- Private, per-user, per-conversation mute. Muting a chat is not blocking: the
+-- muted chat keeps receiving messages and keeping its history and unread count,
+-- but stops sending the muting user push and in-app message alerts. Each
+-- participant mutes independently and the other person is never told.
+CREATE TABLE IF NOT EXISTS conversation_mutes (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -260,6 +290,8 @@ CREATE INDEX IF NOT EXISTS idx_reposts_user     ON reposts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id);
 CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_attach_key   ON message_attachments(key);
+CREATE INDEX IF NOT EXISTS idx_push_subs_user   ON push_subscriptions(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_conv_mutes_user  ON conversation_mutes(user_id, created_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- Built-in profile: the creator account only.

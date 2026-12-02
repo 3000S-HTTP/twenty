@@ -1683,6 +1683,28 @@ a.repost-by:hover { color: var(--accent); }
 [dir='rtl'] .switch-input:checked + .switch-track::after { transform: translateX(-20px); }
 .switch-input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* ---------- notifications ----------------------------------------------- */
+
+.notify-device {
+  display: flex; flex-direction: column; gap: .5rem;
+  margin-top: .4rem; padding-top: .8rem; border-top: 2px dashed var(--line);
+}
+.notify-status { margin: 0; font-size: .88rem; line-height: 1.45; color: var(--muted); }
+.notify-status.ok { color: var(--green); }
+.notify-status.warn { color: var(--accent); }
+.notify-status.error { color: var(--danger); }
+.notify-actions { gap: .5rem; }
+.notify-hint { margin: 0; }
+
+/* Subtle "this chat is muted" marks, in the list and in the chat header. */
+.muted-mark,
+.muted-note {
+  display: inline-flex; align-items: center; color: var(--muted); opacity: .8;
+}
+.muted-mark .pixel-icon,
+.muted-note .pixel-icon { width: 1em; height: 1em; }
+.muted-note { margin-inline-start: .3rem; }
+
 /* ---------- message extras: typing, reactions, pins, receipts ----------- */
 
 .typing-note {

@@ -7,6 +7,8 @@
  * (../server), so the same frontend works against either backend.
  */
 
+import { loadVapid, deliverPush, messageNotification } from '../_lib/webpush.js';
+
 const SESSION_COOKIE = 'pg_session';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const PBKDF2_ITERATIONS = 100000;
@@ -218,6 +220,10 @@ function publicUser(row, viewerId) {
         ? true : !!Number(row.read_receipts),
       typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
         ? true : !!Number(row.typing_indicators),
+      notificationsEnabled: row.notifications_enabled === undefined || row.notifications_enabled === null
+        ? true : !!Number(row.notifications_enabled),
+      notificationPreview: row.notification_preview === undefined || row.notification_preview === null
+        ? true : !!Number(row.notification_preview),
     } : {}),
   };
 }
@@ -426,12 +432,13 @@ const CONV_SELECT = `
     (SELECT sender_id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at,
     (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> ?
-       AND m.created_at > COALESCE((SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = ?), 0)) AS unread
+       AND m.created_at > COALESCE((SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = ?), 0)) AS unread,
+    EXISTS(SELECT 1 FROM conversation_mutes cm WHERE cm.conversation_id = c.id AND cm.user_id = ?) AS muted
   FROM conversations c
   JOIN users u ON u.id = CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END
 `;
 
-const convParams = (viewerId) => [viewerId, viewerId, viewerId, viewerId];
+const convParams = (viewerId) => [viewerId, viewerId, viewerId, viewerId, viewerId];
 
 /* ------------------------------------------------------------------ */
 /* Direct-message attachments                                          */
@@ -585,6 +592,7 @@ function conversationView(row, viewerId) {
     // "Seen" is only revealed when the other person shares read receipts.
     otherLastReadAt: receiptsOn ? Number(row.other_last_read_at) || 0 : 0,
     otherTyping: typingOn && row.other_typing_until ? Number(row.other_typing_until) > Date.now() : false,
+    muted: !!row.muted,
     updatedAt: row.last_message_at,
   };
 }
@@ -1335,6 +1343,143 @@ async function markNotificationsRead(_request, env, { user }) {
   return json(200, { unread: 0 });
 }
 
+/* ------------------------------------------------------------------ */
+/* Web Push                                                            */
+/* ------------------------------------------------------------------ */
+
+/** D1 adapter for the shared delivery helper. */
+const pushDb = (env) => ({
+  all: async (sql, ...params) => (await env.DB.prepare(sql).bind(...params).all()).results || [],
+  run: (sql, ...params) => env.DB.prepare(sql).bind(...params).run(),
+});
+
+/** Fire a Web Push notification for a freshly stored direct message. Runs after
+ *  the message is committed and never lets a delivery problem reach the sender.
+ *  The recipient's global switch and per-chat mute are both checked here, on
+ *  the server — never trusted from the client. */
+async function notifyNewMessage(env, recipientId, sender, { conversationId, messageId, body, kind }) {
+  try {
+    const prefs = await env.DB.prepare(
+      'SELECT notifications_enabled, notification_preview FROM users WHERE id = ?',
+    )
+      .bind(recipientId)
+      .first();
+    if (!prefs || Number(prefs.notifications_enabled) === 0) return;
+    const muted = await env.DB.prepare(
+      'SELECT 1 AS x FROM conversation_mutes WHERE conversation_id = ? AND user_id = ?',
+    )
+      .bind(conversationId, recipientId)
+      .first();
+    if (muted) return;
+    const vapid = await loadVapid(env);
+    if (!vapid) return;
+    const senderName = sender.deleted_at ? 'twenty' : (sender.display_name || sender.username || 'Someone');
+    await deliverPush(pushDb(env), recipientId, messageNotification({
+      senderName,
+      body,
+      kind,
+      conversationId,
+      messageId,
+      preview: Number(prefs.notification_preview) !== 0,
+    }), vapid);
+  } catch {
+    /* Delivery must never interrupt messaging. */
+  }
+}
+
+function pushKey(_request, env) {
+  const publicKey = String(env.VAPID_PUBLIC_KEY || '').trim();
+  return json(200, { enabled: !!publicKey, publicKey });
+}
+
+async function pushSubscribe(request, env, { user }) {
+  const body = await readJson(request);
+  const endpoint = clampText(body.endpoint, 1500);
+  const keys = body.keys || {};
+  const p256dh = clampText(keys.p256dh, 400);
+  const auth = clampText(keys.auth, 200);
+  let valid = false;
+  try {
+    const parsed = new URL(endpoint);
+    valid = parsed.protocol === 'https:' && !!p256dh && !!auth;
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new HttpError(400, 'That push subscription is not valid.');
+  const ua = clampText(request.headers.get('user-agent'), 200);
+  await env.DB.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at, last_used_at, fail_count)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, 0)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       user_id = excluded.user_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       user_agent = excluded.user_agent,
+       fail_count = 0`,
+  )
+    .bind(user.id, endpoint, p256dh, auth, ua, Date.now())
+    .run();
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
+    .bind(user.id)
+    .first();
+  return json(200, { ok: true, devices: Number(row.n) || 0 });
+}
+
+async function pushUnsubscribe(request, env, { user }) {
+  const body = await readJson(request);
+  const endpoint = clampText(body.endpoint, 1500);
+  if (!endpoint) throw new HttpError(400, 'Missing subscription endpoint.');
+  await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?')
+    .bind(endpoint, user.id)
+    .run();
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
+    .bind(user.id)
+    .first();
+  return json(200, { ok: true, devices: Number(row.n) || 0 });
+}
+
+/** Deliver a visible test notification to the caller's own devices only. */
+async function pushTest(_request, env, { user }) {
+  const vapid = await loadVapid(env);
+  if (!vapid) throw new HttpError(503, 'Notifications are not configured on this server.');
+  const delivered = await deliverPush(pushDb(env), user.id, {
+    title: 'twenty',
+    body: 'Notifications are working on this device.',
+    tag: 'twenty-test',
+    renotify: false,
+    url: '/#/settings',
+  }, vapid);
+  return json(200, { ok: true, delivered });
+}
+
+/** Mute a conversation for the signed-in user only. Membership is verified. */
+async function muteConversation(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  await env.DB.prepare(
+    `INSERT INTO conversation_mutes (conversation_id, user_id, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(conversation_id, user_id) DO NOTHING`,
+  )
+    .bind(id, user.id, Date.now())
+    .run();
+  return json(200, { muted: true });
+}
+
+async function unmuteConversation(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  await env.DB.prepare('DELETE FROM conversation_mutes WHERE conversation_id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .run();
+  return json(200, { muted: false });
+}
+
 async function listPosts(_request, env, { user, url }) {
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
@@ -1888,7 +2033,7 @@ async function listMessages(_request, env, { user, params, url }) {
   });
 }
 
-async function sendMessage(request, env, { user, params }) {
+async function sendMessage(request, env, { user, params, context }) {
   const id = toStringId(params.id);
   const conv = await env.DB.prepare('SELECT * FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
     .bind(id, user.id, user.id)
@@ -1950,6 +2095,19 @@ async function sendMessage(request, env, { user, params }) {
     .run();
   // Sending automatically stops the typing indicator.
   await env.DB.prepare('DELETE FROM typing WHERE conversation_id = ? AND user_id = ?').bind(id, user.id).run();
+
+  // Server-triggered Web Push for the recipient. The message is already stored,
+  // so delivery runs after the response via waitUntil and can never delay or
+  // fail it. Every gate is re-checked inside the helper, on the server.
+  const otherId = conv.user_a === user.id ? conv.user_b : conv.user_a;
+  const push = notifyNewMessage(env, otherId, user, {
+    conversationId: id,
+    messageId,
+    body: text,
+    kind: attachment ? attachment.kind : '',
+  });
+  if (context && typeof context.waitUntil === 'function') context.waitUntil(push);
+
   return json(201, { message: messageView(row, user.id, emptyReactions(), attachmentRow) });
 }
 
@@ -2114,8 +2272,23 @@ async function setPrivacy(request, env, { user }) {
   const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
   const typingIndicators = typeof body.typingIndicators === 'boolean'
     ? body.typingIndicators : Number(user.typing_indicators) !== 0;
-  await env.DB.prepare('UPDATE users SET read_receipts = ?, typing_indicators = ? WHERE id = ?')
-    .bind(readReceipts ? 1 : 0, typingIndicators ? 1 : 0, user.id)
+  const notificationsEnabled = typeof body.notificationsEnabled === 'boolean'
+    ? body.notificationsEnabled : Number(user.notifications_enabled) !== 0;
+  const notificationPreview = typeof body.notificationPreview === 'boolean'
+    ? body.notificationPreview : Number(user.notification_preview) !== 0;
+  await env.DB.prepare(
+    `UPDATE users
+        SET read_receipts = ?, typing_indicators = ?,
+            notifications_enabled = ?, notification_preview = ?
+      WHERE id = ?`,
+  )
+    .bind(
+      readReceipts ? 1 : 0,
+      typingIndicators ? 1 : 0,
+      notificationsEnabled ? 1 : 0,
+      notificationPreview ? 1 : 0,
+      user.id,
+    )
     .run();
   if (!typingIndicators) await env.DB.prepare('DELETE FROM typing WHERE user_id = ?').bind(user.id).run();
   return json(200, { user: publicUser(await userRow(env, user.id), user.id) });
@@ -2297,6 +2470,12 @@ const routes = [
   ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
+  ['POST', /^\/api\/conversations\/(\d+)\/mute$/, true, muteConversation],
+  ['DELETE', /^\/api\/conversations\/(\d+)\/mute$/, true, unmuteConversation],
+  ['GET', /^\/api\/push\/key$/, true, pushKey],
+  ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
+  ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
+  ['POST', /^\/api\/push\/test$/, true, pushTest],
 ];
 
 const PARAM_KEYS = {
@@ -2328,9 +2507,11 @@ const PARAM_KEYS = {
   deleteMessage: ['id'],
   reactToMessage: ['id'],
   unpinMessage: ['id'],
+  muteConversation: ['id'],
+  unmuteConversation: ['id'],
 };
 
-async function route(request, env) {
+async function route(request, env, context) {
   const url = new URL(request.url);
   const pathname = url.pathname;
 
@@ -2352,7 +2533,7 @@ async function route(request, env) {
     keys.forEach((key, i) => {
       params[key] = match[i + 1];
     });
-    return handler(request, env, { user, params, url });
+    return handler(request, env, { user, params, url, context });
   }
 
   return json(404, { error: 'Not found.' });
@@ -2361,7 +2542,7 @@ async function route(request, env) {
 export async function onRequest(context) {
   const { request, env } = context;
   try {
-    return await route(request, env);
+    return await route(request, env, context);
   } catch (error) {
     if (error instanceof HttpError) return json(error.status, { error: error.message });
     console.error('[pixelgram] api error:', error);

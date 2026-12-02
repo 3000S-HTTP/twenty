@@ -99,6 +99,11 @@ export const api = {
   notifications: () => request('GET', '/api/notifications'),
   markNotificationsRead: () => request('POST', '/api/notifications/read'),
 
+  pushKey: () => request('GET', '/api/push/key'),
+  pushSubscribe: (subscription) => request('POST', '/api/push/subscribe', subscription),
+  pushUnsubscribe: (endpoint) => request('POST', '/api/push/unsubscribe', { endpoint }),
+  pushTest: () => request('POST', '/api/push/test'),
+
   feed: ({ before, limit } = {}) => request('GET', `/api/posts${qs({ before, limit })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),
@@ -130,4 +135,6 @@ export const api = {
   deleteMessage: (id) => request('DELETE', `/api/messages/${id}`),
   deleteMessages: (ids) => request('POST', '/api/messages/delete', { ids }),
   markRead: (id) => request('POST', `/api/conversations/${id}/read`),
+  muteConversation: (id) => request('POST', `/api/conversations/${id}/mute`),
+  unmuteConversation: (id) => request('DELETE', `/api/conversations/${id}/mute`),
 };
