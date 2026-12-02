@@ -31,7 +31,7 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
 /* Bump this when shipping user-visible changes: each version shows the
    "What's new" popup once, on the next visit. */
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
@@ -234,14 +234,14 @@ function maybeShowWhatsNew() {
     ));
     box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead') }));
     const items = [
-      ['repost', t('whatsNew.item1')],
-      ['reply', t('whatsNew.item2')],
-      ['heart', t('whatsNew.item3')],
-      ['check', t('whatsNew.item4')],
-      ['chat', t('whatsNew.item5')],
-      ['pin', t('whatsNew.item6')],
-      ['link', t('whatsNew.item7')],
-      ['lock', t('whatsNew.item8')],
+      ['image', t('whatsNew.media1')],
+      ['mic', t('whatsNew.media2')],
+      ['camera', t('whatsNew.media3')],
+      ['play', t('whatsNew.media4')],
+      ['file', t('whatsNew.media5')],
+      ['sparkle', t('whatsNew.media6')],
+      ['share', t('whatsNew.media7')],
+      ['theme', t('whatsNew.media8')],
     ];
     box.appendChild(el('ul', { class: 'whatsnew-list' },
       ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),

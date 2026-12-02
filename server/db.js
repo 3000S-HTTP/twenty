@@ -148,7 +148,26 @@ CREATE TABLE IF NOT EXISTS messages (
   body            TEXT NOT NULL,
   reply_to_id     INTEGER,
   edited_at       INTEGER,
+  forwarded_from  TEXT NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL
+);
+
+-- One attachment per message (image, video, audio, voice note, video message
+-- or a general file). The bytes live in the uploads/upload_parts tables under
+-- the key column; this row only carries presentation metadata. Old text-only
+-- messages simply have no row here.
+CREATE TABLE IF NOT EXISTS message_attachments (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'file',
+  key        TEXT NOT NULL,
+  mime       TEXT NOT NULL DEFAULT 'application/octet-stream',
+  name       TEXT NOT NULL DEFAULT '',
+  size       INTEGER NOT NULL DEFAULT 0,
+  width      INTEGER,
+  height     INTEGER,
+  duration   INTEGER,
+  thumb      TEXT,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS reads (
@@ -209,6 +228,7 @@ CREATE INDEX IF NOT EXISTS idx_reposts_post     ON reposts(post_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_reposts_user     ON reposts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id);
 CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_msg_attach_key   ON message_attachments(key);
 
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -252,6 +272,11 @@ if (!messageColumns.some((column) => column.name === 'reply_to_id')) {
 }
 if (!messageColumns.some((column) => column.name === 'edited_at')) {
   db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
+}
+// Forwarded messages keep a snapshot of the original author's name, so
+// attribution survives even if that account is later closed.
+if (!messageColumns.some((column) => column.name === 'forwarded_from')) {
+  db.exec("ALTER TABLE messages ADD COLUMN forwarded_from TEXT NOT NULL DEFAULT ''");
 }
 
 // Older databases predate per-post comment controls and threaded replies.

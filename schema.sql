@@ -163,7 +163,25 @@ CREATE TABLE IF NOT EXISTS messages (
   body            TEXT NOT NULL,
   reply_to_id     INTEGER,
   edited_at       INTEGER,
+  forwarded_from  TEXT NOT NULL DEFAULT '',
   created_at      INTEGER NOT NULL
+);
+
+-- One attachment per direct message. Bytes live in uploads / upload_parts under
+-- `key`; this row only stores presentation metadata. A message with no row here
+-- is a plain text message, so older conversations keep working unchanged.
+CREATE TABLE IF NOT EXISTS message_attachments (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'file',
+  key        TEXT NOT NULL,
+  mime       TEXT NOT NULL DEFAULT 'application/octet-stream',
+  name       TEXT NOT NULL DEFAULT '',
+  size       INTEGER NOT NULL DEFAULT 0,
+  width      INTEGER,
+  height     INTEGER,
+  duration   INTEGER,
+  thumb      TEXT,
+  created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS reads (
@@ -241,6 +259,7 @@ CREATE INDEX IF NOT EXISTS idx_reposts_post     ON reposts(post_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_reposts_user     ON reposts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id);
 CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_msg_attach_key   ON message_attachments(key);
 
 -- ---------------------------------------------------------------------------
 -- Built-in profile: the creator account only.

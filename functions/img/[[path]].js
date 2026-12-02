@@ -21,8 +21,8 @@ export async function onRequest({ request, env, params }) {
   if (!row) return new Response('Not found', { status: 404 });
 
   let body = toBytes(row.bytes);
-  // Clips over one D1 row are stored as ordered parts; join them here.
-  if ((!body || body.byteLength === 0) && typeof row.type === 'string' && row.type.startsWith('audio/')) {
+  // Anything over one D1 row is stored as ordered parts; join them here.
+  if (!body || body.byteLength === 0) {
     const parts = await env.DB.prepare('SELECT bytes FROM upload_parts WHERE key = ? ORDER BY part')
       .bind(key)
       .all();

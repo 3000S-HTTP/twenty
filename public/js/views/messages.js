@@ -3,6 +3,11 @@ import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
+import {
+  MAX_ATTACHMENT_BYTES, formatBytes, kindFromFile, kindLabel, prepareAttachment, uploadBlob,
+  CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
+  formatDuration,
+} from '../media.js';
 
 /** The direct-message reaction set. This is intentionally separate from post
  *  likes, and never includes the retired "smile". */
@@ -38,6 +43,24 @@ async function copyText(text) {
 const excerpt = (text, max = 70) => {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
   return value.length > max ? `${value.slice(0, max - 1)}...` : value;
+};
+
+/** A short line for a conversation row: the text, or the media label. */
+const previewText = (message) => {
+  const body = String(message.body || '').trim();
+  const label = message.kind ? kindLabel(message.kind) : t('messages.attachment');
+  const text = body || label;
+  return message.mine ? `${t('messages.you')} ${text}` : text;
+};
+
+/** A short line for a quoted reply / pinned message. */
+const messagePreview = (message) => {
+  if (!message) return t('messages.replyGone');
+  const body = String(message.body || '').trim();
+  if (body) return excerpt(body);
+  if (message.attachment) return kindLabel(message.attachment.kind);
+  if (message.attachmentKind) return kindLabel(message.attachmentKind);
+  return t('messages.attachment');
 };
 
 export async function renderMessages(mount, { id } = {}) {
@@ -89,7 +112,7 @@ export async function renderMessages(mount, { id } = {}) {
         el('span', {
           class: 'last',
           text: conv.lastMessage
-            ? (conv.lastMessage.mine ? `${t('messages.you')} ${conv.lastMessage.body}` : conv.lastMessage.body)
+            ? previewText(conv.lastMessage)
             : t('messages.sayHello'),
         }),
       ),
@@ -156,6 +179,89 @@ export async function renderMessages(mount, { id } = {}) {
     let repliedTo = null;
 
     const otherName = authorName(conv.other);
+
+    /* ---- attachment helpers ------------------------------------------- */
+
+    /** Name to attribute a forwarded copy to. */
+    function senderLabel(message) {
+      if (message.forwardedFrom) return message.forwardedFrom;
+      if (message.mine) return state.user?.displayName || state.user?.username || t('messages.you').replace(':', '');
+      return otherName;
+    }
+
+    function openImageLightbox(attachment) {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', { text: attachment.name || t('messages.photo') }),
+        ));
+        box.appendChild(el('div', { class: 'lightbox' },
+          el('img', { src: attachment.url, alt: attachment.name || t('messages.photo') }),
+        ));
+        box.appendChild(el('div', { class: 'modal-actions' },
+          el('a', {
+            class: 'btn btn-ghost', href: attachment.url, download: attachment.name || '',
+            target: '_blank', rel: 'noopener',
+          }, icon('download', 'sm'), t('messages.download')),
+          el('button', { class: 'btn btn-primary', type: 'button', onClick: close }, t('action.close')),
+        ));
+      });
+    }
+
+    function attachmentNode(attachment) {
+      if (!attachment) return null;
+      switch (attachment.kind) {
+        case 'image':
+          return imageThumb(attachment, openImageLightbox);
+        case 'video':
+        case 'videoNote':
+          return videoPlayer(attachment, { note: attachment.kind === 'videoNote' });
+        case 'audio':
+        case 'voice':
+          return audioPlayer(attachment);
+        default:
+          return fileCard(attachment);
+      }
+    }
+
+    /** Copy a message into another conversation, keeping the original author. */
+    async function forwardMessage(message) {
+      openUserPicker(async (user) => {
+        try {
+          const { conversation } = await api.openConversation(user.username);
+          const attachment = message.attachment
+            ? {
+              key: String(message.attachment.url || '').replace(/^.*\/img\//, ''),
+              kind: message.attachment.kind,
+              name: message.attachment.name,
+              mime: message.attachment.mime,
+              size: message.attachment.size,
+              width: message.attachment.width,
+              height: message.attachment.height,
+              duration: message.attachment.duration,
+            }
+            : undefined;
+          await api.sendMessage(conversation.id, {
+            body: message.body || '',
+            attachment,
+            forwardedFrom: senderLabel(message),
+          });
+          toast(t('messages.forwarded'), 'success');
+          refreshConversations();
+        } catch (error) {
+          toast(error.message || t('messages.forwardFailed'), 'error');
+        }
+      });
+    }
+
+    function downloadAttachment(attachment) {
+      const link = document.createElement('a');
+      link.href = attachment.url;
+      link.download = attachment.name || '';
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
 
     /* ---- receipts ----------------------------------------------------- */
 
@@ -274,12 +380,20 @@ export async function renderMessages(mount, { id } = {}) {
     /* ---- rendering ---------------------------------------------------- */
 
     function renderBubble(message) {
+      const hasAttachment = !!message.attachment;
       const row = el('div', {
-        class: `bubble-row${message.mine ? ' mine' : ''}${selectMode ? ' selecting' : ''}${selected.has(message.id) ? ' selected' : ''}`,
+        class: `bubble-row${message.mine ? ' mine' : ''}${selectMode ? ' selecting' : ''}${selected.has(message.id) ? ' selected' : ''}${hasAttachment ? ' has-attachment' : ''}`,
       });
       row.dataset.id = String(message.id);
 
       const msg = el('div', { class: 'msg' });
+
+      if (message.forwardedFrom) {
+        msg.appendChild(el('span', { class: 'msg-forwarded' },
+          icon('share', 'sm'),
+          el('span', { text: t('messages.forwardedFrom', { name: message.forwardedFrom }) }),
+        ));
+      }
 
       if (message.replyToId) {
         const original = messagesById.get(message.replyToId);
@@ -297,12 +411,16 @@ export async function renderMessages(mount, { id } = {}) {
           }),
           el('span', {
             class: 'reply-quote-text',
-            text: original ? excerpt(original.body) : t('messages.replyGone'),
+            text: original ? messagePreview(original) : t('messages.replyGone'),
           }),
         ));
       }
 
-      msg.appendChild(el('span', { class: 'msg-text', dir: 'auto', text: message.body }));
+      const media = attachmentNode(message.attachment);
+      if (media) msg.appendChild(media);
+
+      const body = String(message.body || '');
+      if (body.trim()) msg.appendChild(el('span', { class: 'msg-text', dir: 'auto', text: body }));
       if (message.editedAt) msg.appendChild(el('span', { class: 'msg-edited', text: t('messages.edited') }));
 
       const reactions = reactionBar(message);
@@ -378,7 +496,7 @@ export async function renderMessages(mount, { id } = {}) {
       replyBar.append(
         el('div', { class: 'reply-bar-body' },
           el('span', { class: 'reply-quote-name', text: repliedTo.mine ? t('messages.you') : otherName }),
-          el('span', { class: 'reply-quote-text', text: excerpt(repliedTo.body) }),
+          el('span', { class: 'reply-quote-text', text: messagePreview(repliedTo) }),
         ),
         el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.cancel'), onClick: () => { repliedTo = null; paintReplyBar(); } }, icon('close', 'sm')),
       );
@@ -403,10 +521,16 @@ export async function renderMessages(mount, { id } = {}) {
 
         sheet.appendChild(item(t('messages.react'), 'heart', false, () => openReactionPicker(message)));
         sheet.appendChild(item(t('messages.reply'), 'reply', false, () => startReply(message)));
-        sheet.appendChild(item(t('messages.copy'), 'copy', false, async () => {
-          const ok = await copyText(message.body);
-          toast(t(ok ? 'messages.copied' : 'messages.copyFailed'), ok ? 'success' : 'error');
-        }));
+        if (String(message.body || '').trim()) {
+          sheet.appendChild(item(t('messages.copy'), 'copy', false, async () => {
+            const ok = await copyText(message.body);
+            toast(t(ok ? 'messages.copied' : 'messages.copyFailed'), ok ? 'success' : 'error');
+          }));
+        }
+        sheet.appendChild(item(t('messages.forward'), 'share', false, () => forwardMessage(message)));
+        if (message.attachment) {
+          sheet.appendChild(item(t('messages.download'), 'download', false, () => downloadAttachment(message.attachment)));
+        }
         if (isPinned(message.id)) {
           sheet.appendChild(item(t('messages.unpin'), 'pin', false, () => unpinMessage(message)));
         } else {
@@ -573,7 +697,7 @@ export async function renderMessages(mount, { id } = {}) {
           onClick: () => jumpTo(item.messageId),
         },
           el('span', { class: 'pinned-item-who', text: authorName(item.sender) }),
-          el('span', { class: 'pinned-item-text', text: excerpt(item.body, 70) }),
+          el('span', { class: 'pinned-item-text', text: messagePreview({ body: item.body, attachmentKind: item.attachmentKind }) }),
         ));
       }
       pinnedBox.appendChild(list);
@@ -650,9 +774,616 @@ export async function renderMessages(mount, { id } = {}) {
       input.style.height = 'auto';
       input.style.height = `${Math.min(input.scrollHeight, 144)}px`;
     };
+
+    /* ---- attachment picker + preview ---------------------------------- */
+
+    function compressionMessage(error, kind) {
+      if (!error) return t('messages.uploadFailed');
+      if (error.name === 'AbortError') return '';
+      if (error.code === 'document') return t('messages.cannotCompress');
+      if (error.code === 'unsupported') return t('messages.compressionUnsupported');
+      return t('messages.compressionFailed');
+    }
+
+    async function sendPrepared(prepared, { caption, signal, onProgress }) {
+      const uploaded = await uploadBlob(
+        prepared.blob,
+        { kind: prepared.kind, name: prepared.name },
+        { onProgress, signal },
+      );
+      const { message } = await api.sendMessage(targetId, {
+        body: caption || '',
+        replyTo: repliedTo ? repliedTo.id : undefined,
+        attachment: {
+          key: uploaded.key,
+          kind: prepared.kind,
+          name: prepared.name,
+          mime: uploaded.mime,
+          size: uploaded.size,
+          width: prepared.width || null,
+          height: prepared.height || null,
+          duration: prepared.duration || null,
+        },
+      });
+      repliedTo = null;
+      paintReplyBar();
+      append(message);
+      refreshConversations();
+      return message;
+    }
+
+    function openAttachmentFlow(file) {
+      if (!file) return;
+      const kind = kindFromFile(file);
+      const objectUrl = URL.createObjectURL(file);
+      let prepared = null;
+      let controller = null;
+      let busy = false;
+
+      openModal((box, close) => {
+        const preview = el('div', { class: 'attach-preview' });
+        if (kind === 'image') {
+          preview.appendChild(el('img', { src: objectUrl, alt: file.name || '' }));
+        } else if (kind === 'video') {
+          preview.appendChild(el('video', { src: objectUrl, controls: true, playsInline: true, preload: 'metadata' }));
+        } else if (kind === 'audio') {
+          preview.appendChild(el('audio', { src: objectUrl, controls: true, preload: 'metadata' }));
+        } else {
+          preview.appendChild(el('div', { class: 'attach-file' },
+            el('span', { class: 'attach-file-icon' }, icon('file')),
+            el('span', { class: 'attach-file-name', text: file.name || t('messages.file') }),
+          ));
+        }
+
+        const name = el('p', { class: 'attach-name', text: file.name || t('messages.file') });
+        const sizeLine = el('p', { class: 'attach-size', text: formatBytes(file.size) });
+        const status = el('p', { class: 'attach-status' });
+        const bar = el('span', { class: 'attach-bar' });
+        const progress = el('div', { class: 'attach-progress', style: { display: 'none' } }, bar);
+        const caption = el('textarea', {
+          class: 'content-input attach-caption', rows: '1', maxlength: '2000',
+          placeholder: t('messages.caption'), dir: 'auto',
+        });
+
+        const compress = el('button', { class: 'btn btn-ghost', type: 'button' },
+          icon('sparkle', 'sm'), t('messages.compress'));
+        const cancel = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+        const send = el('button', { class: 'btn btn-primary', type: 'button' }, icon('send', 'sm'), t('messages.sendRecording'));
+
+        const setBusy = (value, phase) => {
+          busy = value;
+          send.disabled = value || send.dataset.enabled !== '1';
+          compress.disabled = value;
+          cancel.textContent = value && phase ? t('action.cancel') : t('action.cancel');
+          progress.style.display = value && phase ? '' : 'none';
+          if (!value) bar.style.width = '0%';
+        };
+        const showProgress = (ratio) => {
+          bar.style.width = `${Math.max(0, Math.min(100, Math.round(ratio * 100)))}%`;
+        };
+        const enableSend = (on) => {
+          send.dataset.enabled = on ? '1' : '0';
+          send.disabled = !on || busy;
+        };
+
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', { text: kindLabel(kind) }),
+        ));
+        box.append(preview, name, sizeLine, status, progress, el('div', { class: 'field' }, caption));
+
+        if (file.size <= MAX_ATTACHMENT_BYTES) {
+          status.textContent = t('messages.readyToSend');
+          compress.style.display = 'none';
+          enableSend(true);
+        } else if (kind === 'file') {
+          status.textContent = t('messages.cannotCompress');
+          enableSend(false);
+          compress.style.display = 'none';
+        } else {
+          const hint = kind === 'image' ? 'messages.compressImage'
+            : kind === 'video' ? 'messages.compressVideo' : 'messages.compressAudio';
+          status.textContent = t(hint, { size: formatBytes(file.size) });
+          enableSend(false);
+        }
+
+        compress.addEventListener('click', async () => {
+          if (busy) return;
+          controller = new AbortController();
+          setBusy(true, 'compress');
+          status.textContent = t('messages.compressing');
+          try {
+            const result = await prepareAttachment(file, {
+              compress: true,
+              signal: controller.signal,
+              onProgress: (event) => showProgress(event.ratio || 0),
+            });
+            if (result.blob.size > MAX_ATTACHMENT_BYTES) throw new CompressionError('failed');
+            prepared = result;
+            sizeLine.textContent = `${formatBytes(result.blob.size)} · ${t('messages.compressedTo', { size: formatBytes(file.size) })}`;
+            status.textContent = result.note === 'gif'
+              ? `${t('messages.readyToSend')} ${t('messages.gifNote')}`
+              : t('messages.readyToSend');
+            compress.style.display = 'none';
+            enableSend(true);
+          } catch (error) {
+            if (error.name !== 'AbortError') status.textContent = compressionMessage(error, kind);
+            compress.style.display = '';
+          } finally {
+            controller = null;
+            setBusy(false);
+          }
+        });
+
+        send.addEventListener('click', async () => {
+          if (busy || send.dataset.enabled !== '1') return;
+          controller = new AbortController();
+          setBusy(true, 'upload');
+          status.textContent = t('messages.uploading');
+          try {
+            if (!prepared) prepared = await prepareAttachment(file, { compress: false });
+            if (prepared.blob.size > MAX_ATTACHMENT_BYTES) throw new CompressionError('needsCompression');
+            await sendPrepared(prepared, {
+              caption: caption.value.trim(),
+              signal: controller.signal,
+              onProgress: (ratio) => showProgress(ratio),
+            });
+            close();
+            toast(t('messages.attachmentSent'), 'success');
+          } catch (error) {
+            if (error.name !== 'AbortError') {
+              status.textContent = error.code ? compressionMessage(error, kind) : (error.message || t('messages.uploadFailed'));
+              enableSend(true);
+            }
+          } finally {
+            controller = null;
+            setBusy(false);
+          }
+        });
+
+        cancel.addEventListener('click', () => {
+          controller?.abort();
+          close();
+        });
+
+        box.appendChild(el('div', { class: 'modal-actions' }, cancel, compress, send));
+      }, { onClose: () => {
+        controller?.abort();
+        URL.revokeObjectURL(objectUrl);
+      } });
+    }
+
+    const fileInputs = {};
+    function pickFile(kind) {
+      const inputEl = fileInputs[kind] || (() => {
+        const node = el('input', { type: 'file', style: { display: 'none' } });
+        node.addEventListener('change', () => {
+          const file = node.files && node.files[0];
+          node.value = '';
+          if (file) openAttachmentFlow(file);
+        });
+        chatPanel.appendChild(node);
+        fileInputs[kind] = node;
+        return node;
+      })();
+      inputEl.accept = kind === 'image' ? 'image/*'
+        : kind === 'video' ? 'video/*'
+          : kind === 'audio' ? 'audio/*'
+            : '*/*';
+      inputEl.click();
+    }
+
+    /* ---- voice recording ---------------------------------------------- */
+
+    const recordBar = el('div', { class: 'record-bar', style: { display: 'none' } });
+    const recWave = el('canvas', { class: 'record-wave', 'aria-hidden': 'true' });
+    const recTime = el('span', { class: 'record-time', text: '0:00' });
+    const recHint = el('span', { class: 'record-hint', text: t('messages.recordingHint') });
+    const recCancel = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.cancel'), title: t('action.cancel') }, icon('close', 'sm'));
+    const recLock = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.lock'), title: t('messages.lock') }, icon('lock', 'sm'));
+    const recStop = el('button', { class: 'btn btn-primary sm', type: 'button' }, icon('stop', 'sm'), t('messages.sendRecording'));
+    const recDot = el('span', { class: 'record-dot', 'aria-hidden': 'true' });
+    recordBar.append(
+      el('div', { class: 'record-live' }, recDot, recTime, recWave),
+      recHint,
+      el('div', { class: 'record-actions' }, recCancel, recLock, recStop),
+    );
+
+    let voice = null;
+    let voiceStarting = false;
+    let voiceLocked = false;
+    let releaseWhileStarting = false;
+    let pendingLock = false;
+    let pressStartedAt = 0;
+    let voiceRAF = 0;
+    let voiceTimer = 0;
+    let voiceLevels = [];
+
+    function paintRecordTimer() {
+      if (voice) recTime.textContent = formatDuration(voice.elapsed());
+    }
+
+    function paintWave() {
+      voiceRAF = 0;
+      if (!voice) return;
+      const dpr = window.devicePixelRatio || 1;
+      const width = recWave.clientWidth || 140;
+      const height = recWave.clientHeight || 34;
+      if (recWave.width !== Math.round(width * dpr) || recWave.height !== Math.round(height * dpr)) {
+        recWave.width = Math.round(width * dpr);
+        recWave.height = Math.round(height * dpr);
+      }
+      const context = recWave.getContext('2d');
+      if (context) {
+        context.setTransform(dpr, 0, 0, dpr, 0, 0);
+        context.clearRect(0, 0, width, height);
+        voiceLevels.push(voice.level());
+        if (voiceLevels.length > 44) voiceLevels.shift();
+        const slot = width / 44;
+        context.fillStyle = getComputedStyle(recWave).color || '#888';
+        voiceLevels.forEach((level, index) => {
+          const barHeight = Math.max(3, level * height * 0.92);
+          context.fillRect(index * slot, (height - barHeight) / 2, Math.max(2, slot - 2), barHeight);
+        });
+      }
+      voiceRAF = requestAnimationFrame(paintWave);
+    }
+
+    async function startVoice() {
+      if (voice || voiceStarting) return;
+      voiceStarting = true;
+      releaseWhileStarting = false;
+      const recorder = new VoiceRecorder();
+      try {
+        await recorder.start();
+      } catch (error) {
+        voiceStarting = false;
+        const message = error.code === 'denied' ? t('messages.micDenied')
+          : error.code === 'unsupported' ? t('messages.micUnsupported')
+            : t('messages.micUnsupported');
+        toast(message, 'error');
+        return;
+      }
+      voiceStarting = false;
+      if (!document.body.contains(chatPanel)) { recorder.cancel(); return; }
+      voice = recorder;
+      voiceLocked = false;
+      voiceLevels = [];
+      recordBar.style.display = '';
+      form.style.display = 'none';
+      recHint.textContent = t('messages.recordingHint');
+      recLock.replaceChildren(icon('lock', 'sm'));
+      paintRecordTimer();
+      voiceTimer = setInterval(paintRecordTimer, 200);
+      cancelAnimationFrame(voiceRAF);
+      paintWave();
+      if (pendingLock) {
+        pendingLock = false;
+        lockVoice(true);
+      } else if (releaseWhileStarting) {
+        releaseWhileStarting = false;
+        stopVoice();
+      }
+    }
+
+    function cleanupVoiceUi() {
+      clearInterval(voiceTimer);
+      voiceTimer = 0;
+      cancelAnimationFrame(voiceRAF);
+      voiceRAF = 0;
+      voiceLevels = [];
+      recordBar.style.display = 'none';
+      form.style.display = '';
+      voiceLocked = false;
+    }
+
+    function cancelVoice() {
+      if (voice) voice.cancel();
+      voice = null;
+      cleanupVoiceUi();
+    }
+
+    async function stopVoice() {
+      if (!voice) return;
+      const recorder = voice;
+      voice = null;
+      cleanupVoiceUi();
+      let result = null;
+      try { result = await recorder.stop(); } catch { result = null; }
+      if (!result) return;
+      if (result.duration < 0.8) {
+        toast(t('messages.tooShort'), 'error');
+        return;
+      }
+      openVoicePreview(result);
+    }
+
+    recCancel.addEventListener('click', cancelVoice);
+    recStop.addEventListener('click', stopVoice);
+    function lockVoice(on) {
+      voiceLocked = !!on;
+      releaseWhileStarting = false;
+      pendingLock = false;
+      recLock.replaceChildren(icon(voiceLocked ? 'unlock' : 'lock', 'sm'));
+      recLock.setAttribute('aria-label', t(voiceLocked ? 'messages.unlock' : 'messages.lock'));
+      recLock.title = t(voiceLocked ? 'messages.unlock' : 'messages.lock');
+      recHint.textContent = voiceLocked ? t('messages.handsFree') : t('messages.recordingHint');
+    }
+    recLock.addEventListener('click', () => lockVoice(!voiceLocked));
+
+    /** Shared preview/send step for recorded voice notes and video notes. */
+    function openRecordedPreview(recording, kind) {
+      const url = URL.createObjectURL(recording.blob);
+      openModal((box, close) => {
+        let controller = null;
+        let busy = false;
+        const status = el('p', { class: 'attach-status', text: formatDuration(recording.duration) });
+        const bar = el('span', { class: 'attach-bar' });
+        const progress = el('div', { class: 'attach-progress', style: { display: 'none' } }, bar);
+        const cancel = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+        const send = el('button', { class: 'btn btn-primary', type: 'button' }, icon('send', 'sm'), t('messages.sendRecording'));
+
+        const preview = el('div', { class: 'attach-preview' });
+        if (kind === 'videoNote') {
+          preview.appendChild(el('video', { src: url, controls: true, playsInline: true, preload: 'metadata' }));
+        } else {
+          preview.appendChild(el('audio', { src: url, controls: true, preload: 'metadata' }));
+        }
+
+        box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: kindLabel(kind) })));
+        box.append(preview, status, progress);
+
+        send.addEventListener('click', async () => {
+          if (busy) return;
+          if (recording.blob.size > MAX_ATTACHMENT_BYTES) {
+            status.textContent = t('messages.attachmentTooLarge');
+            return;
+          }
+          busy = true;
+          send.disabled = true;
+          cancel.disabled = true;
+          controller = new AbortController();
+          status.textContent = t('messages.uploading');
+          progress.style.display = '';
+          try {
+            const uploaded = await uploadBlob(
+              recording.blob,
+              { kind, name: recording.name },
+              { signal: controller.signal, onProgress: (ratio) => { bar.style.width = `${Math.round(ratio * 100)}%`; } },
+            );
+            const { message } = await api.sendMessage(targetId, {
+              body: '',
+              replyTo: repliedTo ? repliedTo.id : undefined,
+              attachment: {
+                key: uploaded.key,
+                kind,
+                name: recording.name,
+                mime: uploaded.mime,
+                size: uploaded.size,
+                width: null,
+                height: null,
+                duration: Math.round(recording.duration),
+              },
+            });
+            repliedTo = null;
+            paintReplyBar();
+            append(message);
+            refreshConversations();
+            close();
+            toast(t('messages.attachmentSent'), 'success');
+          } catch (error) {
+            if (error.name !== 'AbortError') status.textContent = error.message || t('messages.uploadFailed');
+            send.disabled = false;
+            cancel.disabled = false;
+          } finally {
+            busy = false;
+            controller = null;
+          }
+        });
+        cancel.addEventListener('click', () => { controller?.abort(); close(); });
+        box.appendChild(el('div', { class: 'modal-actions' }, cancel, send));
+      }, { onClose: () => URL.revokeObjectURL(url) });
+    }
+
+    function openVoicePreview(recording) {
+      openRecordedPreview(recording, 'voice');
+    }
+
+    /* ---- video message ------------------------------------------------ */
+
+    function openVideoMessage() {
+      const recorder = new VideoRecorder();
+      let resultUrl = null;
+      openModal((box, close) => {
+        const video = el('video', { class: 'recorder-video', playsInline: true, muted: true });
+        const status = el('p', { class: 'attach-status', text: t('messages.videoHint') });
+        const timer = el('span', { class: 'record-time', text: '0:00' });
+        const switchBtn = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.switchCamera'), title: t('messages.switchCamera') }, icon('switchCamera', 'sm'));
+        const recordBtn = el('button', { class: 'btn btn-primary', type: 'button', disabled: true }, icon('camera', 'sm'), t('messages.startRecording'));
+        const cancel = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+        let recording = false;
+        let result = null;
+        let timerId = 0;
+        let tick = 0;
+        let ready = false;
+        let previewActions = null;
+
+        const paintControls = () => {
+          switchBtn.disabled = recording || !ready;
+          recordBtn.disabled = !ready;
+          recordBtn.replaceChildren(
+            icon(recording ? 'stop' : 'camera', 'sm'),
+            recording ? t('messages.stopRecording') : t('messages.startRecording'),
+          );
+          recordBtn.classList.toggle('btn-danger', recording);
+          recordBtn.classList.toggle('btn-primary', !recording);
+        };
+
+        const begin = async () => {
+          ready = false;
+          paintControls();
+          status.textContent = t('messages.videoHint');
+          try {
+            await recorder.start(video);
+            ready = true;
+            status.textContent = t('messages.videoHint');
+          } catch (error) {
+            status.textContent = error.code === 'denied' ? t('messages.cameraDenied') : t('messages.cameraUnsupported');
+          }
+          paintControls();
+        };
+
+        const stop = async () => {
+          if (!recording) return;
+          recording = false;
+          clearInterval(timerId);
+          const recorded = await recorder.stop();
+          if (!recorded) { paintControls(); return; }
+          result = recorded;
+          resultUrl = URL.createObjectURL(recorded.blob);
+          video.srcObject = null;
+          video.src = resultUrl;
+          video.controls = true;
+          video.muted = false;
+          status.textContent = `${t('messages.preview')} · ${formatDuration(recorded.duration)}`;
+          switchBtn.style.display = 'none';
+          recordBtn.style.display = 'none';
+          timer.style.display = 'none';
+          const retry = el('button', { class: 'btn btn-ghost', type: 'button' }, icon('retry', 'sm'), t('messages.retry'));
+          const send = el('button', { class: 'btn btn-primary', type: 'button' }, icon('send', 'sm'), t('messages.sendRecording'));
+          if (!previewActions) {
+            previewActions = el('div', { class: 'modal-actions' });
+            box.appendChild(previewActions);
+          }
+          clear(previewActions);
+          previewActions.append(retry, send);
+          retry.addEventListener('click', async () => {
+            if (resultUrl) URL.revokeObjectURL(resultUrl);
+            resultUrl = null;
+            result = null;
+            video.removeAttribute('src');
+            video.controls = false;
+            video.muted = true;
+            video.load();
+            clear(previewActions);
+            switchBtn.style.display = '';
+            recordBtn.style.display = '';
+            timer.style.display = '';
+            await begin();
+          });
+          send.addEventListener('click', () => {
+            if (result) openRecordedPreview(result, 'videoNote');
+            close();
+          });
+        };
+
+        recordBtn.addEventListener('click', async () => {
+          if (!ready) return;
+          if (!recording) {
+            recorder.startRecording();
+            recording = true;
+            tick = 0;
+            timer.style.display = '';
+            timer.textContent = '0:00';
+            timerId = setInterval(() => {
+              tick = recorder.elapsed();
+              timer.textContent = formatDuration(tick);
+              if (tick >= 60) stop();
+            }, 200);
+            paintControls();
+          } else {
+            await stop();
+          }
+        });
+        switchBtn.addEventListener('click', async () => {
+          status.textContent = t('messages.videoHint');
+          try { await recorder.flip(video); } catch { status.textContent = t('messages.cameraUnsupported'); }
+        });
+        cancel.addEventListener('click', () => { recorder.cancel(); close(); });
+
+        box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('messages.videoNote') })));
+        box.appendChild(el('div', { class: 'recorder-stage' }, video, el('div', { class: 'recorder-timer' }, timer)));
+        box.append(status, el('div', { class: 'modal-actions' }, cancel, switchBtn, recordBtn));
+        begin();
+      }, { onClose: () => {
+        recorder.cancel();
+        URL.revokeObjectURL(resultUrl || '');
+      } });
+    }
+
+    /* ---- attach menu -------------------------------------------------- */
+
+    function openAttachMenu() {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('messages.attach') })));
+        const sheet = el('div', { class: 'sheet' });
+        const item = (label, iconName, onClick) => el('button', {
+          class: 'sheet-item', type: 'button', onClick: () => { close(); onClick(); },
+        }, icon(iconName, 'sm'), el('span', { text: label }));
+        sheet.append(
+          item(t('messages.photo'), 'image', () => pickFile('image')),
+          item(t('messages.video'), 'video', () => pickFile('video')),
+          item(t('messages.audio'), 'music', () => pickFile('audio')),
+          item(t('messages.document'), 'file', () => pickFile('file')),
+          item(t('messages.videoNote'), 'camera', () => openVideoMessage()),
+        );
+        box.appendChild(sheet);
+      });
+    }
+
+    /* ---- composer ----------------------------------------------------- */
+
+    const attachBtn = el('button', {
+      class: 'icon-btn plain composer-tool', type: 'button',
+      'aria-label': t('messages.attach'), title: t('messages.attach'),
+      onClick: openAttachMenu,
+    }, icon('paperclip', 'sm'));
+
+    const micBtn = el('button', {
+      class: 'icon-btn plain composer-tool composer-mic', type: 'button',
+      'aria-label': t('messages.recordVoice'), title: t('messages.holdToRecord'),
+    }, icon('mic', 'sm'));
+
+    const videoBtn = el('button', {
+      class: 'icon-btn plain composer-tool composer-camera', type: 'button',
+      'aria-label': t('messages.videoNote'), title: t('messages.videoHint'),
+      onClick: openVideoMessage,
+    }, icon('camera', 'sm'));
+
+    micBtn.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      // While recording, a tap on the mic stops and previews the note.
+      if (voice) { stopVoice(); return; }
+      if (voiceStarting) return;
+      releaseWhileStarting = false;
+      pendingLock = false;
+      pressStartedAt = Date.now();
+      startVoice();
+      const onUp = () => {
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        const quick = Date.now() - pressStartedAt < 350;
+        if (voiceStarting) {
+          // Released before the mic was ready: remember what to do next.
+          if (quick) pendingLock = true;
+          else releaseWhileStarting = true;
+          return;
+        }
+        if (voiceLocked) return;
+        // A quick tap starts hands-free recording; a hold and release sends.
+        if (quick) lockVoice(true);
+        else stopVoice();
+      };
+      window.addEventListener('pointerup', onUp, { once: true });
+      window.addEventListener('pointercancel', onUp, { once: true });
+    });
+    micBtn.addEventListener('contextmenu', (event) => event.preventDefault());
+
     const form = el('form', { class: 'chat-form' },
+      attachBtn,
+      micBtn,
+      videoBtn,
       input,
-      el('button', { class: 'btn btn-primary', type: 'submit', 'aria-label': t('messages.send') }, icon('send', 'sm')),
+      el('button', { class: 'btn btn-primary send-btn', type: 'submit', 'aria-label': t('messages.send') }, icon('send', 'sm')),
     );
     input.addEventListener('input', () => { onInputChange(); grow(); });
     input.addEventListener('blur', stopTypingSignal);
@@ -676,7 +1407,10 @@ export async function renderMessages(mount, { id } = {}) {
       input.disabled = true;
       const replyTarget = repliedTo;
       try {
-        const { message } = await api.sendMessage(targetId, body, replyTarget ? replyTarget.id : undefined);
+        const { message } = await api.sendMessage(targetId, {
+          body,
+          replyTo: replyTarget ? replyTarget.id : undefined,
+        });
         repliedTo = null;
         paintReplyBar();
         append(message);
@@ -692,7 +1426,7 @@ export async function renderMessages(mount, { id } = {}) {
       }
     });
 
-    const footer = el('div', { class: 'chat-footer' }, replyBar, selectBar, form);
+    const footer = el('div', { class: 'chat-footer' }, recordBar, replyBar, selectBar, form);
     const chatBox = el('div', { class: 'chat frame' });
     chatBox.append(head, pinnedBox, bubbles, footer);
     chatPanel.appendChild(chatBox);

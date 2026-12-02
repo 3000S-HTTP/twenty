@@ -1,5 +1,5 @@
 import { join, basename } from 'node:path';
-import { writeFileSync, unlinkSync } from 'node:fs';
+import { writeFileSync, unlinkSync, statSync } from 'node:fs';
 import {
   HttpError,
   USERNAME_RE,
@@ -24,6 +24,8 @@ const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5_000_000; // Songs are stored as files on the dev server.
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // Hard cap for every Direct attachment.
+const ATTACHMENT_KINDS = new Set(['image', 'video', 'audio', 'voice', 'videoNote', 'file']);
 const MAX_CAROUSEL_IMAGES = 10;
 const MAX_PRONOUN_LENGTH = 24;
 const MAX_PROFILE_LINK_LENGTH = 300;
@@ -211,7 +213,8 @@ function listPinned(conversationId) {
   return db
     .prepare(
       `SELECT pm.message_id, pm.pinned_by, pm.created_at AS pinned_at,
-              m.sender_id, m.body, m.created_at, u.username, u.display_name, u.deleted_at
+              m.sender_id, m.body, m.created_at, u.username, u.display_name, u.deleted_at,
+              (SELECT a.kind FROM message_attachments a WHERE a.message_id = m.id) AS attachment_kind
          FROM pinned_messages pm
          JOIN messages m ON m.id = pm.message_id
          JOIN users u ON u.id = m.sender_id
@@ -224,6 +227,7 @@ function listPinned(conversationId) {
       messageId: row.message_id,
       senderId: row.sender_id,
       body: row.body,
+      attachmentKind: row.attachment_kind || null,
       createdAt: row.created_at,
       pinnedAt: row.pinned_at,
       pinnedBy: row.pinned_by,
@@ -281,6 +285,8 @@ const CONV_SELECT = `
     (SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = u.id) AS other_last_read_at,
     (SELECT typing_until FROM typing t WHERE t.conversation_id = c.id AND t.user_id = u.id) AS other_typing_until,
     (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+    (SELECT a.kind FROM message_attachments a WHERE a.message_id =
+       (SELECT m.id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1)) AS last_kind,
     (SELECT sender_id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at,
     (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> ?
@@ -290,6 +296,134 @@ const CONV_SELECT = `
 `;
 
 const CONV_PARAMS = (viewerId) => [viewerId, viewerId, viewerId, viewerId];
+
+/* ------------------------------------------------------------------ */
+/* Direct-message attachments                                          */
+/* ------------------------------------------------------------------ */
+
+const IMAGE_MIME = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+const AUDIO_MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', webm: 'audio/webm', aac: 'audio/aac' };
+const VIDEO_MIME = { mp4: 'video/mp4', webm: 'video/webm', webmv: 'video/webm', ogv: 'video/ogg', avi: 'video/x-msvideo' };
+
+/** Sniff a video container from magic bytes. */
+function detectVideo(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf.slice(4, 8).toString('ascii') === 'ftyp') return 'mp4';
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
+  if (buf.slice(0, 4).toString('ascii') === 'OggS') return 'ogv';
+  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'AVI ') return 'avi';
+  return null;
+}
+
+/** Keep a human file name safe for display/storage: no path separators. */
+function safeFileName(value) {
+  const text = String(value || '')
+    .replace(/[\u0000-\u001f\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.slice(0, 160);
+}
+
+function extOf(name) {
+  const match = /\.([A-Za-z0-9]{1,8})$/.exec(String(name || ''));
+  return match ? match[1].toLowerCase() : '';
+}
+
+/** Pick an extension + MIME from the real bytes, never from the client's word.
+ *  Returns null when the declared kind and the payload disagree. */
+function sniffAttachment(kind, buffer, name) {
+  if (kind === 'image') {
+    const ext = detectImage(buffer);
+    return ext ? { ext, mime: IMAGE_MIME[ext] } : null;
+  }
+  if (kind === 'video' || kind === 'videoNote') {
+    const ext = detectVideo(buffer);
+    return ext ? { ext, mime: VIDEO_MIME[ext] } : null;
+  }
+  if (kind === 'audio' || kind === 'voice') {
+    const ext = detectAudio(buffer);
+    return ext ? { ext, mime: AUDIO_MIME[ext] } : null;
+  }
+  // Anything else is a document. It is always served as a binary download, so
+  // an uploaded HTML/SVG file can never execute in our origin.
+  const ext = extOf(name) || 'bin';
+  return { ext, mime: 'application/octet-stream' };
+}
+
+/** One query for a whole page of messages, keyed by message id. */
+function attachmentsForMessages(ids) {
+  const map = new Map();
+  if (!ids.length) return map;
+  const marks = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare(`SELECT * FROM message_attachments WHERE message_id IN (${marks})`)
+    .all(...ids);
+  for (const row of rows) map.set(row.message_id, row);
+  return map;
+}
+
+function attachmentView(row) {
+  if (!row) return null;
+  return {
+    kind: row.kind,
+    url: `/img/${row.key}`,
+    mime: row.mime,
+    name: row.name || '',
+    size: Number(row.size) || 0,
+    width: row.width ? Number(row.width) : null,
+    height: row.height ? Number(row.height) : null,
+    duration: row.duration ? Number(row.duration) : null,
+    thumb: row.thumb ? `/img/${row.thumb}` : null,
+  };
+}
+
+/** Validate the client's attachment reference against what really exists on
+ *  disk, and re-derive the size so a lie about it can never slip through. */
+function normalizeAttachment(input) {
+  if (!input || typeof input !== 'object') return null;
+  const key = String(input.key || '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{3,150}$/.test(key)) return null;
+  const kind = ATTACHMENT_KINDS.has(input.kind) ? input.kind : 'file';
+  let size = 0;
+  try {
+    const stat = statSync(join(UPLOAD_DIR, basename(key)));
+    if (!stat.isFile()) return null;
+    size = stat.size;
+  } catch {
+    return null;
+  }
+  if (!size || size > MAX_ATTACHMENT_BYTES) return null;
+  const ext = extOf(key);
+  const mime = kind === 'file'
+    ? 'application/octet-stream'
+    : (IMAGE_MIME[ext] || AUDIO_MIME[ext] || VIDEO_MIME[ext] || 'application/octet-stream');
+  const dimension = (value) => {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 && number < 100000 ? Math.round(number) : null;
+  };
+  const duration = (() => {
+    const number = Number(input.duration);
+    return Number.isFinite(number) && number > 0 && number < 86400 ? Math.round(number) : null;
+  })();
+  return {
+    kind,
+    key,
+    mime,
+    name: safeFileName(input.name),
+    size,
+    width: dimension(input.width),
+    height: dimension(input.height),
+    duration,
+  };
+}
+
+function saveAttachment(buffer, ext, kind) {
+  // local dev serves by extension, so give WebM video its own alias
+  const suffix = (kind === 'video' || kind === 'videoNote') && ext === 'webm' ? 'webmv' : ext;
+  const key = `dm_${randomToken(8)}.${suffix}`;
+  writeFileSync(join(UPLOAD_DIR, key), buffer);
+  return key;
+}
 
 function conversationView(row, viewerId) {
   const receiptsOn = row.other_read_receipts === undefined || row.other_read_receipts === null
@@ -306,8 +440,8 @@ function conversationView(row, viewerId) {
       isCreator: !!row.is_creator,
       deleted: !!row.deleted_at,
     },
-    lastMessage: row.last_body
-      ? { body: row.last_body, createdAt: row.last_at, mine: row.last_sender === viewerId }
+    lastMessage: row.last_body || row.last_kind
+      ? { body: row.last_body || '', kind: row.last_kind || null, createdAt: row.last_at, mine: row.last_sender === viewerId }
       : null,
     unread: Number(row.unread) || 0,
     // "Seen" is only revealed when the other person shares read receipts.
@@ -324,16 +458,18 @@ function conversationById(id, viewerId) {
   return row ? conversationView(row, viewerId) : null;
 }
 
-const messageView = (row, viewerId, reactions = emptyReactions()) => ({
+const messageView = (row, viewerId, reactions = emptyReactions(), attachment = null) => ({
   id: row.id,
   conversationId: row.conversation_id,
   senderId: row.sender_id,
   body: row.body,
   replyToId: row.reply_to_id || null,
   editedAt: row.edited_at || null,
+  forwardedFrom: row.forwarded_from || '',
   createdAt: row.created_at,
   mine: row.sender_id === viewerId,
   reactions,
+  attachment: attachmentView(attachment),
 });
 
 /* ------------------------------------------------------------------ */
@@ -1511,9 +1647,15 @@ function listMessages(req, res, { user, params, url }) {
   }
 
   const reactions = reactionsForMessages(rows.map((r) => r.id), user.id);
+  const attachments = attachmentsForMessages(rows.map((r) => r.id));
   json(res, 200, {
     conversation: conv,
-    messages: rows.map((r) => messageView(r, user.id, reactions.get(r.id) || emptyReactions())),
+    messages: rows.map((r) => messageView(
+      r,
+      user.id,
+      reactions.get(r.id) || emptyReactions(),
+      attachments.get(r.id) || null,
+    )),
     pinned: listPinned(id),
     nextBefore,
   });
@@ -1527,7 +1669,10 @@ async function sendMessage(req, res, { user, params }) {
   if (!conv) throw new HttpError(404, 'Conversation not found.');
   const body = await readJson(req);
   const text = clampText(body.body, 2000);
-  if (!text) throw new HttpError(400, 'A message cannot be empty.');
+  const attachment = normalizeAttachment(body.attachment);
+  if (body.attachment && !attachment) throw new HttpError(400, 'That attachment is no longer available.');
+  if (!text && !attachment) throw new HttpError(400, 'A message cannot be empty.');
+  const forwardedFrom = clampText(body.forwardedFrom, 60);
   let replyTo = null;
   const replyToId = toStringId(body.replyTo);
   if (replyToId) {
@@ -1535,11 +1680,38 @@ async function sendMessage(req, res, { user, params }) {
     if (target) replyTo = target.id;
   }
   const result = db
-    .prepare('INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(id, user.id, text, replyTo, now());
+    .prepare(
+      `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(id, user.id, text, replyTo, forwardedFrom, now());
+  const messageId = Number(result.lastInsertRowid);
+  let attachmentRow = null;
+  if (attachment) {
+    db.prepare(
+      `INSERT INTO message_attachments
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      messageId,
+      attachment.kind,
+      attachment.key,
+      attachment.mime,
+      attachment.name,
+      attachment.size,
+      attachment.width,
+      attachment.height,
+      attachment.duration,
+      null,
+      now(),
+    );
+    attachmentRow = db.prepare('SELECT * FROM message_attachments WHERE message_id = ?').get(messageId);
+  }
   const message = messageView(
-    db.prepare('SELECT * FROM messages WHERE id = ?').get(Number(result.lastInsertRowid)),
+    db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId),
     user.id,
+    emptyReactions(),
+    attachmentRow,
   );
   db.prepare('UPDATE conversations SET last_message_at = ? WHERE id = ?').run(message.createdAt, id);
   db.prepare(
@@ -1556,6 +1728,68 @@ async function sendMessage(req, res, { user, params }) {
   });
 
   json(res, 201, { message });
+}
+
+/** Read an upload body while still draining it, so an oversized request gets a
+ *  clean 413 instead of a reset socket. */
+function readUploadBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve({ buffer: Buffer.concat(chunks), tooLarge, size }));
+    req.on('error', reject);
+  });
+}
+
+/** Store one Direct attachment. The bytes are validated by magic number and a
+ *  15 MB ceiling before anything is written; the returned key is what the
+ *  send-message call then references. */
+async function uploadAttachment(req, res, { user }) {
+  const declared = String(req.headers['x-file-kind'] || '').trim();
+  const kind = ATTACHMENT_KINDS.has(declared) ? declared : '';
+  if (!kind) throw new HttpError(400, 'Unknown attachment type.');
+  const name = safeFileName(
+    (() => {
+      try {
+        return decodeURIComponent(String(req.headers['x-file-name'] || ''));
+      } catch {
+        return String(req.headers['x-file-name'] || '');
+      }
+    })(),
+  );
+  const { buffer: raw, tooLarge } = await readUploadBody(req, MAX_ATTACHMENT_BYTES);
+  if (tooLarge || raw.length > MAX_ATTACHMENT_BYTES) {
+    throw new HttpError(413, 'Attachments must be 15 MB or smaller.');
+  }
+  if (!raw.length) throw new HttpError(400, 'The file is empty.');
+  const sniffed = sniffAttachment(kind, raw, name);
+  if (!sniffed) {
+    const expected = kind === 'image'
+      ? 'JPG, PNG, GIF or WEBP image'
+      : kind === 'video' || kind === 'videoNote'
+        ? 'MP4, WEBM, OGG or MOV video'
+        : 'MP3, M4A, OGG, WAV, WEBM or AAC audio';
+    throw new HttpError(400, `Please choose a valid ${expected}.`);
+  }
+  const key = saveAttachment(raw, sniffed.ext, kind);
+  json(res, 201, {
+    key,
+    url: `/img/${key}`,
+    mime: sniffed.mime,
+    size: raw.length,
+    name,
+    kind,
+  });
 }
 
 function markRead(req, res, { user, params }) {
@@ -1710,9 +1944,34 @@ async function editMessage(req, res, { user, params }) {
   if (!text) throw new HttpError(400, 'A message cannot be empty.');
   db.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(text, now(), id);
   const reactions = reactionsForMessages([Number(id)], user.id).get(Number(id)) || emptyReactions();
+  const attachment = db.prepare('SELECT * FROM message_attachments WHERE message_id = ?').get(id) || null;
   json(res, 200, {
-    message: messageView(db.prepare('SELECT * FROM messages WHERE id = ?').get(id), user.id, reactions),
+    message: messageView(
+      db.prepare('SELECT * FROM messages WHERE id = ?').get(id),
+      user.id,
+      reactions,
+      attachment,
+    ),
   });
+}
+
+/** Collected upload keys for messages about to be deleted. */
+function attachmentKeysForMessages(ids) {
+  if (!ids.length) return [];
+  const marks = ids.map(() => '?').join(',');
+  return db
+    .prepare(`SELECT key FROM message_attachments WHERE message_id IN (${marks})`)
+    .all(...ids)
+    .map((row) => row.key);
+}
+
+/** Delete each upload only when no remaining message still references it, so
+ *  a forwarded copy keeps working after the original is removed. */
+function cleanupUploads(keys) {
+  for (const key of new Set(keys)) {
+    const used = db.prepare('SELECT 1 FROM message_attachments WHERE key = ? LIMIT 1').get(key);
+    if (!used) removeUpload(key);
+  }
 }
 
 function deleteMessage(req, res, { user, params }) {
@@ -1720,7 +1979,9 @@ function deleteMessage(req, res, { user, params }) {
   const row = db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
   if (!row) throw new HttpError(404, 'That message is gone.');
   if (row.sender_id !== user.id) throw new HttpError(403, 'That is not your message.');
+  const keys = attachmentKeysForMessages([Number(id)]);
   db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  cleanupUploads(keys);
   touchConversation(row.conversation_id);
   json(res, 200, { ok: true });
 }
@@ -1736,7 +1997,9 @@ async function deleteMessages(req, res, { user }) {
   const mine = rows.filter((row) => row.sender_id === user.id);
   if (!mine.length) throw new HttpError(403, 'You can only delete your own messages.');
   const ownIds = mine.map((row) => row.id);
+  const keys = attachmentKeysForMessages(ownIds);
   db.prepare(`DELETE FROM messages WHERE id IN (${ownIds.map(() => '?').join(',')})`).run(...ownIds);
+  cleanupUploads(keys);
   for (const conversationId of new Set(mine.map((row) => row.conversation_id))) touchConversation(conversationId);
   json(res, 200, { deleted: ownIds });
 }
@@ -1747,7 +2010,15 @@ function deleteConversation(req, res, { user, params }) {
     .prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
     .get(id, user.id, user.id);
   if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const attachments = db
+    .prepare(
+      `SELECT a.key FROM message_attachments a
+       JOIN messages m ON m.id = a.message_id
+       WHERE m.conversation_id = ?`,
+    )
+    .all(id);
   db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
+  cleanupUploads(attachments.map((row) => row.key));
   db.prepare('DELETE FROM reads WHERE conversation_id = ?').run(id);
   db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
   json(res, 200, { ok: true });
@@ -1801,6 +2072,7 @@ const routes = [
   ['POST', /^\/api\/songs$/, true, createSong],
   ['DELETE', /^\/api\/songs\/(\d+)$/, true, deleteSong],
   ['GET', /^\/api\/conversations$/, true, listConversations],
+  ['POST', /^\/api\/uploads$/, true, uploadAttachment],
   ['POST', /^\/api\/conversations$/, true, openConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)$/, true, deleteConversation],
   ['GET', /^\/api\/conversations\/(\d+)\/messages$/, true, listMessages],

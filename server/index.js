@@ -29,6 +29,15 @@ const MIME = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webmv': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.avi': 'video/x-msvideo',
+  '.pdf': 'application/pdf',
+  '.zip': 'application/zip',
+  '.bin': 'application/octet-stream',
 };
 
 const SECURITY_HEADERS = {
@@ -38,13 +47,41 @@ const SECURITY_HEADERS = {
   'permissions-policy': 'geolocation=(), microphone=(), camera=()',
 };
 
-async function serveFile(res, filePath, { immutable = false } = {}) {
+async function serveFile(res, filePath, { immutable = false, range = '' } = {}) {
   try {
     const data = await readFile(filePath);
     const ext = extname(filePath).toLowerCase();
+    const type = MIME[ext] || 'application/octet-stream';
+    const total = data.length;
+    const match = /^bytes=(\d*)-(\d*)$/.exec(String(range || '').trim());
+    if (match) {
+      let start;
+      let end;
+      if (!match[1] && match[2]) {
+        start = Math.max(0, total - Number(match[2]));
+        end = total - 1;
+      } else {
+        start = Number(match[1] || 0);
+        end = match[2] ? Number(match[2]) : total - 1;
+      }
+      if (start <= end && start < total) {
+        end = Math.min(end, total - 1);
+        res.writeHead(206, {
+          'content-type': type,
+          'content-length': end - start + 1,
+          'content-range': `bytes ${start}-${end}/${total}`,
+          'accept-ranges': 'bytes',
+          'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+          ...SECURITY_HEADERS,
+        });
+        res.end(data.subarray(start, end + 1));
+        return true;
+      }
+    }
     res.writeHead(200, {
-      'content-type': MIME[ext] || 'application/octet-stream',
-      'content-length': data.length,
+      'content-type': type,
+      'content-length': total,
+      'accept-ranges': 'bytes',
       'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
       ...SECURITY_HEADERS,
     });
@@ -70,7 +107,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname.startsWith('/img/')) {
       const name = decodeURIComponent(url.pathname.slice('/img/'.length));
       const filePath = join(UPLOAD_DIR, name);
-      if (!withinDir(UPLOAD_DIR, filePath) || !(await serveFile(res, filePath, { immutable: true }))) {
+      if (!withinDir(UPLOAD_DIR, filePath) || !(await serveFile(res, filePath, { immutable: true, range: req.headers.range }))) {
         res.writeHead(404, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
         res.end('Not found');
       }
