@@ -31,7 +31,7 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
 /* Bump this when shipping user-visible changes: each version shows the
    "What's new" popup once, on the next visit. */
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
@@ -169,6 +169,9 @@ async function route() {
   const { path, parts, query } = parseHash();
   currentPath = path;
   clearRouteBindings();
+  // Views opt into a locked, full-height layout themselves; start clean so a
+  // previous conversation can never leak that state into another route.
+  document.body.classList.remove('chat-open');
 
   if (!state.user) {
     clear(app);
@@ -231,14 +234,14 @@ function maybeShowWhatsNew() {
     ));
     box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead') }));
     const items = [
-      ['theme', t('whatsNew.item1')],
-      ['link', t('whatsNew.item2')],
-      ['people', t('whatsNew.item3')],
-      ['languages', t('whatsNew.item4')],
-      ['volumeOff', t('whatsNew.item5')],
-      ['close', t('whatsNew.item6')],
-      ['heart', t('whatsNew.item7')],
-      ['gear', t('whatsNew.item8')],
+      ['repost', t('whatsNew.item1')],
+      ['reply', t('whatsNew.item2')],
+      ['heart', t('whatsNew.item3')],
+      ['check', t('whatsNew.item4')],
+      ['chat', t('whatsNew.item5')],
+      ['pin', t('whatsNew.item6')],
+      ['link', t('whatsNew.item7')],
+      ['lock', t('whatsNew.item8')],
     ];
     box.appendChild(el('ul', { class: 'whatsnew-list' },
       ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),

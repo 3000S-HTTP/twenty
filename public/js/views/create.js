@@ -43,7 +43,7 @@ export async function renderCreate(mount) {
     fileInput.value = '';
   });
 
-  const caption = el('textarea', { maxlength: '500', placeholder: t('create.captionPlaceholder') });
+  const caption = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '500', placeholder: t('create.captionPlaceholder') });
   const photoShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button', disabled: true }, icon('send', 'sm'), t('create.share'));
   const photoCancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
   photoCancelBtn.addEventListener('click', () => {
@@ -82,7 +82,7 @@ export async function renderCreate(mount) {
   });
 
   /* ---- note mode ---- */
-  const noteInput = el('textarea', { class: 'note-input', maxlength: '280', placeholder: t('create.notePlaceholder') });
+  const noteInput = el('textarea', { class: 'note-input content-input', dir: 'auto', maxlength: '280', placeholder: t('create.notePlaceholder') });
   const noteCount = el('span', { class: 'note-count' });
   const noteError = el('div');
   const noteShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button', disabled: true }, icon('send', 'sm'), t('action.post'));
@@ -154,7 +154,10 @@ export async function renderCreate(mount) {
       ),
       editor,
       fileInput,
-      el('div', { class: 'field mt' }, el('label', { text: t('create.caption') }), caption),
+      el('div', { class: 'field mt' },
+        el('label', { text: t('create.caption') }),
+        caption,
+      ),
       errorBox,
       progressWrap,
       el('div', { class: 'row wrap' }, photoShareBtn, photoCancelBtn),

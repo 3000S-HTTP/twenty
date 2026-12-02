@@ -22,6 +22,12 @@ const AUDIO_PART_BYTES = 1_500_000;
 const MAX_CAROUSEL_IMAGES = 10;
 const MAX_PRONOUN_LENGTH = 24;
 const MAX_PROFILE_LINK_LENGTH = 300;
+const MAX_NOTE_LENGTH = 280;
+const MAX_PINNED = 5;
+
+/** Direct-message reaction set. Kept separate from post/comment likes, and
+ *  never includes the retired "smile". */
+const MESSAGE_REACTIONS = ['heart', 'star', 'sparkle', 'thumbsUp'];
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -190,6 +196,13 @@ function publicUser(row, viewerId) {
     isMe: viewerId === row.id,
     isCreator: !!row.is_creator,
     deleted: !!row.deleted_at,
+    // Privacy toggles are only ever exposed to their owner.
+    ...(viewerId === row.id ? {
+      readReceipts: row.read_receipts === undefined || row.read_receipts === null
+        ? true : !!Number(row.read_receipts),
+      typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
+        ? true : !!Number(row.typing_indicators),
+    } : {}),
   };
 }
 
@@ -256,6 +269,9 @@ function postView(row) {
     likeCount: Number(row.like_count) || 0,
     commentCount: Number(row.comment_count) || 0,
     liked: !!row.liked,
+    reposted: row.viewer_repost_note !== null && row.viewer_repost_note !== undefined,
+    repostNote: row.viewer_repost_note || '',
+    repostCount: Number(row.repost_count) || 0,
   };
 }
 
@@ -269,21 +285,123 @@ function songView(row) {
   };
 }
 
+/** A repost as it appears in a feed or profile. */
+function repostView(row) {
+  return {
+    kind: 'repost',
+    repostId: row.repost_id,
+    note: row.repost_note || '',
+    repostedAt: row.repost_at,
+    reposter: {
+      id: row.reposter_id,
+      username: row.reposter_username,
+      displayName: row.reposter_deleted_at ? '' : row.reposter_display_name || row.reposter_username,
+      avatar: row.reposter_deleted_at ? null : mediaUrl(row.reposter_avatar),
+      isCreator: !!row.reposter_is_creator,
+      deleted: !!row.reposter_deleted_at,
+    },
+    post: postView(row),
+  };
+}
+
+/** Reaction summaries for a set of messages, one query for the whole page. */
+async function reactionsForMessages(env, ids, viewerId) {
+  const map = new Map();
+  if (!ids.length) return map;
+  const marks = ids.map(() => '?').join(',');
+  const rows = await env.DB.prepare(
+    `SELECT message_id, user_id, reaction FROM message_reactions WHERE message_id IN (${marks})`,
+  )
+    .bind(...ids)
+    .all();
+  for (const row of rows.results || []) {
+    let entry = map.get(row.message_id);
+    if (!entry) {
+      entry = { counts: {}, mine: null, total: 0 };
+      map.set(row.message_id, entry);
+    }
+    entry.counts[row.reaction] = (entry.counts[row.reaction] || 0) + 1;
+    entry.total += 1;
+    if (row.user_id === viewerId) entry.mine = row.reaction;
+  }
+  return map;
+}
+
+const emptyReactions = () => ({ counts: {}, mine: null, total: 0 });
+
+/** The pinned messages for a conversation, newest first (max MAX_PINNED). */
+async function listPinned(env, conversationId) {
+  const rows = await env.DB.prepare(
+    `SELECT pm.message_id, pm.pinned_by, pm.created_at AS pinned_at,
+            m.sender_id, m.body, m.created_at, u.username, u.display_name, u.deleted_at
+       FROM pinned_messages pm
+       JOIN messages m ON m.id = pm.message_id
+       JOIN users u ON u.id = m.sender_id
+      WHERE pm.conversation_id = ? AND m.conversation_id = ?
+      ORDER BY pm.created_at DESC
+      LIMIT ?`,
+  )
+    .bind(conversationId, conversationId, MAX_PINNED)
+    .all();
+  return (rows.results || []).map((row) => ({
+    messageId: row.message_id,
+    senderId: row.sender_id,
+    body: row.body,
+    createdAt: row.created_at,
+    pinnedAt: row.pinned_at,
+    pinnedBy: row.pinned_by,
+    sender: {
+      id: row.sender_id,
+      username: row.username,
+      displayName: row.deleted_at ? '' : row.display_name || row.username,
+      deleted: !!row.deleted_at,
+    },
+  }));
+}
+
 const POST_SELECT = `
   SELECT p.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
+    (SELECT note FROM reposts rp2 WHERE rp2.post_id = p.id AND rp2.user_id = ?) AS viewer_repost_note,
+    (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
     (SELECT json_group_array(json_object(
         'image', pm.image, 'width', pm.width, 'height', pm.height, 'position', pm.position))
        FROM post_media pm WHERE pm.post_id = p.id) AS media_json
   FROM posts p JOIN users u ON u.id = p.user_id
 `;
 
+/* A repost joins the reshared post with the resharer. The two leading `?`
+   mirror POST_SELECT: the viewer id for `liked` and for `reposted`. */
+const REPOST_SELECT = `
+  SELECT r.id AS repost_id, r.note AS repost_note, r.created_at AS repost_at,
+    r.user_id AS reposter_id,
+    ru.username AS reposter_username, ru.display_name AS reposter_display_name,
+    ru.avatar AS reposter_avatar, ru.is_creator AS reposter_is_creator, ru.deleted_at AS reposter_deleted_at,
+    p.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+    (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
+    (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
+    EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
+    (SELECT note FROM reposts rp2 WHERE rp2.post_id = p.id AND rp2.user_id = ?) AS viewer_repost_note,
+    (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
+    (SELECT json_group_array(json_object(
+        'image', pm.image, 'width', pm.width, 'height', pm.height, 'position', pm.position))
+       FROM post_media pm WHERE pm.post_id = p.id) AS media_json
+  FROM reposts r
+  JOIN posts p ON p.id = r.post_id
+  JOIN users u ON u.id = p.user_id
+  JOIN users ru ON ru.id = r.user_id
+`;
+
 const CONV_SELECT = `
   SELECT c.id, c.last_message_at,
     CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
     u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+    u.read_receipts AS other_read_receipts,
+    u.typing_indicators AS other_typing_indicators,
+    (SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = u.id) AS other_last_read_at,
+    (SELECT typing_until FROM typing t WHERE t.conversation_id = c.id AND t.user_id = u.id) AS other_typing_until,
     (SELECT body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_body,
     (SELECT sender_id FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
     (SELECT created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_at,
@@ -296,6 +414,10 @@ const CONV_SELECT = `
 const convParams = (viewerId) => [viewerId, viewerId, viewerId, viewerId];
 
 function conversationView(row, viewerId) {
+  const receiptsOn = row.other_read_receipts === undefined || row.other_read_receipts === null
+    ? true : !!Number(row.other_read_receipts);
+  const typingOn = row.other_typing_indicators === undefined || row.other_typing_indicators === null
+    ? true : !!Number(row.other_typing_indicators);
   return {
     id: row.id,
     other: {
@@ -310,6 +432,9 @@ function conversationView(row, viewerId) {
       ? { body: row.last_body, createdAt: row.last_at, mine: row.last_sender === viewerId }
       : null,
     unread: Number(row.unread) || 0,
+    // "Seen" is only revealed when the other person shares read receipts.
+    otherLastReadAt: receiptsOn ? Number(row.other_last_read_at) || 0 : 0,
+    otherTyping: typingOn && row.other_typing_until ? Number(row.other_typing_until) > Date.now() : false,
     updatedAt: row.last_message_at,
   };
 }
@@ -321,7 +446,7 @@ async function conversationById(env, id, viewerId) {
   return row ? conversationView(row, viewerId) : null;
 }
 
-const messageView = (row, viewerId) => ({
+const messageView = (row, viewerId, reactions = emptyReactions()) => ({
   id: row.id,
   conversationId: row.conversation_id,
   senderId: row.sender_id,
@@ -330,6 +455,7 @@ const messageView = (row, viewerId) => ({
   editedAt: row.edited_at || null,
   createdAt: row.created_at,
   mine: row.sender_id === viewerId,
+  reactions,
 });
 
 /* ------------------------------------------------------------------ */
@@ -692,9 +818,13 @@ async function getProfile(_request, env, { user, params }) {
   if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
   const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC`)
-    .bind(viewer, target.id)
+    .bind(viewer, viewer, target.id)
     .all();
   const posts = (rows.results || []).map(postView);
+  const repostRows = await env.DB.prepare(`${REPOST_SELECT} WHERE r.user_id = ? ORDER BY r.id DESC LIMIT 60`)
+    .bind(viewer, viewer, target.id)
+    .all();
+  const reposts = (repostRows.results || []).map(repostView);
   const songRows = await env.DB.prepare('SELECT * FROM songs WHERE user_id = ? ORDER BY id DESC')
     .bind(target.id)
     .all();
@@ -709,6 +839,7 @@ async function getProfile(_request, env, { user, params }) {
     postCount: posts.length,
     friends: await friendCount(env, target.id),
     posts,
+    reposts,
     songs,
   });
 }
@@ -1053,37 +1184,102 @@ async function markNotificationsRead(_request, env, { user }) {
 }
 
 async function listPosts(_request, env, { user, url }) {
-  const before = toStringId(url.searchParams.get('before'));
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
 
-  // A signed-in viewer never sees posts from accounts they have muted. This
-  // is applied in the query so muted posts are not even counted or paged.
-  const muteClause = viewer ? 'p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)' : null;
-  let rows;
-  if (muteClause) {
-    rows = before
-      ? await env.DB.prepare(`${POST_SELECT} WHERE ${muteClause} AND p.id < ? ORDER BY p.id DESC LIMIT ?`)
-          .bind(viewer, viewer, before, limit)
-          .all()
-      : await env.DB.prepare(`${POST_SELECT} WHERE ${muteClause} ORDER BY p.id DESC LIMIT ?`)
-          .bind(viewer, viewer, limit)
-          .all();
-  } else {
-    rows = before
-      ? await env.DB.prepare(`${POST_SELECT} WHERE p.id < ? ORDER BY p.id DESC LIMIT ?`).bind(viewer, before, limit).all()
-      : await env.DB.prepare(`${POST_SELECT} ORDER BY p.id DESC LIMIT ?`).bind(viewer, limit).all();
+  // Cursor is opaque: "<created_at>:<row id>"; a bare number keeps older
+  // clients working.
+  const rawBefore = String(url.searchParams.get('before') || '').trim();
+  let cursorAt = null;
+  let cursorId = null;
+  if (rawBefore.includes(':')) {
+    const [at, id] = rawBefore.split(':');
+    cursorAt = Number(at) || 0;
+    cursorId = Number(id) || 0;
+  } else if (rawBefore) {
+    cursorId = Number(rawBefore) || 0;
   }
-  const posts = (rows.results || []).map(postView);
-  const nextBefore = posts.length === limit ? posts[posts.length - 1].id : null;
-  return json(200, { posts, nextBefore });
+  const cursorSql = (alias) => (cursorAt !== null
+    ? `(${alias}.created_at < ? OR (${alias}.created_at = ? AND ${alias}.id < ?))`
+    : (cursorId !== null ? `${alias}.id < ?` : ''));
+  const cursorParams = cursorAt !== null ? [cursorAt, cursorAt, cursorId] : (cursorId !== null ? [cursorId] : []);
+
+  // ---- posts ----
+  const postClauses = [];
+  const postParams = [viewer, viewer];
+  if (viewer) {
+    postClauses.push('p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
+    postParams.push(viewer);
+  }
+  const postCursor = cursorSql('p');
+  if (postCursor) { postClauses.push(postCursor); postParams.push(...cursorParams); }
+  const postWhere = postClauses.length ? `WHERE ${postClauses.join(' AND ')}` : '';
+  const postResult = await env.DB.prepare(`${POST_SELECT} ${postWhere} ORDER BY p.created_at DESC, p.id DESC LIMIT ?`)
+    .bind(...postParams, limit)
+    .all();
+
+  // ---- reposts (hidden when the viewer muted the resharer or the author) ----
+  const repostClauses = [];
+  const repostParams = [viewer, viewer];
+  if (viewer) {
+    repostClauses.push('r.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
+    repostParams.push(viewer);
+    repostClauses.push('p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
+    repostParams.push(viewer);
+  }
+  const repostCursor = cursorSql('r');
+  if (repostCursor) { repostClauses.push(repostCursor); repostParams.push(...cursorParams); }
+  const repostWhere = repostClauses.length ? `WHERE ${repostClauses.join(' AND ')}` : '';
+  const repostResult = await env.DB.prepare(`${REPOST_SELECT} ${repostWhere} ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
+    .bind(...repostParams, limit)
+    .all();
+
+  const items = [
+    ...(postResult.results || []).map((row) => ({ at: row.created_at, sortId: row.id, view: postView(row) })),
+    ...(repostResult.results || []).map((row) => ({ at: row.repost_at, sortId: row.repost_id, view: repostView(row) })),
+  ].sort((a, b) => b.at - a.at || b.sortId - a.sortId).slice(0, limit);
+
+  const last = items[items.length - 1];
+  const nextBefore = items.length === limit && last ? `${last.at}:${last.sortId}` : null;
+  return json(200, { posts: items.map((item) => item.view), nextBefore });
 }
 
 async function getPost(_request, env, { user, params }) {
   const id = toStringId(params.id);
-  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user ? user.id : null, id).first();
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
+    .bind(user ? user.id : null, user ? user.id : null, id)
+    .first();
   if (!row) throw new HttpError(404, 'That post is gone.');
   return json(200, { post: postView(row) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Reposts                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Reshare a post, or update the note on an existing reshare. Idempotent. */
+async function repostPost(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const body = await readJson(request);
+  const note = clampText(body.note, MAX_NOTE_LENGTH);
+  await env.DB.prepare(
+    `INSERT INTO reposts (post_id, user_id, note, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(post_id, user_id) DO UPDATE SET note = excluded.note`,
+  )
+    .bind(id, user.id, note, Date.now())
+    .run();
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM reposts WHERE post_id = ?').bind(id).first();
+  return json(200, { reposted: true, repostCount: Number(count.n) || 0, note });
+}
+
+/** Remove the viewer's own repost; never touches the original or others'. */
+async function unrepostPost(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  await env.DB.prepare('DELETE FROM reposts WHERE post_id = ? AND user_id = ?').bind(id, user.id).run();
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM reposts WHERE post_id = ?').bind(id).first();
+  return json(200, { reposted: false, repostCount: Number(count.n) || 0 });
 }
 
 async function createPost(request, env, { user }) {
@@ -1181,7 +1377,7 @@ async function createPost(request, env, { user }) {
     throw error;
   }
 
-  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, postId).first();
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, user.id, postId).first();
   return json(201, { post: postView(row) });
 }
 
@@ -1252,7 +1448,7 @@ async function updatePost(request, env, { user, params }) {
     for (const key of oldKeys) await removeUpload(env, key);
   }
 
-  const updated = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, id).first();
+  const updated = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, user.id, id).first();
   return json(200, { post: postView(updated) });
 }
 
@@ -1512,16 +1708,24 @@ async function listMessages(_request, env, { user, params, url }) {
     nextBefore = rows.results?.length === limit ? rows.results[0].id : null;
   }
 
-  await env.DB.prepare(
-    `INSERT INTO reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
-     ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
-  )
-    .bind(id, user.id, Date.now())
-    .run();
+  // Opening the conversation (an explicit fetch, not background polling) marks
+  // it read. Cloudflare has no SSE; seen state reaches the other person on
+  // their next poll via the conversation payload.
+  if (!since) {
+    await env.DB.prepare(
+      `INSERT INTO reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
+       ON CONFLICT(conversation_id, user_id) DO UPDATE SET last_read_at = excluded.last_read_at`,
+    )
+      .bind(id, user.id, Date.now())
+      .run();
+  }
 
+  const messageRows = rows.results || [];
+  const reactions = await reactionsForMessages(env, messageRows.map((r) => r.id), user.id);
   return json(200, {
     conversation: conv,
-    messages: (rows.results || []).map((r) => messageView(r, user.id)),
+    messages: messageRows.map((r) => messageView(r, user.id, reactions.get(r.id) || emptyReactions())),
+    pinned: await listPinned(env, id),
     nextBefore,
   });
 }
@@ -1556,6 +1760,8 @@ async function sendMessage(request, env, { user, params }) {
   )
     .bind(id, user.id, Date.now())
     .run();
+  // Sending automatically stops the typing indicator.
+  await env.DB.prepare('DELETE FROM typing WHERE conversation_id = ? AND user_id = ?').bind(id, user.id).run();
   return json(201, { message: messageView(row, user.id) });
 }
 
@@ -1571,7 +1777,119 @@ async function markRead(_request, env, { user, params }) {
   )
     .bind(id, user.id, Date.now())
     .run();
-  return json(200, { ok: true });
+  return json(200, { ok: true, lastReadAt: Date.now() });
+}
+
+/* ------------------------------------------------------------------ */
+/* Message reactions / typing / pins / privacy                         */
+/* ------------------------------------------------------------------ */
+
+async function reactToMessage(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const message = await env.DB.prepare('SELECT id, conversation_id FROM messages WHERE id = ?').bind(id).first();
+  if (!message) throw new HttpError(404, 'That message is gone.');
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(message.conversation_id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(403, 'Not part of this conversation.');
+
+  const body = await readJson(request);
+  const reaction = body && typeof body.reaction === 'string' ? body.reaction : '';
+  if (reaction && !MESSAGE_REACTIONS.includes(reaction)) {
+    throw new HttpError(400, 'Unknown reaction.');
+  }
+  if (reaction) {
+    await env.DB.prepare(
+      `INSERT INTO message_reactions (message_id, user_id, reaction, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(message_id, user_id) DO UPDATE SET reaction = excluded.reaction`,
+    )
+      .bind(id, user.id, reaction, Date.now())
+      .run();
+  } else {
+    await env.DB.prepare('DELETE FROM message_reactions WHERE message_id = ? AND user_id = ?').bind(id, user.id).run();
+  }
+  const summary = (await reactionsForMessages(env, [id], user.id)).get(id) || emptyReactions();
+  return json(200, { messageId: id, reactions: summary });
+}
+
+async function setTyping(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const body = await readJson(request);
+  const typing = !!(body && body.typing);
+  // Respect the user's privacy choice and never store any draft text.
+  if (Number(user.typing_indicators) === 0) return json(200, { ok: true, typing: false });
+  if (typing) {
+    await env.DB.prepare(
+      `INSERT INTO typing (conversation_id, user_id, typing_until) VALUES (?, ?, ?)
+       ON CONFLICT(conversation_id, user_id) DO UPDATE SET typing_until = excluded.typing_until`,
+    )
+      .bind(id, user.id, Date.now() + 6000)
+      .run();
+  } else {
+    await env.DB.prepare('DELETE FROM typing WHERE conversation_id = ? AND user_id = ?').bind(id, user.id).run();
+  }
+  return json(200, { ok: true, typing });
+}
+
+async function pinMessage(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const body = await readJson(request);
+  const messageId = toStringId(body.messageId);
+  const message = messageId
+    ? await env.DB.prepare('SELECT id FROM messages WHERE id = ? AND conversation_id = ?').bind(messageId, id).first()
+    : null;
+  if (!message) throw new HttpError(404, 'That message is gone.');
+  const existing = await env.DB.prepare(
+    'SELECT 1 AS x FROM pinned_messages WHERE conversation_id = ? AND message_id = ?',
+  )
+    .bind(id, messageId)
+    .first();
+  if (!existing) {
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE conversation_id = ?')
+      .bind(id)
+      .first();
+    if (Number(count.n) >= MAX_PINNED) throw new HttpError(400, 'You can pin up to 5 messages in a chat.');
+    await env.DB.prepare(
+      'INSERT INTO pinned_messages (conversation_id, message_id, pinned_by, created_at) VALUES (?, ?, ?, ?)',
+    )
+      .bind(id, messageId, user.id, Date.now())
+      .run();
+  }
+  return json(200, { pinned: await listPinned(env, id) });
+}
+
+async function unpinMessage(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const message = await env.DB.prepare('SELECT id, conversation_id FROM messages WHERE id = ?').bind(id).first();
+  if (!message) throw new HttpError(404, 'That message is gone.');
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(message.conversation_id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(403, 'Not part of this conversation.');
+  await env.DB.prepare('DELETE FROM pinned_messages WHERE conversation_id = ? AND message_id = ?')
+    .bind(message.conversation_id, id)
+    .run();
+  return json(200, { pinned: await listPinned(env, message.conversation_id) });
+}
+
+async function setPrivacy(request, env, { user }) {
+  const body = await readJson(request);
+  const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
+  const typingIndicators = typeof body.typingIndicators === 'boolean'
+    ? body.typingIndicators : Number(user.typing_indicators) !== 0;
+  await env.DB.prepare('UPDATE users SET read_receipts = ?, typing_indicators = ? WHERE id = ?')
+    .bind(readReceipts ? 1 : 0, typingIndicators ? 1 : 0, user.id)
+    .run();
+  if (!typingIndicators) await env.DB.prepare('DELETE FROM typing WHERE user_id = ?').bind(user.id).run();
+  return json(200, { user: publicUser(await userRow(env, user.id), user.id) });
 }
 
 async function editMessage(request, env, { user, params }) {
@@ -1586,7 +1904,8 @@ async function editMessage(request, env, { user, params }) {
     .bind(text, Date.now(), id)
     .run();
   const updated = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
-  return json(200, { message: messageView(updated, user.id) });
+  const reactions = (await reactionsForMessages(env, [Number(id)], user.id)).get(Number(id)) || emptyReactions();
+  return json(200, { message: messageView(updated, user.id, reactions) });
 }
 
 async function deleteMessage(_request, env, { user, params }) {
@@ -1674,6 +1993,8 @@ const routes = [
   ['GET', /^\/api\/posts\/(\d+)$/, false, getPost],
   ['PATCH', /^\/api\/posts\/(\d+)$/, true, updatePost],
   ['DELETE', /^\/api\/posts\/(\d+)$/, true, deletePost],
+  ['POST', /^\/api\/posts\/(\d+)\/repost$/, true, repostPost],
+  ['DELETE', /^\/api\/posts\/(\d+)\/repost$/, true, unrepostPost],
   ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
   ['PATCH', /^\/api\/posts\/(\d+)\/comments$/, true, setPostComments],
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
@@ -1688,9 +2009,14 @@ const routes = [
   ['GET', /^\/api\/conversations\/(\d+)\/messages$/, true, listMessages],
   ['POST', /^\/api\/conversations\/(\d+)\/messages$/, true, sendMessage],
   ['POST', /^\/api\/conversations\/(\d+)\/read$/, true, markRead],
+  ['POST', /^\/api\/conversations\/(\d+)\/typing$/, true, setTyping],
+  ['POST', /^\/api\/conversations\/(\d+)\/pin$/, true, pinMessage],
   ['POST', /^\/api\/messages\/delete$/, true, deleteMessages],
+  ['POST', /^\/api\/messages\/(\d+)\/reaction$/, true, reactToMessage],
+  ['DELETE', /^\/api\/messages\/(\d+)\/pin$/, true, unpinMessage],
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
+  ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
   ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
@@ -1706,6 +2032,8 @@ const PARAM_KEYS = {
   getPost: ['id'],
   deletePost: ['id'],
   updatePost: ['id'],
+  repostPost: ['id'],
+  unrepostPost: ['id'],
   toggleLike: ['id'],
   setPostComments: ['id'],
   listComments: ['id'],
@@ -1716,9 +2044,13 @@ const PARAM_KEYS = {
   listMessages: ['id'],
   sendMessage: ['id'],
   markRead: ['id'],
+  setTyping: ['id'],
+  pinMessage: ['id'],
   deleteConversation: ['id'],
   editMessage: ['id'],
   deleteMessage: ['id'],
+  reactToMessage: ['id'],
+  unpinMessage: ['id'],
 };
 
 async function route(request, env) {

@@ -57,6 +57,96 @@ function postSlides(post) {
   return [{ image: post.image, width: post.width || null, height: post.height || null }];
 }
 
+/* ------------------------------------------------------------------ */
+/* Reposts                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Share a post again, or update the note on your existing repost. The server
+ *  is idempotent, so a double tap can never create two reposts. */
+async function submitRepost(post, note, onChange) {
+  try {
+    const wasReposted = !!post.reposted;
+    const result = await api.repost(post.id, note);
+    post.reposted = result.reposted;
+    post.repostCount = result.repostCount;
+    post.repostNote = note;
+    onChange?.(post);
+    toast(t(wasReposted ? 'repost.updated' : 'repost.reposted'), 'success');
+    return true;
+  } catch (error) {
+    toast(error.message || t('repost.failed'), 'error');
+    return false;
+  }
+}
+
+/** Remove only your own repost; the original post is never touched. */
+async function submitUnrepost(post, onChange) {
+  try {
+    const result = await api.unrepost(post.id);
+    post.reposted = result.reposted;
+    post.repostCount = result.repostCount;
+    post.repostNote = '';
+    onChange?.(post);
+    toast(t('repost.removed'), 'success');
+    return true;
+  } catch (error) {
+    toast(error.message, 'error');
+    return false;
+  }
+}
+
+/** The small note editor used for "Repost with a note". */
+function repostNoteDialog(post, onChange) {
+  openModal((box, close) => {
+    const editing = !!post.reposted;
+    const area = el('textarea', {
+      class: 'edit-caption content-input', dir: 'auto', maxlength: '280',
+      placeholder: t('repost.notePlaceholder'),
+    });
+    area.value = post.repostNote || '';
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('repost', 'sm'), ' ', t(editing ? 'repost.noteEditTitle' : 'repost.noteTitle'))));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { text: t('repost.noteLabel') }),
+      area,
+    ));
+    const save = el('button', { class: 'btn btn-primary', type: 'button' },
+      editing ? t('repost.save') : t('repost.submit'));
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      const ok = await submitRepost(post, area.value.trim(), onChange);
+      if (ok) close();
+      else save.disabled = false;
+    });
+    box.appendChild(el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.cancel')),
+      save,
+    ));
+  });
+}
+
+/** The repost options sheet, opened from the action bar or the post menu. */
+function repostSheet(post, onChange) {
+  openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('repost', 'sm'), ' ', t('repost.action'))));
+    const sheet = el('div', { class: 'sheet' });
+    const item = (label, iconName, danger, onClick) => el('button', {
+      class: `sheet-item${danger ? ' danger' : ''}`, type: 'button',
+      onClick: () => { close(); onClick(); },
+    }, icon(iconName, 'sm'), el('span', { text: label }));
+
+    if (post.reposted) {
+      sheet.appendChild(item(t('repost.editNote'), 'pencil', false, () => repostNoteDialog(post, onChange)));
+      sheet.appendChild(item(t('repost.remove'), 'close', true, () => submitUnrepost(post, onChange)));
+    } else {
+      sheet.appendChild(item(t('repost.action'), 'repost', false, () => submitRepost(post, '', onChange)));
+      sheet.appendChild(item(t('repost.addNote'), 'pencil', false, () => repostNoteDialog(post, onChange)));
+    }
+    box.appendChild(sheet);
+  });
+}
+
 /**
  * Swipeable, keyboard-accessible carousel. One post keeps one set of likes and
  * comments; this only changes which slide is visible.
@@ -225,7 +315,9 @@ function editPostDialog(post) {
     const slides = postSlides(post);
     // The server only replaces a single slide; a carousel is shown read-only.
     const hasCarousel = slides.length > 1;
-    const textarea = el('textarea', { class: 'edit-caption', maxlength: isNote ? '280' : '500' });
+    const textarea = el('textarea', {
+      class: 'edit-caption content-input', dir: 'auto', maxlength: isNote ? '280' : '500',
+    });
     textarea.value = post.caption || '';
     const errorBox = el('div');
     let newImage = null;
@@ -335,15 +427,22 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
 
   let liked = post.liked;
   let likeCount = post.likeCount;
+  let reposted = !!post.reposted;
+  let repostCount = Number(post.repostCount) || 0;
   if (typeof post.commentsEnabled !== 'boolean') post.commentsEnabled = true;
 
   const likeCountEl = el('b', { class: 'count' });
+  const repostCountEl = el('b', { class: 'count repost-count' });
   const likeBtn = el('button', {
     class: 'action-btn', type: 'button',
     'aria-label': t('card.likeAria'),
     dataset: { reaction: getReaction() },
   }, icon(reactionIcon()));
   const commentBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.viewCommentsAria') }, icon('chat'));
+  const repostBtn = el('button', {
+    class: 'action-btn repost-btn', type: 'button',
+    'aria-label': t('repost.aria'), title: t('repost.aria'),
+  }, icon('repost'));
   const shareBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.shareAria'), title: t('card.shareAria') }, icon('share'));
 
   const paint = () => {
@@ -358,6 +457,16 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     likeCountEl.textContent = t(likeCount === 1 ? 'card.likesOne' : 'card.likesMany', { count: formatNumber(likeCount) });
   };
   paint();
+
+  const paintRepost = () => {
+    repostBtn.classList.toggle('active', reposted);
+    repostBtn.setAttribute('aria-pressed', String(reposted));
+    repostCountEl.textContent = repostCount > 0
+      ? t(repostCount === 1 ? 'repost.countOne' : 'repost.countMany', { count: formatNumber(repostCount) })
+      : '';
+    repostCountEl.style.display = repostCount > 0 ? '' : 'none';
+  };
+  paintRepost();
 
   let busy = false;
   likeBtn.addEventListener('click', async () => {
@@ -388,6 +497,13 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
 
   commentBtn.addEventListener('click', () => navigate(`/p/${post.id}`));
   shareBtn.addEventListener('click', () => { sharePost(post); });
+  repostBtn.addEventListener('click', () => {
+    repostSheet(post, (updated) => {
+      reposted = !!updated.reposted;
+      repostCount = Number(updated.repostCount) || 0;
+      paintRepost();
+    });
+  });
 
   const deleteButton = () => {
     const btn = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('card.delete'), title: t('card.delete') }, icon('trash'));
@@ -490,6 +606,17 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
         const sheet = el('div', { class: 'sheet' });
         sheet.appendChild(el('button', {
           class: 'sheet-item', type: 'button',
+          onClick: () => {
+            close();
+            repostSheet(post, (updated) => {
+              reposted = !!updated.reposted;
+              repostCount = Number(updated.repostCount) || 0;
+              paintRepost();
+            });
+          },
+        }, icon('repost', 'sm'), el('span', { text: t('repost.action') })));
+        sheet.appendChild(el('button', {
+          class: 'sheet-item', type: 'button',
           onClick: async () => {
             close();
             try {
@@ -552,7 +679,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
       )
     : null;
 
-  const actions = el('div', { class: 'post-actions' }, likeBtn, commentBtn, shareBtn);
+  const actions = el('div', { class: 'post-actions' }, likeBtn, commentBtn, repostBtn, shareBtn);
 
   const captionSlot = el('div', { class: 'caption-slot' });
   function paintCaption() {
@@ -586,7 +713,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
   card.addEventListener('comments:count', paintViewComments);
 
   const body = el('div', { class: 'post-body' },
-    el('div', { class: 'row wrap' }, likeCountEl, commentsOff),
+    el('div', { class: 'row wrap post-stats' }, likeCountEl, repostCountEl, commentsOff),
     captionSlot,
     viewCommentsBtn,
     el('p', { class: 'post-time', text: fullDate(post.createdAt) }),
@@ -618,4 +745,39 @@ export function gridItem(post) {
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );
+}
+
+/**
+ * A repost as a feed item: the resharer is shown first, with an optional note,
+ * then the untouched original post. Likes and comments still belong to the
+ * original, so interacting with the embedded card behaves exactly as before.
+ */
+export function repostCard(repost, { onDeleted, onCommentsChange } = {}) {
+  const reposter = repost.reposter || {};
+  const card = el('article', {
+    class: 'post frame repost-card',
+    dataset: { repostId: String(repost.repostId || '') },
+  });
+
+  const who = reposter.deleted
+    ? el('span', { class: 'repost-by', text: authorName(reposter) })
+    : el('a', { class: 'repost-by', href: `#/u/${encodeURIComponent(reposter.username)}`, text: authorName(reposter) });
+
+  card.appendChild(el('div', { class: 'repost-head' },
+    icon('repost', 'sm'),
+    avatar(reposter, 28),
+    who,
+    creatorBadge(reposter),
+    el('span', { class: 'repost-label', text: t('repost.label') }),
+    el('span', { class: 'spacer' }),
+    el('span', { class: 'repost-when', text: timeAgo(repost.repostedAt) }),
+  ));
+
+  if (repost.note) {
+    card.appendChild(el('p', { class: 'repost-note', dir: 'auto', text: repost.note }));
+  }
+
+  card.appendChild(el('div', { class: 'repost-embed' },
+    postCard(repost.post, { onDeleted, onCommentsChange })));
+  return card;
 }

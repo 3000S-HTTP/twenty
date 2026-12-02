@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS users (
   avatar        TEXT,
   pronouns      TEXT NOT NULL DEFAULT '',
   profile_link  TEXT NOT NULL DEFAULT '',
+  read_receipts     INTEGER NOT NULL DEFAULT 1,
+  typing_indicators INTEGER NOT NULL DEFAULT 1,
   is_creator    INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
@@ -171,6 +173,48 @@ CREATE TABLE IF NOT EXISTS reads (
   PRIMARY KEY (conversation_id, user_id)
 );
 
+-- A repost is a lightweight, additive share: one row per (post, user). It never
+-- copies or changes the original post. A repost that carries a caption keeps it
+-- in `note`; the original author, media, likes and comments are untouched.
+CREATE TABLE IF NOT EXISTS reposts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  note       TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE (post_id, user_id)
+);
+
+-- Direct-message reactions. Deliberately separate from post/comment likes so a
+-- message reaction can never alter a post like. One reaction per person per
+-- message; both participants see the same summary.
+CREATE TABLE IF NOT EXISTS message_reactions (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reaction   TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
+
+-- Pinned messages. A pin points at an existing message; deleting that message
+-- removes its pin automatically. Pinning never changes the message or its time.
+CREATE TABLE IF NOT EXISTS pinned_messages (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  pinned_by       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, message_id)
+);
+
+-- Ephemeral typing state: only "this person is typing until <time>". No draft
+-- text is ever stored, and old rows simply expire.
+CREATE TABLE IF NOT EXISTS typing (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  typing_until    INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -193,6 +237,10 @@ CREATE INDEX IF NOT EXISTS idx_friendships_req  ON friendships(requester_id, sta
 CREATE INDEX IF NOT EXISTS idx_friendships_addr ON friendships(addressee_id, status);
 CREATE INDEX IF NOT EXISTS idx_notifs_user      ON notifications(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_mutes_user       ON mutes(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reposts_post     ON reposts(post_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reposts_user     ON reposts(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id);
+CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
 
 -- ---------------------------------------------------------------------------
 -- Built-in profile: the creator account only.

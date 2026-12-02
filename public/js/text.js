@@ -36,6 +36,15 @@ export const CONTENT_SELECTOR = [
   '.display-name > span',
   '.conv-item .who .name .name-row > span:first-child',
   '.chat-head .who .name.name-row > span:first-child',
+  // Dynamic surfaces that can carry Persian text outside the main feed.
+  '.song-title',
+  '.repost-note',
+  '.repost-by',
+  '.profile-pronouns',
+  '.profile-link-url',
+  '.pinned-item-text',
+  '.pinned-item-who',
+  '.msg-reaction',
 ].join(', ');
 
 export function hasPersianText(value) {

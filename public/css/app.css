@@ -1113,14 +1113,22 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
   vertical-align: middle;
 }
 .profile-link {
-  display: inline-flex; align-items: center; gap: .4rem;
-  margin: 0 1.2rem 1.2rem; padding: .35rem .6rem;
-  border: 2px solid var(--line); background: var(--card-2);
+  display: inline-flex; align-items: baseline; gap: .35rem;
+  margin: 0 1.2rem 1.1rem; padding: .05rem 0;
   max-width: calc(100% - 2.4rem);
+  color: var(--muted); font-size: .86rem; text-decoration: none;
+  border-bottom: 1px dashed transparent;
+  transition: color .12s ease, border-color .12s ease;
 }
-.profile-link .pixel-icon { color: var(--accent); flex: none; }
-.profile-link-url { word-break: break-all; overflow-wrap: anywhere; font-size: .88rem; }
-.profile-link:hover .profile-link-url { text-decoration: underline; }
+.profile-link .pixel-icon {
+  color: var(--accent); flex: none; align-self: center;
+  width: 1rem; height: 1rem;
+}
+.profile-link-url { word-break: break-word; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  .profile-link:hover { color: var(--accent); border-bottom-color: var(--accent); }
+}
+.profile-link:focus-visible { color: var(--accent); border-bottom-color: var(--accent); }
 .profile-muted-note {
   display: flex; align-items: center; gap: .4rem;
   margin: 0 1.2rem 1.2rem; color: var(--muted); font-size: .85rem;
@@ -1244,8 +1252,6 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 }
 @media (max-width: 819px) {
   .messages-layout.split .conv-panel { display: none; }
-  .chat { height: auto; }
-  .bubbles { max-height: 60vh; }
 }
 
 /* ---------- messages ---------------------------------------------------- */
@@ -1269,7 +1275,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .conv-item .who .last { color: var(--muted); font-size: .85rem; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext; }
 .conv-item .when { font-size: .74rem; color: var(--muted); white-space: nowrap; }
 
-.chat { display: flex; flex-direction: column; height: 70vh; }
+.chat { display: flex; flex-direction: column; min-height: 0; }
 .chat-head { display: flex; align-items: center; gap: .6rem; padding: .6rem .75rem; border-bottom: var(--bw) solid var(--line); background: var(--card); }
 .chat-head .who { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
 .chat-head .who .name { font-family: var(--font-pixel); font-weight: 700; }
@@ -1611,4 +1617,197 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+}
+
+/* ---------- reposts ----------------------------------------------------- */
+
+.action-btn.repost-btn.active { color: var(--accent); }
+.repost-count { color: var(--muted); font-size: .8rem; }
+.post-stats { align-items: baseline; gap: .7rem; }
+.post-stats .comments-off { color: var(--muted); font-size: .8rem; }
+
+.repost-card { margin-bottom: 1.1rem; }
+.repost-head {
+  display: flex; align-items: center; gap: .45rem; padding: .5rem .8rem;
+  font-size: .82rem; color: var(--muted);
+  background: var(--card-2); border-bottom: var(--bw) solid var(--line);
+}
+.repost-head > .pixel-icon { color: var(--accent); }
+.repost-by { font-family: var(--font-pixel); font-weight: 600; color: inherit; }
+a.repost-by:hover { color: var(--accent); }
+.repost-label { opacity: .85; }
+.repost-when { margin-inline-start: auto; font-size: .74rem; }
+.repost-note { margin: 0; padding: .7rem .85rem .1rem; line-height: 1.5; unicode-bidi: plaintext; }
+.repost-embed .post.frame { border: 0; box-shadow: none; background: transparent; margin: 0; }
+
+/* ---------- privacy switches -------------------------------------------- */
+
+.switch-row {
+  display: flex; align-items: center; gap: 1rem;
+  padding: .65rem 0; border-top: 2px solid var(--line); cursor: pointer;
+}
+.switch-copy { display: flex; flex-direction: column; gap: .15rem; min-width: 0; flex: 1; }
+.switch-title { font-family: var(--font-pixel); font-weight: 600; }
+.switch { position: relative; flex: none; width: 46px; height: 26px; }
+.switch-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.switch-track { position: absolute; inset: 0; border: 2px solid var(--line); background: var(--card-2); transition: background-color .14s ease, border-color .14s ease; }
+.switch-track::after {
+  content: ''; position: absolute; top: 2px; inset-inline-start: 2px;
+  width: 16px; height: 16px; background: var(--muted);
+  transition: transform .14s ease, background-color .14s ease;
+}
+.switch-input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
+.switch-input:checked + .switch-track::after { background: var(--accent-ink); transform: translateX(20px); }
+[dir='rtl'] .switch-input:checked + .switch-track::after { transform: translateX(-20px); }
+.switch-input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- message extras: typing, reactions, pins, receipts ----------- */
+
+.typing-note {
+  font-size: .78rem; color: var(--accent); font-family: var(--font-pixel);
+  animation: typing-pulse 1.2s ease-in-out infinite;
+}
+@keyframes typing-pulse { 0%, 100% { opacity: .4; } 50% { opacity: 1; } }
+
+.msg-reactions { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .35rem; }
+.msg-reaction {
+  display: inline-flex; align-items: center; gap: .18rem; padding: .05rem .3rem;
+  font-size: .72rem; border: 2px solid var(--line); background: var(--card-2);
+}
+.msg-reaction .pixel-icon { width: .95em; height: .95em; }
+.msg-reaction.mine { border-color: var(--accent); color: var(--accent); }
+.bubble-row.mine .msg-reaction { background: rgba(0, 0, 0, .16); border-color: rgba(0, 0, 0, .28); }
+.bubble-row.mine .msg-reaction.mine { border-color: currentColor; }
+
+.reaction-picker { display: flex; gap: .5rem; justify-content: center; padding: .4rem 0 .2rem; }
+.reaction-pick {
+  width: 2.9rem; height: 2.9rem; display: inline-flex; align-items: center; justify-content: center;
+  border: 2px solid var(--line); background: var(--card); color: var(--muted); cursor: pointer;
+}
+.reaction-pick:hover { color: var(--accent); border-color: var(--accent); }
+.reaction-pick.active { color: var(--like); border-color: var(--like); }
+.reaction-pick .pixel-icon { width: 1.5rem; height: 1.5rem; }
+
+.msg-status { margin-inline-start: .35rem; }
+.msg-status.seen { font-weight: 600; }
+.bubble-row.flash .msg { animation: msg-flash 1.4s ease; }
+@keyframes msg-flash {
+  0%, 100% { box-shadow: none; }
+  25%, 75% { box-shadow: 0 0 0 3px var(--accent); }
+}
+
+.pinned-box { border-bottom: 2px solid var(--line); background: var(--card-2); }
+.pinned-head {
+  display: flex; align-items: center; gap: .4rem; padding: .45rem .7rem .1rem;
+  font-size: .78rem; color: var(--muted); font-family: var(--font-pixel);
+}
+.pinned-head .pixel-icon { color: var(--accent); }
+.pinned-count { margin-inline-start: auto; }
+.pinned-list { display: flex; gap: .4rem; overflow-x: auto; padding: .3rem .7rem .55rem; }
+.pinned-item {
+  flex: 0 0 auto; max-width: 16rem; display: flex; flex-direction: column; gap: .05rem;
+  text-align: start; border: 2px solid var(--line); background: var(--card); padding: .3rem .5rem; cursor: pointer;
+}
+.pinned-item:hover { border-color: var(--accent); }
+.pinned-item-who { font-family: var(--font-pixel); font-size: .7rem; font-weight: 600; }
+.pinned-item-text {
+  font-size: .78rem; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 15rem; unicode-bidi: plaintext;
+}
+
+/* ---------- richer compose fields --------------------------------------- */
+
+/* User-typed content keeps the content font (Rooyin/Vazirmatn for Persian,
+   Pixelify for Latin) so a field previews the text the way it will be read. */
+.content-input { font-family: var(--font-content); }
+
+.chat-form { align-items: flex-end; }
+.chat-form textarea {
+  flex: 1; min-width: 0;
+  min-height: 2.5rem; max-height: 9rem; resize: none;
+  line-height: 1.45; padding: .45rem .55rem; overflow-y: auto;
+  font-family: var(--font-content); unicode-bidi: plaintext;
+}
+.chat-form .btn { flex: none; align-self: flex-end; }
+
+/* ==========================================================================
+   Direct messages — fixed header, scrolling history, fixed composer
+   --------------------------------------------------------------------------
+   The chat is a single full-height flex column. `body.chat-open` is added by
+   the messages view and cleared by the router, so the document itself never
+   scrolls while a conversation is open and `.bubbles` is the only scroll area.
+   `min-height: 0` on every flexible ancestor is what stops the flex children
+   from forcing the column taller than the viewport (the old scrolling bug).
+   ========================================================================== */
+
+body.chat-open { overflow: hidden; }
+
+body.chat-open .app-shell {
+  height: 100vh;            /* fallback where dvh is unknown */
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+body.chat-open .main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+body.chat-open .main > .container.wide {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+body.chat-open .messages-layout {
+  flex: 1;
+  min-height: 0;
+}
+body.chat-open .messages-layout .conv-panel { min-height: 0; }
+/* Below 820px the conversation list is replaced by the chat (the `≤819px`
+   hide rule above). Making it a flex column is a desktop-only concern, and
+   scoping it here keeps that hide rule winning on small screens. */
+@media (min-width: 820px) {
+  body.chat-open .messages-layout .conv-panel {
+    display: flex;
+    flex-direction: column;
+  }
+}
+body.chat-open .messages-layout .conv-panel > .chat-head { flex: none; }
+body.chat-open .messages-layout .conv-list {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+body.chat-open .messages-layout .chat-panel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+body.chat-open .messages-layout .chat {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+body.chat-open .chat-head,
+body.chat-open .pinned-box,
+body.chat-open .chat-footer { flex: none; }
+body.chat-open .messages-layout .bubbles {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The fixed bottom bar overlays the page, so the conversation reserves its
+   height instead of sitting underneath it. */
+@media (max-width: 720px) {
+  body.chat-open .main {
+    padding-bottom: calc(4.7rem + env(safe-area-inset-bottom));
+  }
 }

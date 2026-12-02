@@ -200,8 +200,8 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
         }
       });
 
-      const displayInput = el('input', { type: 'text', value: user.displayName, maxlength: '40', placeholder: t('comp.displayName') });
-      const bioInput = el('textarea', { maxlength: '200', placeholder: t('comp.bioPlaceholder') });
+      const displayInput = el('input', { type: 'text', class: 'content-input', dir: 'auto', value: user.displayName, maxlength: '40', placeholder: t('comp.displayName') });
+      const bioInput = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '200', placeholder: t('comp.bioPlaceholder') });
       bioInput.value = user.bio || '';
 
       // Optional pronouns: free text with a few common suggestions.
@@ -270,8 +270,14 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
           ),
           fileInput,
         ),
-        el('div', { class: 'field' }, el('label', { text: t('comp.displayName') }), displayInput),
-        el('div', { class: 'field' }, el('label', { text: t('comp.bio') }), bioInput),
+        el('div', { class: 'field' },
+          el('label', { text: t('comp.displayName') }),
+          displayInput,
+        ),
+        el('div', { class: 'field' },
+          el('label', { text: t('comp.bio') }),
+          bioInput,
+        ),
         el('div', { class: 'field' }, el('label', { text: t('comp.pronouns') }), pronounsInput, pronounList, el('span', { class: 'hint', text: t('comp.pronounsHint') })),
         el('div', { class: 'field' }, el('label', { text: t('comp.profileLink') }), linkInput, el('span', { class: 'hint', text: t('comp.profileLinkHint') })),
         errorBox,

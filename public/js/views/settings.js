@@ -118,6 +118,44 @@ export function renderSettings(mount) {
       el('p', { class: 'hint', text: t('settings.languageHint') }),
     ]));
 
+    /* ---- privacy ---- */
+    const privacy = {
+      readReceipts: state.user.readReceipts !== false,
+      typingIndicators: state.user.typingIndicators !== false,
+    };
+    const privacyToggle = (key, titleKey, hintKey) => {
+      const input = el('input', { type: 'checkbox', class: 'switch-input', id: `settings-${key}` });
+      input.checked = privacy[key];
+      input.addEventListener('change', async () => {
+        const next = input.checked;
+        const payload = { ...privacy, [key]: next };
+        input.disabled = true;
+        try {
+          const { user: updated } = await api.setPrivacy(payload);
+          setUser(updated);
+          privacy[key] = next;
+          toast(t('settings.privacySaved'), 'success');
+        } catch (error) {
+          input.checked = !next;
+          toast(error.message, 'error');
+        } finally {
+          input.disabled = false;
+        }
+      });
+      return el('label', { class: 'switch-row', for: `settings-${key}` },
+        el('span', { class: 'switch-copy' },
+          el('span', { class: 'switch-title', text: t(titleKey) }),
+          el('span', { class: 'hint', text: t(hintKey) }),
+        ),
+        el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+      );
+    };
+    body.appendChild(card('lock', 'settings.privacy', [
+      el('p', { class: 'hint', text: t('settings.privacyHint') }),
+      privacyToggle('readReceipts', 'settings.readReceipts', 'settings.readReceiptsHint'),
+      privacyToggle('typingIndicators', 'settings.typingIndicators', 'settings.typingIndicatorsHint'),
+    ]));
+
     /* ---- account ---- */
     const user = state.user;
     const identity = el('div', { class: 'settings-row' },

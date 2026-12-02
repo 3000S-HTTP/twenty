@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS users (
   avatar        TEXT,
   pronouns      TEXT NOT NULL DEFAULT '',
   profile_link  TEXT NOT NULL DEFAULT '',
+  read_receipts     INTEGER NOT NULL DEFAULT 1,
+  typing_indicators INTEGER NOT NULL DEFAULT 1,
   is_creator    INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
@@ -156,6 +158,38 @@ CREATE TABLE IF NOT EXISTS reads (
   PRIMARY KEY (conversation_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS reposts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  note       TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE (post_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS message_reactions (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reaction   TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (message_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS pinned_messages (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  message_id      INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  pinned_by       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, message_id)
+);
+
+CREATE TABLE IF NOT EXISTS typing (
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  typing_until    INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, user_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_posts_user       ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created    ON posts(id DESC);
 CREATE INDEX IF NOT EXISTS idx_post_media_post  ON post_media(post_id, position);
@@ -171,6 +205,10 @@ CREATE INDEX IF NOT EXISTS idx_friendships_req  ON friendships(requester_id, sta
 CREATE INDEX IF NOT EXISTS idx_friendships_addr ON friendships(addressee_id, status);
 CREATE INDEX IF NOT EXISTS idx_notifs_user      ON notifications(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_mutes_user       ON mutes(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reposts_post     ON reposts(post_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reposts_user     ON reposts(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id);
+CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -196,6 +234,15 @@ if (!userColumns.some((column) => column.name === 'pronouns')) {
 }
 if (!userColumns.some((column) => column.name === 'profile_link')) {
   db.exec("ALTER TABLE users ADD COLUMN profile_link TEXT NOT NULL DEFAULT ''");
+}
+
+// Direct-messaging privacy toggles. Both default ON so existing accounts keep
+// the behaviour they already had.
+if (!userColumns.some((column) => column.name === 'read_receipts')) {
+  db.exec('ALTER TABLE users ADD COLUMN read_receipts INTEGER NOT NULL DEFAULT 1');
+}
+if (!userColumns.some((column) => column.name === 'typing_indicators')) {
+  db.exec('ALTER TABLE users ADD COLUMN typing_indicators INTEGER NOT NULL DEFAULT 1');
 }
 
 // Older databases predate message replies and edits.

@@ -4,6 +4,10 @@ import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
 
+/** The direct-message reaction set. This is intentionally separate from post
+ *  likes, and never includes the retired "smile". */
+const MESSAGE_REACTIONS = ['heart', 'star', 'sparkle', 'thumbsUp'];
+
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -33,7 +37,7 @@ async function copyText(text) {
 
 const excerpt = (text, max = 70) => {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
-  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+  return value.length > max ? `${value.slice(0, max - 1)}...` : value;
 };
 
 export async function renderMessages(mount, { id } = {}) {
@@ -41,6 +45,11 @@ export async function renderMessages(mount, { id } = {}) {
 
   const wrap = el('div', { class: 'container wide' });
   mount.appendChild(wrap);
+
+  // Lock the document while a conversation is open: the chat column fills the
+  // viewport and `.bubbles` becomes the only scroll area. The router clears
+  // this class on the next navigation.
+  if (convId) document.body.classList.add('chat-open');
 
   const layout = el('div', { class: `messages-layout${convId ? ' split' : ''}` });
   const listPanel = el('div', { class: 'conv-panel frame' });
@@ -124,6 +133,7 @@ export async function renderMessages(mount, { id } = {}) {
     try {
       data = await api.messages(targetId, { limit: 50 });
     } catch (error) {
+      document.body.classList.remove('chat-open');
       clear(chatPanel);
       chatPanel.appendChild(el('div', { class: 'frame', style: { padding: '1.5rem' } },
         el('p', { class: 'muted', text: error.message })));
@@ -135,6 +145,7 @@ export async function renderMessages(mount, { id } = {}) {
 
     let lastId = 0;
     let lastDay = '';
+    let pinned = Array.isArray(data.pinned) ? data.pinned.slice() : [];
     const bubbles = el('div', { class: 'bubbles' });
 
     // Per-chat interaction state.
@@ -145,6 +156,120 @@ export async function renderMessages(mount, { id } = {}) {
     let repliedTo = null;
 
     const otherName = authorName(conv.other);
+
+    /* ---- receipts ----------------------------------------------------- */
+
+    /** Show "Sent" under the newest own message, or "Seen" once the other
+     *  person's read time overtakes it. Disabled receipts report 0, so the
+     *  label quietly stays "Sent". */
+    function paintStatus() {
+      let newestMine = null;
+      for (const message of messagesById.values()) {
+        if (message.mine && (!newestMine || message.id > newestMine.id)) newestMine = message;
+      }
+      for (const [id, row] of nodesById) {
+        const status = row.querySelector('.msg-status');
+        if (!status) continue;
+        if (newestMine && Number(id) === newestMine.id) {
+          const seen = Number(conv.otherLastReadAt) > 0 && Number(conv.otherLastReadAt) >= newestMine.createdAt;
+          status.textContent = t(seen ? 'messages.seen' : 'messages.sent');
+          status.classList.toggle('seen', seen);
+        } else {
+          status.textContent = '';
+          status.classList.remove('seen');
+        }
+      }
+    }
+
+    /* ---- locate a message --------------------------------------------- */
+
+    function jumpTo(messageId) {
+      const target = nodesById.get(messageId);
+      if (!target) {
+        toast(t('messages.replyGone'), 'error');
+        return;
+      }
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target.classList.add('flash');
+      setTimeout(() => target.classList.remove('flash'), 1600);
+    }
+
+    /* ---- reactions ---------------------------------------------------- */
+
+    function reactionBar(message) {
+      const summary = message.reactions;
+      const counts = summary && summary.counts ? summary.counts : null;
+      if (!counts) return null;
+      const active = MESSAGE_REACTIONS.filter((id) => Number(counts[id]) > 0);
+      if (!active.length) return null;
+      const bar = el('span', { class: 'msg-reactions' });
+      for (const id of active) {
+        bar.appendChild(el('span', { class: `msg-reaction${summary.mine === id ? ' mine' : ''}` },
+          icon(id, 'sm'),
+          el('span', { text: formatNumber(counts[id]) }),
+        ));
+      }
+      return bar;
+    }
+
+    function openReactionPicker(message) {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('messages.react') })));
+        const row = el('div', { class: 'reaction-picker' });
+        for (const id of MESSAGE_REACTIONS) {
+          const mine = message.reactions && message.reactions.mine === id;
+          const btn = el('button', {
+            class: `reaction-pick${mine ? ' active' : ''}`,
+            type: 'button',
+            'aria-label': t(`reaction.${id}`),
+            title: t(`reaction.${id}`),
+          }, icon(id));
+          btn.addEventListener('click', () => {
+            close();
+            applyReaction(message, mine ? '' : id);
+          });
+          row.appendChild(btn);
+        }
+        box.appendChild(row);
+      });
+    }
+
+    async function applyReaction(message, reaction) {
+      try {
+        const { reactions } = await api.reactMessage(message.id, reaction || '');
+        message.reactions = reactions;
+        replaceBubble(message);
+        paintStatus();
+      } catch (error) {
+        toast(error.message || t('messages.reactionFailed'), 'error');
+      }
+    }
+
+    /* ---- pins --------------------------------------------------------- */
+
+    async function pinMessage(message) {
+      try {
+        const result = await api.pinMessage(targetId, message.id);
+        if (Array.isArray(result.pinned)) pinned = result.pinned;
+        paintPinned();
+        toast(t('messages.pinned'), 'success');
+      } catch (error) {
+        toast(error.message || t('messages.pinFailed'), 'error');
+      }
+    }
+
+    async function unpinMessage(message) {
+      try {
+        const result = await api.unpinMessage(message.id);
+        if (Array.isArray(result.pinned)) pinned = result.pinned;
+        paintPinned();
+        toast(t('messages.unpinned'), 'success');
+      } catch (error) {
+        toast(error.message || t('messages.pinFailed'), 'error');
+      }
+    }
+
+    const isPinned = (messageId) => pinned.some((item) => item.messageId === messageId);
 
     /* ---- rendering ---------------------------------------------------- */
 
@@ -160,23 +285,33 @@ export async function renderMessages(mount, { id } = {}) {
         const original = messagesById.get(message.replyToId);
         msg.appendChild(el('button', {
           class: 'reply-quote', type: 'button',
+          title: t('messages.jump'), 'aria-label': t('messages.jump'),
           onClick: (event) => {
             event.stopPropagation();
-            const target = nodesById.get(message.replyToId);
-            if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            jumpTo(message.replyToId);
           },
         },
           el('span', {
             class: 'reply-quote-name',
             text: original ? (original.mine ? t('messages.you') : otherName) : t('messages.replyUnavailable'),
           }),
-          el('span', { class: 'reply-quote-text', text: original ? excerpt(original.body) : '' }),
+          el('span', {
+            class: 'reply-quote-text',
+            text: original ? excerpt(original.body) : t('messages.replyGone'),
+          }),
         ));
       }
 
-      msg.appendChild(el('span', { class: 'msg-text', text: message.body }));
+      msg.appendChild(el('span', { class: 'msg-text', dir: 'auto', text: message.body }));
       if (message.editedAt) msg.appendChild(el('span', { class: 'msg-edited', text: t('messages.edited') }));
-      msg.appendChild(el('span', { class: 'stamp', text: clockTime(message.createdAt) }));
+
+      const reactions = reactionBar(message);
+      if (reactions) msg.appendChild(reactions);
+
+      msg.appendChild(el('span', { class: 'stamp' },
+        el('span', { class: 'stamp-time', text: clockTime(message.createdAt) }),
+        message.mine ? el('span', { class: 'msg-status' }) : null,
+      ));
 
       const menu = el('button', { class: 'msg-menu', type: 'button', 'aria-label': t('messages.actions') }, icon('dots', 'sm'));
       menu.addEventListener('click', (event) => {
@@ -202,7 +337,13 @@ export async function renderMessages(mount, { id } = {}) {
       bubbles.appendChild(row);
       nodesById.set(message.id, row);
       lastId = Math.max(lastId, message.id);
-      if (scroll) requestAnimationFrame(() => { bubbles.scrollTop = bubbles.scrollHeight; });
+      paintStatus();
+      if (scroll) {
+        // Twice on the next frames: the first pass lands at the bottom, the
+        // second absorbs any late reflow (native emoji font, "Sent" label).
+        const toBottom = () => { bubbles.scrollTop = bubbles.scrollHeight; };
+        requestAnimationFrame(() => { toBottom(); requestAnimationFrame(toBottom); });
+      }
     }
 
     function replaceBubble(message) {
@@ -219,6 +360,9 @@ export async function renderMessages(mount, { id } = {}) {
       nodesById.delete(messageId);
       messagesById.delete(messageId);
       selected.delete(messageId);
+      pinned = pinned.filter((item) => item.messageId !== messageId);
+      paintPinned();
+      paintStatus();
     }
 
     /* ---- reply -------------------------------------------------------- */
@@ -257,11 +401,17 @@ export async function renderMessages(mount, { id } = {}) {
           onClick: () => { close(); onClick(); },
         }, icon(iconName, 'sm'), el('span', { text: label }));
 
+        sheet.appendChild(item(t('messages.react'), 'heart', false, () => openReactionPicker(message)));
         sheet.appendChild(item(t('messages.reply'), 'reply', false, () => startReply(message)));
         sheet.appendChild(item(t('messages.copy'), 'copy', false, async () => {
           const ok = await copyText(message.body);
           toast(t(ok ? 'messages.copied' : 'messages.copyFailed'), ok ? 'success' : 'error');
         }));
+        if (isPinned(message.id)) {
+          sheet.appendChild(item(t('messages.unpin'), 'pin', false, () => unpinMessage(message)));
+        } else {
+          sheet.appendChild(item(t('messages.pin'), 'pin', false, () => pinMessage(message)));
+        }
         if (message.mine) sheet.appendChild(item(t('messages.edit'), 'pencil', false, () => openEdit(message)));
         sheet.appendChild(item(t('messages.select'), 'select', false, () => {
           setSelectMode(true);
@@ -287,6 +437,8 @@ export async function renderMessages(mount, { id } = {}) {
             const { message: updated } = await api.editMessage(message.id, text);
             messagesById.set(updated.id, updated);
             replaceBubble(updated);
+            const pinnedItem = pinned.find((item) => item.messageId === updated.id);
+            if (pinnedItem) { pinnedItem.body = updated.body; paintPinned(); }
             close();
           } catch (error) {
             toast(error.message, 'error');
@@ -399,6 +551,76 @@ export async function renderMessages(mount, { id } = {}) {
       el('button', { class: 'btn sm btn-danger', type: 'button', onClick: bulkDelete }, icon('trash', 'sm'), t('action.delete')),
     );
 
+    /* ---- pinned area -------------------------------------------------- */
+
+    const pinnedBox = el('div', { class: 'pinned-box' });
+    function paintPinned() {
+      clear(pinnedBox);
+      if (!pinned.length) {
+        pinnedBox.style.display = 'none';
+        return;
+      }
+      pinnedBox.style.display = '';
+      pinnedBox.appendChild(el('div', { class: 'pinned-head' },
+        icon('pin', 'sm'),
+        el('span', { class: 'pinned-title', text: t('messages.pinnedTitle') }),
+        el('span', { class: 'pinned-count', text: formatNumber(pinned.length) }),
+      ));
+      const list = el('div', { class: 'pinned-list' });
+      for (const item of pinned) {
+        list.appendChild(el('button', {
+          class: 'pinned-item', type: 'button', title: item.body,
+          onClick: () => jumpTo(item.messageId),
+        },
+          el('span', { class: 'pinned-item-who', text: authorName(item.sender) }),
+          el('span', { class: 'pinned-item-text', text: excerpt(item.body, 70) }),
+        ));
+      }
+      pinnedBox.appendChild(list);
+    }
+
+    /* ---- typing + read receipts --------------------------------------- */
+
+    const typingEl = el('span', { class: 'typing-note', style: { display: 'none' }, text: t('messages.typing') });
+    let typingExpire = null;
+    function showTyping(on) {
+      conv.otherTyping = !!on;
+      typingEl.style.display = on ? '' : 'none';
+      clearTimeout(typingExpire);
+      if (on) typingExpire = setTimeout(() => showTyping(false), 7000);
+    }
+
+    let typingSent = false;
+    let typingTimer = null;
+    let typingLastAt = 0;
+    function stopTypingSignal() {
+      clearTimeout(typingTimer);
+      typingTimer = null;
+      if (!typingSent) return;
+      typingSent = false;
+      typingLastAt = 0;
+      api.typing(targetId, false).catch(() => {});
+    }
+    function onInputChange() {
+      if (!input.value.trim()) { stopTypingSignal(); return; }
+      const nowTs = Date.now();
+      if (!typingSent || nowTs - typingLastAt > 3000) {
+        typingSent = true;
+        typingLastAt = nowTs;
+        api.typing(targetId, true).catch(() => {});
+      }
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => stopTypingSignal(), 4500);
+    }
+
+    let lastMarkedAt = 0;
+    function markReadNow() {
+      const nowTs = Date.now();
+      if (nowTs - lastMarkedAt < 1500) return;
+      lastMarkedAt = nowTs;
+      api.markRead(targetId).catch(() => {});
+    }
+
     /* ---- head + composer --------------------------------------------- */
 
     const head = el('div', { class: 'chat-head' },
@@ -411,16 +633,36 @@ export async function renderMessages(mount, { id } = {}) {
         ),
         el('span', { class: 'handle', text: `@${conv.other.username}` }),
       ),
+      typingEl,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
       el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
       el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.deleteChat'), title: t('messages.deleteChat'), onClick: removeConversation }, icon('trash')),
     );
 
-    const input = el('input', { type: 'text', placeholder: t('messages.placeholder'), autocomplete: 'off', maxlength: '2000', 'aria-label': t('messages.placeholder') });
+    // A textarea (not a single-line input) so long messages wrap instead of
+    // scrolling sideways, and it grows with the text up to a fixed ceiling.
+    const input = el('textarea', {
+      class: 'content-input', rows: '1', placeholder: t('messages.placeholder'),
+      autocomplete: 'off', maxlength: '2000', dir: 'auto',
+      'aria-label': t('messages.placeholder'),
+    });
+    const grow = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, 144)}px`;
+    };
     const form = el('form', { class: 'chat-form' },
       input,
       el('button', { class: 'btn btn-primary', type: 'submit', 'aria-label': t('messages.send') }, icon('send', 'sm')),
     );
+    input.addEventListener('input', () => { onInputChange(); grow(); });
+    input.addEventListener('blur', stopTypingSignal);
+    input.addEventListener('keydown', (event) => {
+      // Enter sends; Shift+Enter inserts a line break. Never intercept an IME.
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        if (input.value.trim() && !sending) form.requestSubmit();
+      }
+    });
 
     let sending = false;
     form.addEventListener('submit', async (event) => {
@@ -428,7 +670,9 @@ export async function renderMessages(mount, { id } = {}) {
       const body = input.value.trim();
       if (!body || sending) return;
       sending = true;
+      stopTypingSignal();
       input.value = '';
+      input.style.height = 'auto';
       input.disabled = true;
       const replyTarget = repliedTo;
       try {
@@ -440,6 +684,7 @@ export async function renderMessages(mount, { id } = {}) {
       } catch (error) {
         toast(error.message, 'error');
         input.value = body;
+        grow();
       } finally {
         sending = false;
         input.disabled = false;
@@ -448,20 +693,33 @@ export async function renderMessages(mount, { id } = {}) {
     });
 
     const footer = el('div', { class: 'chat-footer' }, replyBar, selectBar, form);
-    chatPanel.append(head, bubbles, footer);
+    const chatBox = el('div', { class: 'chat frame' });
+    chatBox.append(head, pinnedBox, bubbles, footer);
+    chatPanel.appendChild(chatBox);
+    paintPinned();
     paintReplyBar();
     for (const message of data.messages) append(message, false);
+    paintStatus();
     requestAnimationFrame(() => { bubbles.scrollTop = bubbles.scrollHeight; });
     input.focus();
+
+    /* ---- live updates ------------------------------------------------- */
 
     bindRoute('tick', async () => {
       if (!document.body.contains(chatPanel)) return;
       try {
-        const { messages } = await api.messages(targetId, { since: lastId });
-        const fresh = messages.filter((m) => m.id > lastId);
+        const result = await api.messages(targetId, { since: lastId });
+        if (result.conversation) {
+          conv.otherLastReadAt = Number(result.conversation.otherLastReadAt) || 0;
+          showTyping(result.conversation.otherTyping);
+          paintStatus();
+        }
+        if (Array.isArray(result.pinned)) { pinned = result.pinned; paintPinned(); }
+        const fresh = (result.messages || []).filter((message) => message.id > lastId);
         if (fresh.length) {
           for (const message of fresh) append(message);
           refreshConversations();
+          if (document.visibilityState === 'visible') markReadNow();
         }
       } catch {
         /* transient */
@@ -470,7 +728,40 @@ export async function renderMessages(mount, { id } = {}) {
 
     bindRoute('message:new', (payload) => {
       const message = payload?.message;
-      if (message && message.conversationId === targetId && message.id > lastId) append(message);
+      if (!message || message.conversationId !== targetId || message.id <= lastId) return;
+      append(message);
+      if (document.visibilityState === 'visible') markReadNow();
     });
+
+    bindRoute('sse:read', (payload) => {
+      if (!payload || payload.conversationId !== targetId) return;
+      conv.otherLastReadAt = Number(payload.lastReadAt) || 0;
+      paintStatus();
+    });
+
+    bindRoute('sse:typing', (payload) => {
+      if (!payload || payload.conversationId !== targetId) return;
+      showTyping(payload.typing);
+    });
+
+    bindRoute('sse:message:reaction', (payload) => {
+      if (!payload || payload.conversationId !== targetId) return;
+      const message = messagesById.get(payload.messageId);
+      if (!message) return;
+      message.reactions = payload.reactions;
+      replaceBubble(message);
+      paintStatus();
+    });
+
+    const onVisibility = () => {
+      if (!document.body.contains(chatPanel)) {
+        document.removeEventListener('visibilitychange', onVisibility);
+        return;
+      }
+      if (document.visibilityState === 'visible') markReadNow();
+      else stopTypingSignal();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', stopTypingSignal);
   }
 }

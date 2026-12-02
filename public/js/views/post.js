@@ -54,6 +54,7 @@ export async function renderPost(mount, { id }) {
 
   const replyTargetBox = el('div', { class: 'reply-target', style: { display: 'none' } });
   const commentInput = el('textarea', {
+    class: 'content-input', dir: 'auto', rows: '1',
     placeholder: t('post.addComment'), maxlength: '500', 'aria-label': t('post.addCommentAria'),
   });
   const sendBtn = el('button', { class: 'btn btn-primary', type: 'button' }, icon('send', 'sm'), t('action.post'));

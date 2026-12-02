@@ -1,7 +1,7 @@
 import { el, icon, spinner, emptyState, toast } from '../ui.js';
 import { api } from '../api.js';
 import { navigate, bindRoute } from '../store.js';
-import { postCard } from '../postcard.js';
+import { postCard, repostCard } from '../postcard.js';
 import { t } from '../i18n.js';
 
 const PAGE_SIZE = 8;
@@ -42,9 +42,10 @@ export async function renderFeed(mount) {
             icon('plus', 'sm'), t('feed.sharePhoto'))));
         done = true;
       } else {
-        for (const post of posts) {
-          const card = postCard(post);
-          card.dataset.postId = String(post.id);
+        for (const item of posts) {
+          const isRepost = item && item.kind === 'repost';
+          const card = isRepost ? repostCard(item) : postCard(item);
+          card.dataset.postId = String(isRepost ? item.post.id : item.id);
           list.appendChild(card);
         }
         before = nextBefore;

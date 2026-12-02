@@ -4,7 +4,7 @@ import {
 } from '../ui.js';
 import { api } from '../api.js';
 import { navigate } from '../store.js';
-import { gridItem } from '../postcard.js';
+import { gridItem, repostCard } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
@@ -14,6 +14,10 @@ const MAX_AUDIO_BYTES = 5_000_000;
 
 /* Only one song plays at a time across the whole page. */
 let currentAudio = null;
+
+/* Only the protocol is hidden from the visible label; the rest of the URL —
+ * domain, subdomain, path, query and fragment — is preserved verbatim. */
+const displayLink = (url) => String(url || '').replace(/^https?:\/\//i, '');
 
 export async function renderProfile(mount, { username }) {
   const wrap = el('div', { class: 'container wide' });
@@ -55,6 +59,17 @@ export async function renderProfile(mount, { username }) {
           ? el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
               icon('plus', 'sm'), t('feed.sharePhoto'))
           : null));
+    }
+
+    // Reposts keep their own section: they are a different kind of entry from
+    // an original post, and the repost card already shows the resharer + note.
+    const reposts = profile.reposts || [];
+    if (reposts.length) {
+      const list = el('div', { class: 'reposts-list' });
+      for (const repost of reposts) {
+        list.appendChild(repostCard(repost, { onDeleted: () => load() }));
+      }
+      content.append(el('h2', { class: 'grid-title' }, icon('repost'), t('repost.onProfile')), list);
     }
   }
 
@@ -118,12 +133,18 @@ export async function renderProfile(mount, { username }) {
 
     if (user.bio) card.appendChild(el('p', { class: 'profile-bio', text: user.bio }));
 
-    // One validated external link, shown safely and allowed to wrap.
+    // One validated external link. The protocol is hidden from the label only;
+    // the full URL stays as the destination and in the accessible name.
     if (user.link) {
       card.appendChild(el('a', {
         class: 'profile-link', href: user.link,
         target: '_blank', rel: 'noopener noreferrer nofollow',
-      }, icon('link', 'sm'), el('span', { class: 'profile-link-url', text: user.link })));
+        title: t('profile.linkTitle', { url: user.link }),
+        'aria-label': t('profile.linkAria', { url: user.link }),
+      },
+        icon('link', 'sm'),
+        el('span', { class: 'profile-link-url', text: displayLink(user.link) }),
+      ));
     }
 
     if (user.muted) {
@@ -303,7 +324,8 @@ function songCard(song, user, reload) {
 function openSongUpload(reload, replacing = false) {
   const fileAccept = 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.webm';
   const titleInput = el('input', {
-    type: 'text', maxlength: '60', placeholder: t('songs.titlePlaceholder'), autocomplete: 'off',
+    type: 'text', class: 'content-input', dir: 'auto', maxlength: '60',
+    placeholder: t('songs.titlePlaceholder'), autocomplete: 'off',
   });
   titleInput.id = 'song-title-input';
   const audioInput = el('input', { type: 'file', accept: fileAccept, class: 'song-file', id: 'song-audio-input' });
@@ -325,7 +347,8 @@ function openSongUpload(reload, replacing = false) {
     box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t(replacing ? 'songs.replace' : 'songs.upload') })));
     if (replacing) box.appendChild(el('p', { class: 'hint', text: t('songs.oneOnly') }));
     box.appendChild(el('div', { class: 'field' },
-      el('label', { for: 'song-title-input', text: t('songs.titleLabel') }), titleInput));
+      el('label', { for: 'song-title-input', text: t('songs.titleLabel') }),
+      titleInput));
     box.appendChild(el('div', { class: 'field' },
       el('label', { for: 'song-audio-input', text: t('songs.audioLabel') }), audioInput, audioNote));
     box.appendChild(el('div', { class: 'field' },
