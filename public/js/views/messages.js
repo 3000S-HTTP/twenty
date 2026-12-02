@@ -979,21 +979,18 @@ export async function renderMessages(mount, { id } = {}) {
     const recTime = el('span', { class: 'record-time', text: '0:00' });
     const recHint = el('span', { class: 'record-hint', text: t('messages.recordingHint') });
     const recCancel = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.cancel'), title: t('action.cancel') }, icon('close', 'sm'));
-    const recLock = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.lock'), title: t('messages.lock') }, icon('lock', 'sm'));
-    const recStop = el('button', { class: 'btn btn-primary sm', type: 'button' }, icon('stop', 'sm'), t('messages.sendRecording'));
+    const recStop = el('button', { class: 'btn btn-primary sm record-stop', type: 'button' }, icon('stop', 'sm'), t('messages.stop'));
     const recDot = el('span', { class: 'record-dot', 'aria-hidden': 'true' });
+    const recMic = el('span', { class: 'record-mic', 'aria-hidden': 'true' }, icon('mic', 'sm'));
+    const recLabel = el('span', { class: 'record-rec', text: 'REC' });
     recordBar.append(
-      el('div', { class: 'record-live' }, recDot, recTime, recWave),
+      el('div', { class: 'record-live' }, recMic, recDot, recLabel, recTime, recWave),
       recHint,
-      el('div', { class: 'record-actions' }, recCancel, recLock, recStop),
+      el('div', { class: 'record-actions' }, recCancel, recStop),
     );
 
     let voice = null;
     let voiceStarting = false;
-    let voiceLocked = false;
-    let releaseWhileStarting = false;
-    let pendingLock = false;
-    let pressStartedAt = 0;
     let voiceRAF = 0;
     let voiceTimer = 0;
     let voiceLevels = [];
@@ -1020,9 +1017,16 @@ export async function renderMessages(mount, { id } = {}) {
         if (voiceLevels.length > 44) voiceLevels.shift();
         const slot = width / 44;
         context.fillStyle = getComputedStyle(recWave).color || '#888';
+        // Draw each sample as a stack of 4px blocks so the live waveform keeps
+        // the same crisp pixel grid as the voice player.
         voiceLevels.forEach((level, index) => {
-          const barHeight = Math.max(3, level * height * 0.92);
-          context.fillRect(index * slot, (height - barHeight) / 2, Math.max(2, slot - 2), barHeight);
+          const blocks = Math.max(1, Math.round((level * height * 0.92) / 4));
+          const x = Math.round(index * slot);
+          const barWidth = Math.max(2, Math.round(slot) - 2);
+          const top = Math.round((height - blocks * 4) / 2);
+          for (let block = 0; block < blocks; block += 1) {
+            context.fillRect(x, top + block * 4, barWidth, 3);
+          }
         });
       }
       voiceRAF = requestAnimationFrame(paintWave);
@@ -1031,7 +1035,6 @@ export async function renderMessages(mount, { id } = {}) {
     async function startVoice() {
       if (voice || voiceStarting) return;
       voiceStarting = true;
-      releaseWhileStarting = false;
       const recorder = new VoiceRecorder();
       try {
         await recorder.start();
@@ -1046,23 +1049,14 @@ export async function renderMessages(mount, { id } = {}) {
       voiceStarting = false;
       if (!document.body.contains(chatPanel)) { recorder.cancel(); return; }
       voice = recorder;
-      voiceLocked = false;
       voiceLevels = [];
       recordBar.style.display = '';
       form.style.display = 'none';
       recHint.textContent = t('messages.recordingHint');
-      recLock.replaceChildren(icon('lock', 'sm'));
       paintRecordTimer();
       voiceTimer = setInterval(paintRecordTimer, 200);
       cancelAnimationFrame(voiceRAF);
       paintWave();
-      if (pendingLock) {
-        pendingLock = false;
-        lockVoice(true);
-      } else if (releaseWhileStarting) {
-        releaseWhileStarting = false;
-        stopVoice();
-      }
     }
 
     function cleanupVoiceUi() {
@@ -1073,7 +1067,6 @@ export async function renderMessages(mount, { id } = {}) {
       voiceLevels = [];
       recordBar.style.display = 'none';
       form.style.display = '';
-      voiceLocked = false;
     }
 
     function cancelVoice() {
@@ -1099,16 +1092,6 @@ export async function renderMessages(mount, { id } = {}) {
 
     recCancel.addEventListener('click', cancelVoice);
     recStop.addEventListener('click', stopVoice);
-    function lockVoice(on) {
-      voiceLocked = !!on;
-      releaseWhileStarting = false;
-      pendingLock = false;
-      recLock.replaceChildren(icon(voiceLocked ? 'unlock' : 'lock', 'sm'));
-      recLock.setAttribute('aria-label', t(voiceLocked ? 'messages.unlock' : 'messages.lock'));
-      recLock.title = t(voiceLocked ? 'messages.unlock' : 'messages.lock');
-      recHint.textContent = voiceLocked ? t('messages.handsFree') : t('messages.recordingHint');
-    }
-    recLock.addEventListener('click', () => lockVoice(!voiceLocked));
 
     /** Shared preview/send step for recorded voice notes and video notes. */
     function openRecordedPreview(recording, kind) {
@@ -1208,7 +1191,7 @@ export async function renderMessages(mount, { id } = {}) {
         let previewActions = null;
 
         const paintControls = () => {
-          switchBtn.disabled = recording || !ready;
+          switchBtn.disabled = !ready || (recording && !recorder.canSwitchDuringRecording);
           recordBtn.disabled = !ready;
           recordBtn.replaceChildren(
             icon(recording ? 'stop' : 'camera', 'sm'),
@@ -1218,6 +1201,9 @@ export async function renderMessages(mount, { id } = {}) {
           recordBtn.classList.toggle('btn-primary', !recording);
         };
 
+        const cameraLabel = () => t(recorder.facing === 'user' ? 'messages.frontCamera' : 'messages.rearCamera');
+        const readyStatus = () => `${cameraLabel()} · ${t('messages.videoHint')}`;
+
         const begin = async () => {
           ready = false;
           paintControls();
@@ -1225,8 +1211,9 @@ export async function renderMessages(mount, { id } = {}) {
           try {
             await recorder.start(video);
             ready = true;
-            status.textContent = t('messages.videoHint');
+            status.textContent = readyStatus();
           } catch (error) {
+            if (error.code === 'cancelled') return;
             status.textContent = error.code === 'denied' ? t('messages.cameraDenied') : t('messages.cameraUnsupported');
           }
           paintControls();
@@ -1240,6 +1227,9 @@ export async function renderMessages(mount, { id } = {}) {
           if (!recorded) { paintControls(); return; }
           result = recorded;
           resultUrl = URL.createObjectURL(recorded.blob);
+          // The file itself was composed mirrored, so the preview must not
+          // apply the selfie mirror again.
+          video.classList.remove('is-mirrored');
           video.srcObject = null;
           video.src = resultUrl;
           video.controls = true;
@@ -1295,8 +1285,16 @@ export async function renderMessages(mount, { id } = {}) {
           }
         });
         switchBtn.addEventListener('click', async () => {
-          status.textContent = t('messages.videoHint');
-          try { await recorder.flip(video); } catch { status.textContent = t('messages.cameraUnsupported'); }
+          if (!ready) return;
+          switchBtn.disabled = true;
+          status.textContent = t('messages.switchCamera');
+          try {
+            await recorder.flip(video);
+            status.textContent = readyStatus();
+          } catch (error) {
+            if (error.code !== 'cancelled') status.textContent = t('messages.cameraUnsupported');
+          }
+          paintControls();
         });
         cancel.addEventListener('click', () => { recorder.cancel(); close(); });
 
@@ -1340,7 +1338,7 @@ export async function renderMessages(mount, { id } = {}) {
 
     const micBtn = el('button', {
       class: 'icon-btn plain composer-tool composer-mic', type: 'button',
-      'aria-label': t('messages.recordVoice'), title: t('messages.holdToRecord'),
+      'aria-label': t('messages.recordVoice'), title: t('messages.recordVoice'),
     }, icon('mic', 'sm'));
 
     const videoBtn = el('button', {
@@ -1349,32 +1347,11 @@ export async function renderMessages(mount, { id } = {}) {
       onClick: openVideoMessage,
     }, icon('camera', 'sm'));
 
-    micBtn.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      // While recording, a tap on the mic stops and previews the note.
-      if (voice) { stopVoice(); return; }
+    micBtn.addEventListener('click', () => {
+      // Tap once to start; the recording then runs hands-free until Stop.
       if (voiceStarting) return;
-      releaseWhileStarting = false;
-      pendingLock = false;
-      pressStartedAt = Date.now();
-      startVoice();
-      const onUp = () => {
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
-        const quick = Date.now() - pressStartedAt < 350;
-        if (voiceStarting) {
-          // Released before the mic was ready: remember what to do next.
-          if (quick) pendingLock = true;
-          else releaseWhileStarting = true;
-          return;
-        }
-        if (voiceLocked) return;
-        // A quick tap starts hands-free recording; a hold and release sends.
-        if (quick) lockVoice(true);
-        else stopVoice();
-      };
-      window.addEventListener('pointerup', onUp, { once: true });
-      window.addEventListener('pointercancel', onUp, { once: true });
+      if (voice) stopVoice();
+      else startVoice();
     });
     micBtn.addEventListener('contextmenu', (event) => event.preventDefault());
 

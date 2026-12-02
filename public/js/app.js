@@ -31,7 +31,7 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
 /* Bump this when shipping user-visible changes: each version shows the
    "What's new" popup once, on the next visit. */
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
@@ -242,6 +242,7 @@ function maybeShowWhatsNew() {
       ['sparkle', t('whatsNew.media6')],
       ['share', t('whatsNew.media7')],
       ['theme', t('whatsNew.media8')],
+      ['video', t('whatsNew.media9')],
     ];
     box.appendChild(el('ul', { class: 'whatsnew-list' },
       ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),

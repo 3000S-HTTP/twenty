@@ -44,7 +44,7 @@ const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'strict-origin-when-cross-origin',
-  'permissions-policy': 'geolocation=(), microphone=(), camera=()',
+  'permissions-policy': 'geolocation=(), microphone=(self), camera=(self)',
 };
 
 async function serveFile(res, filePath, { immutable = false, range = '' } = {}) {

@@ -672,15 +672,53 @@ export class VoiceRecorder {
 /* Video-note recorder                                                 */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Video-note recorder.
+ *
+ * The camera preview mirrors the front camera like a selfie view, and the
+ * recording is composed through a canvas so the saved file carries the same
+ * mirrored orientation (the rear camera stays unmirrored). Composing through
+ * the canvas also lets the user flip cameras mid-recording: only the camera
+ * track is replaced, while the recorder keeps writing one continuous file and
+ * the elapsed time is untouched. Browsers without canvas capture fall back to
+ * recording the camera stream directly and keep the flip button disabled
+ * while recording, so the result is still one playable video.
+ */
 export class VideoRecorder {
   constructor() {
-    this.stream = null;
+    this.videoEl = null;
+    this.cameraStream = null;
+    this.videoTrack = null;
+    this.audioTrack = null;
+    this.recordStream = null;
     this.recorder = null;
+    this.canvas = null;
+    this.context = null;
+    this.canvasStream = null;
+    this.drawTimer = 0;
     this.chunks = [];
     this.startedAt = 0;
     this.active = false;
     this.facing = 'user';
     this.mimeType = '';
+    this.cancelled = false;
+  }
+
+  get mirrored() {
+    return this.facing === 'user';
+  }
+
+  /** Mid-recording switching needs the canvas pipeline; direct camera
+   *  recording cannot swap tracks without breaking the file. */
+  get canSwitchDuringRecording() {
+    return !this.active || !!this.canvasStream;
+  }
+
+  async acquire(facing, withAudio) {
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: withAudio ? { echoCancellation: true, noiseSuppression: true } : false,
+    });
   }
 
   async start(videoEl) {
@@ -689,39 +727,124 @@ export class VideoRecorder {
     }
     this.mimeType = recorderMime('video');
     if (!this.mimeType) throw new CompressionError('unsupported');
+    this.cancelled = false;
+    if (this.videoEl) this.release();
+    if (videoEl) this.videoEl = videoEl;
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: this.facing, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
+      stream = await this.acquire(this.facing, true);
     } catch (error) {
       if (error && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) {
         throw new CompressionError('denied');
       }
       throw new CompressionError('unsupported');
     }
-    this.stream = stream;
-    if (videoEl) {
-      videoEl.srcObject = stream;
-      videoEl.muted = true;
-      videoEl.playsInline = true;
-      await videoEl.play().catch(() => {});
+    if (this.cancelled) {
+      for (const track of stream.getTracks()) {
+        try { track.stop(); } catch { /* ignore */ }
+      }
+      throw new CompressionError('cancelled');
+    }
+    this.adopt(stream, this.facing, true);
+    await this.preview();
+  }
+
+  /** Point the preview element at the current camera and mirror it only for
+   *  the front camera, so preview and recording agree. */
+  adopt(stream, facing, tookAudio) {
+    const video = stream.getVideoTracks()[0] || null;
+    const audio = tookAudio ? (stream.getAudioTracks()[0] || null) : null;
+    for (const track of stream.getTracks()) {
+      if (track !== video && track !== audio) {
+        try { track.stop(); } catch { /* ignore */ }
+      }
+    }
+    if (audio) this.audioTrack = audio;
+    this.videoTrack = video;
+    this.facing = facing;
+    const tracks = [];
+    if (video) tracks.push(video);
+    if (this.audioTrack) tracks.push(this.audioTrack);
+    this.cameraStream = tracks.length ? new MediaStream(tracks) : stream;
+    if (this.videoEl) {
+      this.videoEl.srcObject = this.cameraStream;
+      this.videoEl.muted = true;
+      this.videoEl.playsInline = true;
+      this.videoEl.classList.toggle('is-mirrored', facing === 'user');
     }
   }
 
+  async preview() {
+    if (!this.videoEl) return;
+    try { await this.videoEl.play(); } catch { /* autoplay can be blocked */ }
+  }
+
   async flip(videoEl) {
-    if (this.active) return;
-    this.facing = this.facing === 'user' ? 'environment' : 'user';
-    this.release();
-    await this.start(videoEl);
+    if (videoEl) this.videoEl = videoEl;
+    const next = this.facing === 'user' ? 'environment' : 'user';
+    const withAudio = !this.audioTrack;
+    // Phones cannot keep two cameras open, so release the old lens before
+    // asking for the other one. The canvas keeps the recording alive.
+    if (this.videoTrack) {
+      try { this.videoTrack.stop(); } catch { /* ignore */ }
+      this.videoTrack = null;
+    }
+    let stream = null;
+    try {
+      stream = await this.acquire(next, withAudio);
+    } catch (error) {
+      // Put the previous camera back so a failed flip never leaves a dark
+      // recorder. The captured footage so far is untouched.
+      if (this.cancelled) throw new CompressionError('cancelled');
+      let restored = null;
+      try { restored = await this.acquire(this.facing, withAudio); } catch { /* ignore */ }
+      if (restored) {
+        this.adopt(restored, this.facing, withAudio);
+        await this.preview();
+      }
+      throw error;
+    }
+    if (this.cancelled) {
+      for (const track of stream.getTracks()) {
+        try { track.stop(); } catch { /* ignore */ }
+      }
+      throw new CompressionError('cancelled');
+    }
+    this.adopt(stream, next, withAudio);
+    await this.preview();
   }
 
   startRecording() {
-    if (!this.stream) return;
+    if (!this.videoTrack || !this.videoEl) return;
     this.chunks = [];
     this.startedAt = performance.now();
-    this.recorder = new MediaRecorder(this.stream, {
+    const canvas = document.createElement('canvas');
+    canvas.width = this.videoEl.videoWidth || 1280;
+    canvas.height = this.videoEl.videoHeight || 720;
+    const context = canvas.getContext('2d');
+    const captured = !!(context && typeof canvas.captureStream === 'function');
+    let stream = this.cameraStream;
+    if (captured) {
+      this.canvas = canvas;
+      this.context = context;
+      // Paint a first frame immediately; some browsers emit no frame from a
+      // canvas stream until its bitmap has changed at least once.
+      context.fillStyle = '#000';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      this.canvasStream = canvas.captureStream(30);
+      stream = new MediaStream();
+      const video = this.canvasStream.getVideoTracks()[0];
+      if (video) stream.addTrack(video);
+      if (this.audioTrack) stream.addTrack(this.audioTrack);
+      this.drawFrame();
+      this.drawTimer = setInterval(() => this.drawFrame(), 33);
+    } else {
+      this.canvas = null;
+      this.context = null;
+      this.canvasStream = null;
+    }
+    this.recordStream = stream;
+    this.recorder = new MediaRecorder(stream, {
       mimeType: this.mimeType,
       videoBitsPerSecond: 1_200_000,
       audioBitsPerSecond: 64000,
@@ -733,6 +856,49 @@ export class VideoRecorder {
     this.active = true;
   }
 
+  /** Paint the current camera frame into the canvas, mirrored for the front
+   *  camera. Cover-fit keeps the aspect ratio when the other lens reports a
+   *  different frame size mid-recording. A timer drives the draws instead of
+   *  requestAnimationFrame so recording keeps advancing when the tab is in the
+   *  background. */
+  drawFrame() {
+    if (!this.canvas || !this.context) return;
+    const video = this.videoEl;
+    const width = this.canvas.width;
+    const height = this.canvas.height;
+    if (video && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+      const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
+      const drawWidth = video.videoWidth * scale;
+      const drawHeight = video.videoHeight * scale;
+      const x = (width - drawWidth) / 2;
+      const y = (height - drawHeight) / 2;
+      try {
+        this.context.save();
+        if (this.mirrored) {
+          this.context.translate(width, 0);
+          this.context.scale(-1, 1);
+        }
+        this.context.drawImage(video, x, y, drawWidth, drawHeight);
+        this.context.restore();
+      } catch {
+        // A frame can briefly be unavailable right after a camera flip; the
+        // next tick picks it up.
+      }
+    }
+  }
+
+  stopDrawing() {
+    if (this.drawTimer) {
+      clearInterval(this.drawTimer);
+      this.drawTimer = 0;
+    }
+    if (this.canvasStream) {
+      for (const track of this.canvasStream.getVideoTracks()) {
+        try { track.stop(); } catch { /* ignore */ }
+      }
+    }
+  }
+
   elapsed() {
     return this.active ? (performance.now() - this.startedAt) / 1000 : 0;
   }
@@ -740,22 +906,26 @@ export class VideoRecorder {
   async stop() {
     if (!this.recorder || !this.active) return null;
     const duration = Math.max(0.1, this.elapsed());
+    const mime = this.recorder.mimeType || this.mimeType;
     this.active = false;
     const blob = await new Promise((resolve) => {
       this.recorder.addEventListener('stop', () => {
-        resolve(new Blob(this.chunks, { type: this.recorder.mimeType || 'video/webm' }));
+        resolve(new Blob(this.chunks, { type: mime || 'video/webm' }));
       }, { once: true });
       try { this.recorder.stop(); } catch { resolve(null); }
     });
+    this.stopDrawing();
     this.release();
     if (!blob || !blob.size) return null;
-    const mimeBase = String(this.mimeType || blob.type || 'video/webm').split(';')[0];
+    const mimeBase = String(mime || blob.type || 'video/webm').split(';')[0];
     const ext = mimeBase.includes('mp4') ? 'mp4' : 'webm';
     return { blob, duration, ext, type: mimeBase, name: `video-note-${Date.now()}.${ext}` };
   }
 
   cancel() {
+    this.cancelled = true;
     this.active = false;
+    this.stopDrawing();
     if (this.recorder && this.recorder.state !== 'inactive') {
       try { this.recorder.stop(); } catch { /* ignore */ }
     }
@@ -763,8 +933,26 @@ export class VideoRecorder {
   }
 
   release() {
-    for (const track of this.stream ? this.stream.getTracks() : []) track.stop();
-    this.stream = null;
+    this.stopDrawing();
+    const tracks = new Set();
+    for (const stream of [this.cameraStream, this.recordStream, this.canvasStream]) {
+      if (!stream) continue;
+      for (const track of stream.getTracks()) tracks.add(track);
+    }
+    if (this.videoTrack) tracks.add(this.videoTrack);
+    if (this.audioTrack) tracks.add(this.audioTrack);
+    for (const track of tracks) {
+      try { track.stop(); } catch { /* ignore */ }
+    }
+    if (this.videoEl && this.videoEl.srcObject) this.videoEl.srcObject = null;
+    this.cameraStream = null;
+    this.recordStream = null;
+    this.canvasStream = null;
+    this.videoTrack = null;
+    this.audioTrack = null;
+    this.recorder = null;
+    this.canvas = null;
+    this.context = null;
   }
 }
 
@@ -790,10 +978,58 @@ function pseudoWave(seed, count = 34) {
   return bars;
 }
 
-/** Inline audio / voice player with seek, duration and speed control. */
+/** Drag / keyboard seeking that works in both LTR and RTL layouts. */
+function bindSeek(track, getDuration, onSeek) {
+  const setFromClientX = (clientX) => {
+    const duration = getDuration();
+    if (!duration) return;
+    const rect = track.getBoundingClientRect();
+    if (!rect.width) return;
+    const rtl = getComputedStyle(track).direction === 'rtl';
+    let ratio = (clientX - rect.left) / rect.width;
+    if (rtl) ratio = 1 - ratio;
+    onSeek(Math.max(0, Math.min(1, ratio)) * duration);
+  };
+  let dragging = false;
+  track.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    dragging = true;
+    try { track.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    setFromClientX(event.clientX);
+  });
+  track.addEventListener('pointermove', (event) => {
+    if (dragging) setFromClientX(event.clientX);
+  });
+  const end = (event) => {
+    dragging = false;
+    try { track.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+  };
+  track.addEventListener('pointerup', end);
+  track.addEventListener('pointercancel', end);
+  track.addEventListener('keydown', (event) => {
+    const duration = getDuration();
+    if (!duration) return;
+    const step = event.shiftKey ? 10 : 5;
+    const current = Number(track.getAttribute('aria-valuenow')) || 0;
+    let next = current;
+    if (event.key === 'ArrowRight') next = current + step;
+    else if (event.key === 'ArrowLeft') next = current - step;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = duration;
+    else return;
+    event.preventDefault();
+    onSeek(Math.max(0, Math.min(duration, next)));
+  });
+}
+
+/**
+ * Inline audio player. Regular audio clips keep the compact row; voice notes
+ * get their own pixel-art card: square play key, block waveform that fills as
+ * it plays, and a pixel seek track.
+ */
 export function audioPlayer(attachment) {
-  const voice = attachment.kind === 'voice';
-  const box = el('div', { class: `msg-audio${voice ? ' voice' : ''}` });
+  if (attachment.kind === 'voice') return voicePlayer(attachment);
+  const box = el('div', { class: 'msg-audio' });
   const audio = el('audio', { preload: 'metadata', src: attachment.url });
   const bars = el('div', { class: 'audio-bars', 'aria-hidden': 'true' });
   const levels = pseudoWave(attachment.url || attachment.name || 'audio');
@@ -851,9 +1087,94 @@ export function audioPlayer(attachment) {
   return box;
 }
 
-/** Inline video with aspect-ratio aware sizing. */
+/** Pixel-art card used only for voice messages. */
+function voicePlayer(attachment) {
+  const box = el('div', { class: 'voice-msg' });
+  const audio = el('audio', { preload: 'metadata', src: attachment.url });
+  const levelCount = 30;
+  const levels = pseudoWave(attachment.url || attachment.name || 'voice', levelCount);
+  const wave = el('div', {
+    class: 'voice-wave', role: 'slider', tabindex: '0',
+    'aria-label': t('messages.seek'), 'aria-valuemin': '0', 'aria-valuemax': '0', 'aria-valuenow': '0',
+  });
+  const blocks = levels.map((level, index) => {
+    const bar = el('span', { class: 'voice-bar', style: { '--h': `${Math.round(level * 100)}%` } });
+    bar.dataset.index = String(index);
+    wave.appendChild(bar);
+    return bar;
+  });
+  const play = el('button', {
+    class: 'voice-play', type: 'button', 'aria-label': t('messages.play'),
+  }, icon('play', 'sm'));
+  const time = el('span', { class: 'voice-time', text: '0:00' });
+  const total = el('span', { class: 'voice-total', text: formatDuration(attachment.duration || 0) });
+  const speed = el('button', { class: 'voice-speed', type: 'button', text: '1x', title: t('messages.speed') });
+  const download = el('a', {
+    class: 'voice-dl', href: attachment.url, download: attachment.name || '',
+    title: t('messages.download'), 'aria-label': t('messages.download'),
+  }, icon('download', 'sm'));
+  const track = el('div', { class: 'voice-track', 'aria-hidden': 'true' }, el('span', { class: 'voice-fill' }));
+
+  const durationOf = () => (Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : (attachment.duration || 0));
+  const paint = () => {
+    const duration = durationOf();
+    const ratio = duration ? Math.min(1, audio.currentTime / duration) : 0;
+    time.textContent = formatDuration(audio.currentTime);
+    if (duration) total.textContent = formatDuration(duration);
+    wave.setAttribute('aria-valuemax', String(Math.round(duration)));
+    wave.setAttribute('aria-valuenow', String(Math.round(audio.currentTime)));
+    wave.style.setProperty('--p', `${ratio * 100}%`);
+    track.firstChild.style.width = `${ratio * 100}%`;
+    const cursor = ratio * levelCount;
+    blocks.forEach((bar, index) => bar.classList.toggle('is-played', index < cursor));
+    play.replaceChildren(icon(audio.paused ? 'play' : 'pause', 'sm'));
+    play.setAttribute('aria-label', t(audio.paused ? 'messages.play' : 'messages.pause'));
+    box.classList.toggle('is-playing', !audio.paused);
+  };
+
+  play.addEventListener('click', async () => {
+    if (audio.paused) {
+      try { await audio.play(); } catch { /* autoplay blocked */ }
+    } else {
+      audio.pause();
+    }
+    paint();
+  });
+  audio.addEventListener('play', paint);
+  audio.addEventListener('pause', paint);
+  audio.addEventListener('timeupdate', paint);
+  audio.addEventListener('loadedmetadata', paint);
+  audio.addEventListener('ended', () => { audio.currentTime = 0; paint(); });
+  bindSeek(wave, durationOf, (seconds) => { audio.currentTime = seconds; paint(); });
+  const speeds = [1, 1.5, 2];
+  speed.addEventListener('click', () => {
+    const next = speeds[(speeds.indexOf(audio.playbackRate) + 1) % speeds.length];
+    audio.playbackRate = next;
+    speed.textContent = `${next}x`;
+  });
+
+  box.appendChild(el('div', { class: 'voice-inner' },
+    play,
+    el('div', { class: 'voice-body' },
+      el('div', { class: 'voice-top' }, wave, el('span', { class: 'voice-mic', 'aria-hidden': 'true' }, icon('mic', 'sm'))),
+      track,
+      el('div', { class: 'voice-meta' }, time, total, speed, download),
+    ),
+  ));
+  queueMicrotask(paint);
+  return box;
+}
+
+/**
+ * Video player. Regular clips keep native controls; video messages get the
+ * dedicated 1:1 pixel frame with custom play, seek and fullscreen controls.
+ * The source file is never scaled or cropped on disk — only the frame crops it.
+ */
 export function videoPlayer(attachment, { note = false } = {}) {
-  const box = el('div', { class: `msg-video${note ? ' note' : ''}` });
+  if (note) return videoNote(attachment);
+  const box = el('div', { class: 'msg-video' });
   const video = el('video', {
     src: attachment.url,
     controls: true,
@@ -866,6 +1187,76 @@ export function videoPlayer(attachment, { note = false } = {}) {
   }
   if (attachment.thumb) video.poster = attachment.thumb;
   box.appendChild(video);
+  return box;
+}
+
+/** Dedicated square video-note frame with pixel chrome. */
+function videoNote(attachment) {
+  const box = el('div', { class: 'video-note' });
+  const frame = el('div', { class: 'vn-frame' });
+  const video = el('video', {
+    class: 'vn-video', src: attachment.url, playsInline: true, preload: 'metadata',
+    'aria-label': kindLabel(attachment.kind),
+  });
+  if (attachment.thumb) video.poster = attachment.thumb;
+  const mark = el('span', { class: 'vn-mark', 'aria-hidden': 'true' }, icon('camera', 'sm'));
+  const fullBtn = el('button', {
+    class: 'vn-full', type: 'button', 'aria-label': t('messages.fullscreen'), title: t('messages.fullscreen'),
+  }, icon('fullscreen', 'sm'));
+  const playBtn = el('button', {
+    class: 'vn-play', type: 'button', 'aria-label': t('messages.play'),
+  }, icon('play', 'sm'));
+  const track = el('div', {
+    class: 'vn-track', role: 'slider', tabindex: '0',
+    'aria-label': t('messages.seek'), 'aria-valuemin': '0', 'aria-valuemax': '0', 'aria-valuenow': '0',
+  }, el('span', { class: 'vn-fill' }));
+  const time = el('span', { class: 'vn-time', text: formatDuration(attachment.duration || 0) });
+
+  const durationOf = () => (Number.isFinite(video.duration) && video.duration > 0
+    ? video.duration
+    : (attachment.duration || 0));
+  const paint = () => {
+    const duration = durationOf();
+    const ratio = duration ? Math.min(1, video.currentTime / duration) : 0;
+    track.firstChild.style.width = `${ratio * 100}%`;
+    track.setAttribute('aria-valuemax', String(Math.round(duration)));
+    track.setAttribute('aria-valuenow', String(Math.round(video.currentTime)));
+    time.textContent = formatDuration(video.currentTime || attachment.duration || 0);
+    box.classList.toggle('is-playing', !video.paused);
+    playBtn.replaceChildren(icon(video.paused ? 'play' : 'pause', 'sm'));
+    playBtn.setAttribute('aria-label', t(video.paused ? 'messages.play' : 'messages.pause'));
+  };
+
+  const toggle = async () => {
+    if (video.paused) {
+      try { await video.play(); } catch { /* autoplay blocked */ }
+    } else {
+      video.pause();
+    }
+    paint();
+  };
+  playBtn.addEventListener('click', (event) => { event.stopPropagation(); toggle(); });
+  video.addEventListener('click', toggle);
+  video.addEventListener('play', paint);
+  video.addEventListener('pause', paint);
+  video.addEventListener('timeupdate', paint);
+  video.addEventListener('loadedmetadata', paint);
+  video.addEventListener('ended', () => { video.currentTime = 0; paint(); });
+  bindSeek(track, durationOf, (seconds) => { video.currentTime = seconds; paint(); });
+  fullBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const target = video;
+    if (typeof target.requestFullscreen === 'function') {
+      target.requestFullscreen().catch(() => {});
+    } else if (typeof target.webkitEnterFullscreen === 'function') {
+      target.webkitEnterFullscreen();
+    }
+  });
+
+  frame.append(video, el('div', { class: 'vn-top' }, mark, fullBtn), playBtn,
+    el('div', { class: 'vn-bottom' }, track, time));
+  box.appendChild(frame);
+  queueMicrotask(paint);
   return box;
 }
 

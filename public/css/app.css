@@ -23,10 +23,10 @@
 :root {
   /* Pixel faces everywhere. Persian uses Rooyin Free and falls back to
      Vazirmatn for any glyph the pixel face doesn't cover. */
-  --font-display: 'Silkscreen', 'Pixelify Sans', ui-monospace, monospace;
-  --font-pixel: 'Pixelify Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Silkscreen', 'Pixelify Sans', 'RooyinFree', ui-monospace, monospace;
+  --font-pixel: 'Pixelify Sans', 'RooyinFree', 'Segoe UI', system-ui, sans-serif;
   /* Everything reads in a pixel face now — notes, captions, messages, inputs. */
-  --font-body: 'Pixelify Sans', 'Inter', -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-body: 'Pixelify Sans', 'RooyinFree', 'Inter', -apple-system, 'Segoe UI', Roboto, sans-serif;
   /* User-written text is language-aware: Latin glyphs take the English pixel
      face, while Persian/Arabic glyphs fall through to Rooyin Free. The browser
      resolves this per character, so mixed captions are correct in any UI
@@ -43,6 +43,18 @@
   --shadow-dir: 1;
   /* Small-caps tracking for Latin UI labels. Persian turns this off. */
   --track: .02em;
+  /* Stepped pixel corners shared by the video-note and voice-message frames. */
+  --pixel-notch: polygon(
+    0 9px, 3px 9px, 3px 6px, 6px 6px, 6px 3px, 9px 3px, 9px 0,
+    calc(100% - 9px) 0, calc(100% - 9px) 3px, calc(100% - 6px) 3px,
+    calc(100% - 6px) 6px, calc(100% - 3px) 6px, calc(100% - 3px) 9px,
+    100% 9px, 100% calc(100% - 9px), calc(100% - 3px) calc(100% - 9px),
+    calc(100% - 3px) calc(100% - 6px), calc(100% - 6px) calc(100% - 6px),
+    calc(100% - 6px) calc(100% - 3px), calc(100% - 9px) calc(100% - 3px),
+    calc(100% - 9px) 100%, 9px 100%, 9px calc(100% - 3px),
+    6px calc(100% - 3px), 6px calc(100% - 6px), 3px calc(100% - 6px),
+    3px calc(100% - 9px), 0 calc(100% - 9px)
+  );
 }
 
 /* Persian also gets a pixel face: Rooyin Free covers Persian/Arabic glyphs. */
@@ -1848,8 +1860,80 @@ body.chat-open .messages-layout .bubbles {
   display: block; width: 100%; max-height: 420px; background: #000;
   border: 2px solid var(--line);
 }
-.msg-video.note { max-width: 300px; }
-.msg-video.note video { max-height: 380px; object-fit: cover; border-radius: 12px; }
+
+/* Dedicated video-message frame. It is deliberately square with stepped
+   pixel corners so it can never be mistaken for a regular video attachment.
+   The frame crops the view with object-fit; the stored file is untouched. */
+.video-note {
+  width: min(246px, 100%);
+  margin: 0 0 .15rem;
+  filter: drop-shadow(3px 3px 0 var(--shadow));
+}
+[dir='rtl'] .video-note { filter: drop-shadow(-3px 3px 0 var(--shadow)); }
+.vn-frame {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  padding: 3px;
+  background: var(--line);
+  clip-path: var(--pixel-notch);
+  overflow: hidden;
+}
+.vn-video {
+  display: block; width: 100%; height: 100%;
+  object-fit: cover; object-position: center;
+  background: #000;
+}
+.vn-top {
+  position: absolute; inset-inline: 0; top: 0; z-index: 2;
+  display: flex; align-items: flex-start; justify-content: space-between;
+  padding: .4rem .42rem;
+  background: linear-gradient(180deg, rgba(6, 8, 12, .55), transparent);
+  pointer-events: none;
+}
+.vn-mark, .vn-full {
+  width: 1.55rem; height: 1.55rem; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(6, 8, 12, .62); color: #fff;
+  border: 1px solid rgba(255, 255, 255, .42);
+}
+.vn-mark .pixel-icon, .vn-full .pixel-icon { width: .9rem; height: .9rem; }
+.vn-full { pointer-events: auto; cursor: pointer; }
+.vn-full:hover { background: rgba(6, 8, 12, .85); }
+.vn-play {
+  position: absolute; inset: 0; margin: auto; z-index: 2;
+  width: 3.1rem; height: 3.1rem; padding: 0;
+  display: grid; place-items: center;
+  background: rgba(6, 8, 12, .66); color: #fff;
+  border: 2px solid rgba(255, 255, 255, .9);
+  cursor: pointer;
+  transition: opacity .14s steps(2, end), transform .14s steps(2, end);
+}
+.vn-play .pixel-icon { width: 1.35rem; height: 1.35rem; fill: currentColor; }
+.vn-play:hover { background: rgba(6, 8, 12, .86); }
+.video-note.is-playing .vn-play { opacity: .22; transform: scale(.9); }
+.video-note.is-playing .vn-play:hover,
+.video-note.is-playing .vn-play:focus-visible { opacity: .95; transform: none; }
+.vn-bottom {
+  position: absolute; inset-inline: 0; bottom: 0; z-index: 2;
+  display: flex; align-items: flex-end; gap: .4rem;
+  padding: .4rem .42rem .45rem;
+  background: linear-gradient(0deg, rgba(6, 8, 12, .68), transparent);
+}
+.vn-track {
+  position: relative; flex: 1; height: .6rem; cursor: pointer;
+  touch-action: none; outline-offset: 2px;
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .34) 0 4px, transparent 4px 7px);
+}
+.vn-fill {
+  display: block; height: 100%; width: 0;
+  background: repeating-linear-gradient(90deg, #fff 0 4px, transparent 4px 7px);
+}
+.vn-time {
+  flex: none; padding: .05rem .3rem;
+  font-family: var(--font-pixel); font-size: .68rem; font-variant-numeric: tabular-nums;
+  color: #fff; background: rgba(6, 8, 12, .72);
+  border: 1px solid rgba(255, 255, 255, .42);
+}
 
 .msg-audio {
   display: flex; align-items: center; flex-wrap: wrap; gap: .4rem;
@@ -1880,6 +1964,71 @@ body.chat-open .messages-layout .bubbles {
 .audio-download { color: inherit; opacity: .75; display: inline-flex; }
 .audio-download:hover { opacity: 1; }
 .audio-download .pixel-icon { width: .95rem; height: .95rem; }
+
+/* Dedicated voice-message card: pixel frame, block waveform and a square
+   play key. Regular audio attachments keep the compact row above. */
+.voice-msg {
+  width: min(268px, 100%);
+  margin: 0 0 .15rem;
+  padding: 2px;
+  background: var(--line);
+  clip-path: var(--pixel-notch);
+}
+.voice-inner {
+  display: flex; align-items: center; gap: .5rem;
+  padding: .42rem .45rem;
+  background: var(--card-2);
+  clip-path: var(--pixel-notch);
+}
+.voice-play {
+  flex: none; width: 2.35rem; height: 2.35rem; padding: 0;
+  display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink);
+  border: 2px solid var(--line); cursor: pointer;
+}
+.voice-play .pixel-icon { width: 1rem; height: 1rem; fill: currentColor; }
+.voice-play:hover { background: var(--accent-2); color: var(--ink); }
+.voice-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .26rem; }
+.voice-top { display: flex; align-items: center; gap: .3rem; min-width: 0; }
+.voice-wave {
+  flex: 1; min-width: 0; height: 1.85rem; cursor: pointer;
+  display: flex; align-items: center; gap: 2px;
+  touch-action: none; outline-offset: 2px;
+}
+.voice-bar {
+  flex: 1; min-width: 2px; height: var(--h, 40%);
+  background: var(--muted); opacity: .42;
+}
+.voice-bar.is-played { background: var(--accent); opacity: 1; }
+.voice-mic { flex: none; display: inline-flex; color: var(--muted); opacity: .8; }
+.voice-mic .pixel-icon { width: .8rem; height: .8rem; }
+.voice-track {
+  height: 3px;
+  background: repeating-linear-gradient(90deg, var(--muted) 0 4px, transparent 4px 6px);
+  opacity: .4;
+}
+.voice-fill {
+  display: block; height: 100%; width: 0;
+  background: repeating-linear-gradient(90deg, var(--accent) 0 4px, transparent 4px 6px);
+}
+.voice-meta {
+  display: flex; align-items: center; gap: .3rem;
+  font-family: var(--font-pixel); font-size: .64rem;
+  font-variant-numeric: tabular-nums; color: var(--muted);
+  white-space: nowrap;
+}
+.voice-time { color: var(--ink); font-weight: 700; }
+.voice-total::before { content: '/'; margin-inline-end: .18rem; opacity: .55; }
+.voice-speed {
+  margin-inline-start: auto; padding: 0 .25rem;
+  font-family: var(--font-pixel); font-size: .62rem;
+  border: 1px solid var(--line); background: transparent;
+  color: var(--ink); cursor: pointer;
+}
+.voice-speed:hover { background: var(--accent); color: var(--accent-ink); }
+.voice-dl { display: inline-flex; color: var(--ink); opacity: .68; }
+.voice-dl:hover { opacity: 1; }
+.voice-dl .pixel-icon { width: .8rem; height: .8rem; }
 
 .msg-file {
   display: flex; align-items: center; gap: .5rem; min-width: 230px; max-width: 330px;
@@ -1942,29 +2091,64 @@ body.chat-open .messages-layout .bubbles {
 .send-btn { flex: none; align-self: flex-end; }
 
 .record-bar {
-  display: flex; align-items: center; gap: .55rem; padding: .5rem .7rem;
-  border-bottom: 2px solid var(--line); background: var(--card-2);
+  position: relative;
+  display: flex; align-items: center; gap: .55rem;
+  margin: .4rem .55rem;
+  padding: .38rem .45rem;
+  border: 2px solid var(--line);
+  background: var(--card-2);
+  clip-path: var(--pixel-notch);
+  filter: drop-shadow(3px 3px 0 var(--shadow));
 }
-.record-live { display: flex; align-items: center; gap: .45rem; flex: 1; min-width: 0; color: var(--accent); }
+[dir='rtl'] .record-bar { filter: drop-shadow(-3px 3px 0 var(--shadow)); }
+.record-live { display: flex; align-items: center; gap: .4rem; flex: 1; min-width: 0; color: var(--ink); }
+.record-mic {
+  flex: none; width: 1.75rem; height: 1.75rem;
+  display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink);
+  border: 2px solid var(--line);
+}
+.record-mic .pixel-icon { width: .9rem; height: .9rem; }
 .record-dot {
-  flex: none; width: .6rem; height: .6rem; background: currentColor;
+  flex: none; width: .5rem; height: .5rem; background: var(--danger);
+  box-shadow: 0 0 0 1px var(--line);
   animation: rec-pulse 1s steps(2, end) infinite;
 }
-@keyframes rec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
-.record-wave { flex: 1; min-width: 60px; width: 120px; height: 34px; color: var(--accent); }
+@keyframes rec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .22; } }
+.record-rec {
+  flex: none; font-family: var(--font-pixel); font-size: .6rem; font-weight: 700;
+  letter-spacing: .08em; color: var(--danger);
+}
+.record-wave {
+  flex: 1; min-width: 50px; width: 120px; height: 30px;
+  color: var(--accent); image-rendering: pixelated;
+}
 .record-time {
-  flex: none; font-family: var(--font-pixel); font-size: .8rem;
+  flex: none; padding: .02rem .3rem;
+  font-family: var(--font-pixel); font-size: .78rem;
   font-variant-numeric: tabular-nums;
+  background: var(--card); border: 1px solid var(--line);
 }
 .record-hint {
   flex: 0 1 auto; min-width: 0; font-size: .7rem; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-inline-start: 2px solid var(--line); padding-inline-start: .5rem;
 }
 .record-actions { flex: none; display: flex; align-items: center; gap: .3rem; }
 .record-actions .btn { white-space: nowrap; }
+.record-stop {
+  border: 2px solid var(--line);
+  background: var(--danger); color: var(--accent-ink);
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+.record-stop:hover { background: var(--accent); }
+.record-stop:active { transform: translate(2px, 2px); box-shadow: none; }
 
 .recorder-stage { position: relative; border: 2px solid var(--line); background: #000; overflow: hidden; }
 .recorder-video { display: block; width: 100%; max-height: 58vh; object-fit: cover; }
+/* Selfie preview: the front camera is mirrored on screen. The recorded file is
+   composed mirrored too, so the playback preview must not add this class. */
+.recorder-video.is-mirrored { transform: scaleX(-1); }
 .recorder-timer {
   position: absolute; top: .5rem; inset-inline-start: .5rem; padding: .1rem .4rem;
   background: rgba(0, 0, 0, .58); color: #fff; font-variant-numeric: tabular-nums;
@@ -2021,11 +2205,36 @@ body.chat-open .messages-layout .bubbles {
 [data-theme='iron'] .audio-speed {
   border-color: #98a4ae;
 }
+
+/* IRON SILVER media: the same shapes and sizes, finished in brushed steel
+   instead of the warm accent ink used by the other themes. */
+[data-theme='iron'] .video-note { filter: drop-shadow(3px 3px 0 #39434d); }
+[dir='rtl'][data-theme='iron'] .video-note { filter: drop-shadow(-3px 3px 0 #39434d); }
+[data-theme='iron'] .vn-frame { background: #b9c2c9; }
+[data-theme='iron'] .vn-mark,
+[data-theme='iron'] .vn-full { background: rgba(21, 30, 38, .72); border-color: #b9c2c9; }
+[data-theme='iron'] .voice-msg { background: #b9c2c9; }
+[data-theme='iron'] .voice-inner { background: linear-gradient(180deg, #89949d, #7d8892); }
+[data-theme='iron'] .voice-play {
+  background: #4e5963; color: #e8edf1; border-color: #98a4ae;
+}
+[data-theme='iron'] .voice-play:hover { background: #39434d; color: #f2f5f7; }
+[data-theme='iron'] .voice-bar { background: #4e5963; }
+[data-theme='iron'] .voice-bar.is-played { background: #e8edf1; }
+[data-theme='iron'] .voice-time,
+[data-theme='iron'] .voice-speed { color: #151e26; }
+[data-theme='iron'] .voice-speed { border-color: #6f7a83; }
+[data-theme='iron'] .voice-speed:hover { background: #4e5963; color: #f2f5f7; }
 [data-theme='iron'] .record-bar {
   background: linear-gradient(180deg, #89949d, #7d8892);
-  border-bottom-color: #98a4ae;
+  border-color: #98a4ae;
 }
-[data-theme='iron'] .record-dot { background: #d8e0e6; }
+[data-theme='iron'] .record-mic {
+  background: #4e5963; color: #e8edf1; border-color: #98a4ae;
+}
+[data-theme='iron'] .record-time { background: #89949d; border-color: #6f7a83; }
+[data-theme='iron'] .record-dot { background: #a85048; box-shadow: 0 0 0 1px #39434d; }
+[data-theme='iron'] .record-stop { background: #8f4a42; border-color: #98a4ae; color: #f6ecea; }
 [data-theme='iron'] .attach-progress { border-color: #6f7a83; }
 [data-theme='iron'] .attach-bar { background: linear-gradient(180deg, #55606a, #39434d); }
 [data-theme='iron'] .messages-layout:not(.split) .chat-panel .frame { position: relative; }
@@ -2046,6 +2255,9 @@ body.chat-open .messages-layout .bubbles {
   .msg-audio { min-width: 190px; max-width: 300px; }
   .msg-file { min-width: 190px; max-width: 300px; }
   .msg-file-name { max-width: 170px; }
+  .video-note { width: min(208px, 100%); }
+  .voice-msg { width: min(238px, 100%); }
+  .record-bar { gap: .4rem; margin: .35rem .4rem; padding: .32rem .38rem; }
   .composer-tool { width: 2.25rem; height: 2.25rem; }
   .chat-form { gap: .3rem; padding: .5rem; }
   .record-hint { display: none; }
@@ -2061,6 +2273,9 @@ body.chat-open .messages-layout .bubbles {
   .msg { max-width: 88%; }
   .msg-audio { min-width: 170px; }
   .audio-bars { display: none; }
+  .video-note { width: min(188px, 100%); }
+  .voice-msg { width: 100%; }
+  .voice-mic { display: none; }
   .composer-mic { display: none; }
   .composer-camera { display: none; }
 }
