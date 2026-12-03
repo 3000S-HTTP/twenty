@@ -231,7 +231,9 @@ export function userLink(user, extraClass = '') {
 
 /** A small red light that blinks next to the creator's name. */
 export function creatorBadge(user) {
-  if (!user || !user.isCreator) return null;
+  // The `twenty` account shows the same badge purely as a display rule, so its
+  // stored account (is_creator) never has to change.
+  if (!user || (!user.isCreator && user.username !== 'twenty')) return null;
   return el('span', {
     class: 'creator-light',
     role: 'img',
