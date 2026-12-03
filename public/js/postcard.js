@@ -4,6 +4,8 @@ import { state, navigate } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t, formatNumber } from './i18n.js';
 import { getReaction, reactionIcon, reactionFills } from './reactions.js';
+import { applyCrop, croppedImg } from './crop.js';
+import { openCropEditor, cropPayload } from './imgedit.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -312,22 +314,57 @@ function carouselViewer(post, slides) {
 function editPostDialog(post) {
   return new Promise((resolve) => {
     const isNote = !post.image;
-    const slides = postSlides(post);
-    // The server only replaces a single slide; a carousel is shown read-only.
-    const hasCarousel = slides.length > 1;
+    const hasCarousel = Array.isArray(post.media) && post.media.length > 1;
+    // A mutable working copy of the slides so crops/order can be previewed
+    // before saving. Original ids are kept so reordering never re-creates them.
+    let working = (hasCarousel ? post.media : []).map((slide) => ({
+      id: slide.id ?? null,
+      image: slide.image,
+      width: slide.width || null,
+      height: slide.height || null,
+      crop: slide.crop || null,
+    }));
+    let coverId = post.coverMediaId ?? null;
+    let coverCrop = post.coverCrop || null;
+    let singleCrop = post.media && post.media[0] ? (post.media[0].crop || null) : null;
+    let replaced = null;
+    let replacedCrop = null;
+    let dragId = null;
+
     const textarea = el('textarea', {
       class: 'edit-caption content-input', dir: 'auto', maxlength: isNote ? '280' : '500',
     });
     textarea.value = post.caption || '';
     const errorBox = el('div');
-    let newImage = null;
     let busy = false;
     let settled = false;
 
-    let picker = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    // ---- single photo: replace or adjust the crop -----------------------
+    let singlePicker = null;
     if (!isNote && !hasCarousel) {
       const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
       const picked = el('span', { class: 'muted', text: t('edit.noChange') });
+
+      const adjustBtn = el('button', { class: 'btn sm', type: 'button' },
+        icon('crop', 'sm'), t('edit.adjustCrop'));
+      adjustBtn.addEventListener('click', async () => {
+        const src = replaced ? URL.createObjectURL(replaced.blob) : post.image;
+        const crop = await openCropEditor({ src, crop: replaced ? replacedCrop : singleCrop, title: t('edit.adjustCrop') });
+        if (replaced) URL.revokeObjectURL(src);
+        if (crop) {
+          if (replaced) replacedCrop = crop;
+          else singleCrop = crop;
+          previewImg.style.cssText = '';
+          applyCrop(previewImg, replaced ? replacedCrop : singleCrop);
+        }
+      });
+
       const chooseBtn = el('button', { class: 'btn sm', type: 'button' },
         icon('image', 'sm'), t('edit.replacePhoto'));
       chooseBtn.addEventListener('click', () => fileInput.click());
@@ -344,21 +381,82 @@ function editPostDialog(post) {
             errorBox.replaceChildren(el('div', { class: 'form-error', text: t('create.tooLarge') }));
             return;
           }
-          newImage = { ...optimized, name: file.name };
+          const objectUrl = URL.createObjectURL(optimized.blob);
+          const crop = await openCropEditor({ src: objectUrl, crop: null, title: t('crop.title') });
+          if (!crop) { URL.revokeObjectURL(objectUrl); return; }
+          replaced = { ...optimized, name: file.name };
+          replacedCrop = crop;
           picked.textContent = file.name;
+          previewImg.src = objectUrl;
+          applyCrop(previewImg, crop);
           errorBox.replaceChildren();
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
         }
       });
-      picker = el('div', { class: 'row wrap' }, chooseBtn, picked, fileInput);
+      singlePicker = el('div', { class: 'row wrap' }, chooseBtn, adjustBtn, picked, fileInput);
     }
 
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
+    const previewImg = (!isNote && !hasCarousel)
+      ? applyCrop(el('img', { src: post.image, alt: '' }), singleCrop)
+      : null;
+
+    // ---- carousel: crop, reorder and choose the grid preview -------------
+    const carouselBlock = hasCarousel ? el('div', { class: 'field' }) : null;
+    const paintCarousel = () => {
+      if (!carouselBlock) return;
+      clear(carouselBlock);
+      const strip = el('div', { class: 'edit-media-strip' });
+      working.forEach((slide, index) => {
+        const cell = el('div', {
+          class: `edit-media-cell${coverId && slide.id === coverId ? ' is-cover' : ''}`,
+          draggable: 'true',
+        });
+        cell.appendChild(applyCrop(el('img', { src: slide.image, alt: '', loading: 'lazy' }), slide.crop));
+        cell.appendChild(el('span', { class: 'edit-media-order', text: formatNumber(index + 1) }));
+        const tools = el('div', { class: 'edit-media-tools' },
+          el('button', {
+            class: 'media-tool', type: 'button', disabled: index === 0, 'aria-label': t('create.moveLeft'),
+            onClick: () => { const [s] = working.splice(index, 1); working.splice(index - 1, 0, s); paintCarousel(); },
+          }, icon('moveLeft', 'sm')),
+          el('button', {
+            class: 'media-tool', type: 'button', disabled: index === working.length - 1, 'aria-label': t('create.moveRight'),
+            onClick: () => { const [s] = working.splice(index, 1); working.splice(index + 1, 0, s); paintCarousel(); },
+          }, icon('moveRight', 'sm')),
+          el('button', {
+            class: 'media-tool', type: 'button', 'aria-label': t('crop.edit'), title: t('crop.edit'),
+            onClick: async () => {
+              const crop = await openCropEditor({ src: slide.image, crop: slide.crop, title: t('crop.title') });
+              if (crop) { slide.crop = crop; paintCarousel(); }
+            },
+          }, icon('crop', 'sm')),
+          el('button', {
+            class: 'media-tool', type: 'button', disabled: !!(coverId && slide.id === coverId), 'aria-label': t('create.setCover'), title: t('create.setCover'),
+            onClick: () => { coverId = slide.id; coverCrop = slide.crop; paintCarousel(); },
+          }, icon('star', 'sm')),
+        );
+        cell.appendChild(tools);
+        cell.addEventListener('dragstart', () => { dragId = slide.id; });
+        cell.addEventListener('dragover', (event) => event.preventDefault());
+        cell.addEventListener('drop', () => {
+          if (dragId === null || dragId === slide.id) return;
+          const from = working.findIndex((s) => s.id === dragId);
+          const to = working.findIndex((s) => s.id === slide.id);
+          if (from < 0 || to < 0) return;
+          const [moved] = working.splice(from, 1);
+          working.splice(to, 0, moved);
+          dragId = null;
+          paintCarousel();
+        });
+        strip.appendChild(cell);
+      });
+      carouselBlock.append(
+        el('label', { text: t('edit.carouselMedia') }),
+        strip,
+        el('p', { class: 'hint', text: t('edit.carouselEditableHint') }),
+      );
     };
+    paintCarousel();
 
     openModal((box, close) => {
       box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('edit.title') })));
@@ -366,16 +464,14 @@ function editPostDialog(post) {
         el('label', { text: isNote ? t('edit.captionNote') : t('edit.caption') }),
         textarea,
       ));
-      if (hasCarousel) {
+      if (previewImg) {
         box.appendChild(el('div', { class: 'field' },
-          el('label', { text: t('edit.carouselMedia') }),
-          el('div', { class: 'edit-media-strip' },
-            slides.map((slide) => el('img', { src: slide.image, alt: '', loading: 'lazy' })),
-          ),
-          el('p', { class: 'hint', text: t('edit.carouselMediaHint') }),
+          el('label', { text: t('edit.preview') }),
+          el('div', { class: 'edit-single-preview' }, previewImg),
         ));
       }
-      if (picker) box.appendChild(el('div', { class: 'field' }, el('label', { text: t('edit.photo') }), picker));
+      if (carouselBlock) box.appendChild(carouselBlock);
+      if (singlePicker) box.appendChild(el('div', { class: 'field' }, el('label', { text: t('edit.photo') }), singlePicker));
       box.appendChild(errorBox);
 
       const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('edit.save'));
@@ -390,12 +486,26 @@ function editPostDialog(post) {
         saveBtn.disabled = true;
         try {
           let payload;
-          if (newImage && !hasCarousel) {
+          if (replaced && !hasCarousel) {
             payload = new FormData();
-            payload.append('image', newImage.blob, newImage.name);
+            payload.append('image', replaced.blob, replaced.name);
             payload.append('caption', text);
-            if (newImage.width) payload.append('width', String(newImage.width));
-            if (newImage.height) payload.append('height', String(newImage.height));
+            if (replaced.width) payload.append('width', String(replaced.width));
+            if (replaced.height) payload.append('height', String(replaced.height));
+            payload.append('imageCrop', cropPayload(replacedCrop));
+          } else if (hasCarousel) {
+            const chosen = coverId ? working.find((slide) => slide.id === coverId) : working[0];
+            payload = {
+              caption: text,
+              mediaOrder: working.map((slide) => slide.id).filter(Boolean),
+              mediaCrops: working
+                .filter((slide) => slide.id)
+                .map((slide) => ({ id: slide.id, crop: cropPayload(slide.crop) })),
+              coverMediaId: coverId || null,
+              coverCrop: cropPayload(chosen ? chosen.crop : coverCrop),
+            };
+          } else if (!isNote) {
+            payload = { caption: text, imageCrop: cropPayload(singleCrop) };
           } else {
             payload = { caption: text };
           }
@@ -575,6 +685,8 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
   const applyUpdate = (updated) => {
     post.image = updated.image;
     post.caption = updated.caption;
+    post.coverCrop = updated.coverCrop;
+    post.coverMediaId = updated.coverMediaId;
     if (Array.isArray(updated.media)) post.media = updated.media;
     if (isNote) {
       if (noteTextEl) noteTextEl.textContent = updated.caption;
@@ -582,6 +694,13 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
       if (!isCarousel && updated.image && mediaImg) {
         mediaImg.src = updated.image;
         mediaImg.alt = updated.caption || t('card.photoBy', { name: authorName(post.author) });
+      }
+      // A carousel keeps its own slide index/listeners, so rebuild it from the
+      // saved order and crops rather than leaving stale slides on screen.
+      if (isCarousel && Array.isArray(updated.media)) {
+        const next = carouselViewer(post, postSlides(post));
+        media.replaceWith(next);
+        media = next;
       }
       paintCaption();
     }
@@ -665,7 +784,7 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     loading: 'lazy',
     decoding: 'async',
   }) : null;
-  const media = isNote
+  let media = isNote
     ? null
     : isCarousel
       ? carouselViewer(post, slides)
@@ -726,18 +845,18 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
 
 /** A square thumbnail for grids. `reposted` adds only the small repost mark
  *  used on profiles, so a repost stays visually identical to an original. */
-export function gridItem(post, { reposted = false } = {}) {
+export function gridItem(post, { reposted = false, onClick } = {}) {
   const isNote = !post.image;
   const slides = postSlides(post);
   return el('button', {
     class: `grid-item${isNote ? ' grid-note' : ''}`,
     type: 'button',
     'aria-label': post.caption || t('card.open'),
-    onClick: () => navigate(`/p/${post.id}`),
+    onClick: onClick || (() => navigate(`/p/${post.id}`)),
   },
     isNote
       ? el('span', { class: 'grid-note-text', text: post.caption })
-      : el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }),
+      : applyCrop(el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }), post.coverCrop),
     reposted
       ? el('span', {
           class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label'),

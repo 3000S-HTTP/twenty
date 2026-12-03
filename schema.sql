@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
   avatar        TEXT,
   pronouns      TEXT NOT NULL DEFAULT '',
   profile_link  TEXT NOT NULL DEFAULT '',
+  avatar_crop   TEXT NOT NULL DEFAULT '',
   read_receipts     INTEGER NOT NULL DEFAULT 1,
   typing_indicators INTEGER NOT NULL DEFAULT 1,
   notifications_enabled INTEGER NOT NULL DEFAULT 1,
@@ -44,6 +45,9 @@ CREATE TABLE IF NOT EXISTS posts (
   image            TEXT NOT NULL,
   width            INTEGER,
   height           INTEGER,
+  image_crop       TEXT NOT NULL DEFAULT '',
+  cover_media_id   INTEGER,
+  cover_crop       TEXT NOT NULL DEFAULT '',
   caption          TEXT NOT NULL DEFAULT '',
   comments_enabled INTEGER NOT NULL DEFAULT 1,
   created_at       INTEGER NOT NULL
@@ -58,8 +62,20 @@ CREATE TABLE IF NOT EXISTS post_media (
   image      TEXT NOT NULL,
   width      INTEGER,
   height     INTEGER,
+  crop       TEXT NOT NULL DEFAULT '',
   position   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
+);
+
+-- Custom profile presentation order. This is separate from publication time and
+-- never changes post records; entries are 'p:<postId>' (post) or
+-- 'r:<repostId>' (repost) so the mixed grid keeps one stable order.
+CREATE TABLE IF NOT EXISTS profile_order (
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind     TEXT NOT NULL,
+  item_id  INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (user_id, kind, item_id)
 );
 
 -- Uploaded images and avatars are stored here as BLOBs so the deployment only
@@ -87,6 +103,7 @@ CREATE TABLE IF NOT EXISTS songs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title      TEXT NOT NULL DEFAULT '',
+  artist     TEXT NOT NULL DEFAULT '',
   audio      TEXT NOT NULL,
   cover      TEXT,
   created_at INTEGER NOT NULL
@@ -271,6 +288,7 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE INDEX IF NOT EXISTS idx_posts_user    ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(id DESC);
 CREATE INDEX IF NOT EXISTS idx_post_media_post ON post_media(post_id, position);
+CREATE INDEX IF NOT EXISTS idx_profile_order_user ON profile_order(user_id, position);
 CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
 CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id, id);
 CREATE INDEX IF NOT EXISTS idx_comments_root ON comments(root_id, id);

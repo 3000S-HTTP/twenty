@@ -85,6 +85,7 @@ export const api = {
   setPrivacy: (data) => request('PATCH', '/api/me/privacy', data),
   checkUsername: (username) => request('GET', `/api/username/check${qs({ username })}`),
   changeUsername: (username) => request('PATCH', '/api/me/username', { username }),
+  reorderProfile: (order) => request('POST', '/api/me/profile-order', { order }),
   deleteAccount: (data) => request('DELETE', '/api/me', data),
 
   searchUsers: (q) => request('GET', `/api/users${qs({ q })}`),

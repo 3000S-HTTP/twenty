@@ -3,6 +3,8 @@ import { api } from './api.js';
 import { state, setUser } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t } from './i18n.js';
+import { openCropEditor, cropPayload } from './imgedit.js';
+import { applyCrop } from './crop.js';
 
 /** A compact row describing a user, used in search results and pickers. */
 export function userRow(user, { action } = {}) {
@@ -171,14 +173,18 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
       clear(body);
       const user = state.user;
       let avatarFile = null;
+      let avatarCrop = user.avatarCrop || null;
       let previewUrl = user.avatar;
 
       const preview = el('span', { class: 'avatar', style: { '--av-size': '72px' } });
       const paintAvatar = () => {
         clear(preview);
         preview.classList.remove('is-fallback');
-        if (previewUrl) preview.appendChild(el('img', { src: previewUrl, alt: '' }));
-        else { preview.classList.add('is-fallback'); preview.textContent = user.username[0]; }
+        if (previewUrl) {
+          const img = el('img', { src: previewUrl, alt: '' });
+          applyCrop(img, avatarCrop);
+          preview.appendChild(img);
+        } else { preview.classList.add('is-fallback'); preview.textContent = user.username[0]; }
       };
       paintAvatar();
 
@@ -192,12 +198,25 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
             toast(t('create.tooLarge'), 'error');
             return;
           }
+          const objectUrl = URL.createObjectURL(blob);
+          const crop = await openCropEditor({ src: objectUrl, crop: null, title: t('crop.avatarTitle'), round: true });
+          if (!crop) { URL.revokeObjectURL(objectUrl); fileInput.value = ''; return; }
           avatarFile = new File([blob], 'avatar.' + (blob.type.split('/')[1] || 'jpg'), { type: blob.type });
-          previewUrl = URL.createObjectURL(blob);
+          avatarCrop = crop;
+          if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+          previewUrl = objectUrl;
           paintAvatar();
         } catch (error) {
           toast(error.message, 'error');
         }
+      });
+
+      const adjustAvatarBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' },
+        icon('crop', 'sm'), t('crop.edit'));
+      adjustAvatarBtn.addEventListener('click', async () => {
+        if (!previewUrl) return;
+        const crop = await openCropEditor({ src: previewUrl, crop: avatarCrop, title: t('crop.avatarTitle'), round: true });
+        if (crop) { avatarCrop = crop; paintAvatar(); }
       });
 
       const displayInput = el('input', { type: 'text', class: 'content-input', dir: 'auto', value: user.displayName, maxlength: '40', placeholder: t('comp.displayName') });
@@ -231,6 +250,7 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
         form.append('bio', bioInput.value);
         form.append('pronouns', pronounsInput.value);
         form.append('link', linkInput.value);
+        form.append('avatarCrop', cropPayload(avatarCrop));
         if (avatarFile) form.append('avatar', avatarFile);
         try {
           const { user: updated } = await api.updateProfile(form);
@@ -254,6 +274,7 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
             const { user: updated } = await api.updateProfile(form);
             setUser(updated);
             previewUrl = null;
+            avatarCrop = null;
             paintAvatar();
             toast(t('comp.photoRemoved'), 'success');
             onSaved?.(updated);
@@ -266,6 +287,7 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
           preview,
           el('div', { class: 'stack', style: { gap: '.4rem' } },
             el('button', { class: 'btn sm', type: 'button', onClick: () => fileInput.click() }, icon('image', 'sm'), t('comp.changePhoto')),
+            adjustAvatarBtn,
             removeBtn,
           ),
           fileInput,

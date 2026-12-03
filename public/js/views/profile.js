@@ -1,12 +1,13 @@
 import {
   el, icon, clear, spinner, avatar, emptyState, toast, creatorBadge,
-  confirmDialog, openModal, timeAgo,
+  confirmDialog, openModal,
 } from '../ui.js';
 import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
+import { applyCrop } from '../crop.js';
 import { t, formatNumber } from '../i18n.js';
 
 /* Songs may be up to 5 MB; the hosted backend splits larger clips into parts. */
@@ -39,34 +40,45 @@ export async function renderProfile(mount, { username }) {
     }
 
     clear(content);
-    content.appendChild(headCard(profile));
-
     const songs = profile.songs || [];
-    if (songs.length || profile.user.isMe) {
-      content.appendChild(songsSection(profile.user, songs, load));
-    }
+    content.appendChild(headCard(profile, songs));
+    content.appendChild(await gridSection(profile));
+  }
 
-    // One Posts collection: originals and reposts share the grid, ordered by
-    // when each entry actually appeared on this profile (a repost by its
-    // repost time, an original by its creation time). This keeps the timeline
-    // chronological without a second tab; a repost carries only a small icon.
-    const entries = [
-      ...profile.posts.map((post) => ({ post, at: Number(post.createdAt) || 0, reposted: false })),
+  /** Chronological entries, then the owner's optional custom presentation order. */
+  function buildEntries(profile) {
+    const base = [
+      ...profile.posts.map((post) => ({
+        post, key: `p:${post.id}`, at: Number(post.createdAt) || 0, reposted: false,
+      })),
       ...(profile.reposts || []).map((repost) => ({
         post: repost.post,
+        key: `r:${repost.repostId}`,
         at: Number(repost.repostedAt) || 0,
         reposted: true,
       })),
-    ].sort((a, b) => b.at - a.at);
-
-    if (entries.length) {
-      const grid = el('div', { class: 'post-grid' });
-      for (const entry of entries) {
-        grid.appendChild(gridItem(entry.post, { reposted: entry.reposted }));
+    ];
+    const order = Array.isArray(profile.order) ? profile.order : [];
+    const rank = new Map(order.map((key, index) => [key, index]));
+    return base.sort((a, b) => {
+      const ra = rank.has(a.key) ? rank.get(a.key) : -1;
+      const rb = rank.has(b.key) ? rank.get(b.key) : -1;
+      if (ra !== rb) {
+        // Entries not in the saved order (for example a brand-new post) stay
+        // newest-first above the custom order.
+        if (ra < 0) return -1;
+        if (rb < 0) return 1;
+        return ra - rb;
       }
-      content.append(el('h2', { class: 'grid-title' }, icon('image'), t('profile.posts')), grid);
-    } else {
-      content.appendChild(emptyState('image', t('profile.noPosts'),
+      return b.at - a.at;
+    });
+  }
+
+  async function gridSection(profile) {
+    const entries = buildEntries(profile);
+    const section = el('div');
+    if (!entries.length) {
+      section.appendChild(emptyState('image', t('profile.noPosts'),
         profile.user.isMe
           ? t('profile.firstPhoto')
           : t('profile.hasNotPosted', { name: profile.user.displayName || profile.user.username }),
@@ -74,7 +86,156 @@ export async function renderProfile(mount, { username }) {
           ? el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
               icon('plus', 'sm'), t('feed.sharePhoto'))
           : null));
+      return section;
     }
+
+    const title = el('h2', { class: 'grid-title' }, icon('image'), t('profile.posts'));
+    let arrangeBtn = null;
+    if (profile.user.isMe) {
+      arrangeBtn = el('button', { class: 'btn sm btn-ghost grid-arrange-btn', type: 'button' },
+        icon('grip', 'sm'), t('profile.arrange'));
+      arrangeBtn.addEventListener('click', () => {
+        startArrange(entries.map((entry) => entry.key));
+      });
+    }
+    section.append(el('div', { class: 'grid-head' }, title, arrangeBtn), gridView(entries));
+    return section;
+
+    /** Owner-only drag/touch arrangement; only presentation order is saved. */
+    function startArrange(initialOrder) {
+      let order = initialOrder.slice();
+      const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+      const grid = el('div', { class: 'post-grid arrange-mode' });
+      const bar = el('div', { class: 'arrange-bar' },
+        el('span', { class: 'hint', text: t('profile.arrangeHint') }),
+        el('div', { class: 'spacer' }),
+        el('button', { class: 'btn sm btn-ghost', type: 'button', onClick: () => gridSectionReload() }, t('action.cancel')),
+        el('button', { class: 'btn sm btn-primary', type: 'button', onClick: save }, t('action.save')),
+      );
+      let saving = false;
+
+      function paint() {
+        clear(grid);
+        order.forEach((key, index) => {
+          const entry = byKey.get(key);
+          if (!entry) return;
+          const tile = el('div', {
+            class: 'grid-item arrange-tile', role: 'button', tabindex: '0',
+            'aria-label': t('carousel.slide', { current: formatNumber(index + 1), total: formatNumber(order.length) }),
+            dataset: { key },
+          });
+          if (entry.post.image) {
+            tile.appendChild(applyCrop(el('img', { src: entry.post.image, alt: '', loading: 'lazy' }), entry.post.coverCrop));
+          } else {
+            tile.appendChild(el('span', { class: 'grid-note-text', text: entry.post.caption }));
+          }
+          if (entry.reposted) tile.appendChild(el('span', { class: 'grid-repost-flag' }, icon('repost', 'sm')));
+          tile.append(
+            el('span', { class: 'arrange-index', text: formatNumber(index + 1) }),
+            el('span', { class: 'arrange-grip' }, icon('grip', 'sm')),
+            el('span', { class: 'arrange-moves' },
+              el('button', {
+                class: 'arrange-move', type: 'button', disabled: index === 0,
+                'aria-label': t('create.moveLeft'), onClick: (event) => { event.stopPropagation(); move(index, -1); },
+              }, icon('moveLeft', 'sm')),
+              el('button', {
+                class: 'arrange-move', type: 'button', disabled: index === order.length - 1,
+                'aria-label': t('create.moveRight'), onClick: (event) => { event.stopPropagation(); move(index, 1); },
+              }, icon('moveRight', 'sm')),
+            ),
+          );
+          tile.addEventListener('dragstart', () => { dragKey = key; });
+          tile.addEventListener('dragover', (event) => event.preventDefault());
+          tile.addEventListener('drop', () => {
+            if (!dragKey || dragKey === key) return;
+            const from = order.indexOf(dragKey);
+            const to = order.indexOf(key);
+            if (from < 0 || to < 0) return;
+            const [moved] = order.splice(from, 1);
+            order.splice(to, 0, moved);
+            dragKey = null;
+            paint();
+          });
+          attachTouchReorder(tile, key);
+          grid.appendChild(tile);
+        });
+      }
+
+      let dragKey = null;
+      let touch = null;
+
+      function move(index, delta) {
+        const to = index + delta;
+        if (to < 0 || to >= order.length) return;
+        const [item] = order.splice(index, 1);
+        order.splice(to, 0, item);
+        paint();
+      }
+
+      /** Pointer-based drag so touch devices can reorder without HTML5 drag. */
+      function attachTouchReorder(tile, key) {
+        tile.addEventListener('pointerdown', (event) => {
+          if (event.pointerType === 'mouse') return;
+          event.preventDefault();
+          tile.setPointerCapture?.(event.pointerId);
+          touch = { key, id: event.pointerId };
+          tile.classList.add('dragging');
+        });
+        tile.addEventListener('pointermove', (event) => {
+          if (!touch || touch.id !== event.pointerId) return;
+          event.preventDefault();
+          const under = document.elementFromPoint(event.clientX, event.clientY)?.closest('.arrange-tile');
+          if (!under || under === tile) return;
+          const underRect = under.getBoundingClientRect();
+          const sameRow = Math.abs(event.clientY - (underRect.top + underRect.height / 2)) < underRect.height / 2;
+          const after = sameRow
+            ? event.clientX > underRect.left + underRect.width / 2
+            : event.clientY > underRect.top + underRect.height / 2;
+          grid.insertBefore(tile, after ? under.nextSibling : under);
+          syncFromDom();
+        });
+        const end = () => { touch = null; tile.classList.remove('dragging'); };
+        tile.addEventListener('pointerup', end);
+        tile.addEventListener('pointercancel', end);
+      }
+
+      function syncFromDom() {
+        order = [...grid.querySelectorAll('.arrange-tile')].map((node) => node.dataset.key);
+        order.forEach((key, index) => {
+          const node = grid.querySelector(`.arrange-tile[data-key="${key}"]`);
+          const badge = node?.querySelector('.arrange-index');
+          if (badge) badge.textContent = formatNumber(index + 1);
+        });
+      }
+
+      async function save() {
+        if (saving) return;
+        saving = true;
+        try {
+          await api.reorderProfile(order);
+          toast(t('profile.arrangeSaved'), 'success');
+          load();
+        } catch (error) {
+          toast(error.message, 'error');
+          saving = false;
+        }
+      }
+
+      function gridSectionReload() { load(); }
+
+      section.replaceChildren(bar, grid);
+      paint();
+    }
+  }
+
+  function gridView(entries, { arrange = false } = {}) {
+    const grid = el('div', { class: `post-grid${arrange ? ' arrange-mode' : ''}` });
+    entries.forEach((entry, index) => {
+      const tile = gridItem(entry.post, { reposted: entry.reposted });
+      if (arrange) tile.dataset.key = entry.key;
+      grid.appendChild(tile);
+    });
+    return grid;
   }
 
   /** A stat that reads "N label" with the number in the pixel font. */
@@ -102,7 +263,7 @@ export async function renderProfile(mount, { username }) {
     }, icon('chat', 'sm'), t('profile.message'));
   }
 
-  function headCard(profile) {
+  function headCard(profile, songs) {
     const user = profile.user;
     const card = el('section', { class: 'frame profile-card', style: { marginBottom: '1.4rem' } });
 
@@ -211,6 +372,8 @@ export async function renderProfile(mount, { username }) {
       );
     }
     card.appendChild(actions);
+    const music = musicCard(user, songs, load);
+    if (music) card.appendChild(music);
     return card;
   }
 
@@ -221,31 +384,38 @@ export async function renderProfile(mount, { username }) {
 /* Songs                                                               */
 /* ------------------------------------------------------------------ */
 
-function songsSection(user, songs, reload) {
-  const section = el('section', { class: 'frame songs-section' });
+function musicCard(user, songs, reload) {
   // A profile holds a single song; show the newest in case older rows remain.
   const current = songs.slice(0, 1);
-  const head = el('div', { class: 'songs-head' },
-    el('h2', { class: 'grid-title' }, icon('music'), t('songs.title')),
+  if (!current.length && !user.isMe) return null;
+
+  const section = el('section', { class: 'profile-music' });
+  const head = el('div', { class: 'profile-music-head' },
+    el('span', { class: 'profile-music-label' }, icon('music', 'sm'), t('songs.title')),
     el('span', { class: 'spacer' }),
     user.isMe
-      ? el('button', { class: 'btn sm', type: 'button', onClick: () => openSongUpload(reload, current.length > 0) },
+      ? el('button', { class: 'btn sm btn-ghost', type: 'button', onClick: () => openSongUpload(reload, current.length > 0) },
           icon('plus', 'sm'), t(current.length ? 'songs.replace' : 'songs.upload'))
       : null,
   );
   section.appendChild(head);
 
   if (!current.length) {
-    section.appendChild(el('p', { class: 'songs-empty', text: user.isMe ? t('songs.emptyOwn') : t('songs.empty') }));
+    section.appendChild(el('div', { class: 'profile-music-empty' },
+      el('span', { class: 'profile-music-empty-icon' }, icon('music', 'sm')),
+      el('span', { text: t('songs.emptyOwn') }),
+    ));
     return section;
   }
 
-  if (user.isMe) section.appendChild(el('p', { class: 'songs-hint', text: t('songs.replaceHint') }));
-
-  const list = el('div', { class: 'song-list' });
-  for (const song of current) list.appendChild(songCard(song, user, reload));
-  section.appendChild(list);
+  section.appendChild(songCard(current[0], user, reload));
   return section;
+}
+
+function formatClock(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
 function songCard(song, user, reload) {
@@ -255,32 +425,68 @@ function songCard(song, user, reload) {
     class: 'song-play', type: 'button', 'aria-label': t('songs.play'), title: t('songs.play'),
   }, icon('play'));
 
+  const bar = el('span', { class: 'song-progress-bar' });
+  const track = el('span', { class: 'song-progress', role: 'slider', tabindex: '0', 'aria-label': t('songs.seek'), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0' }, bar);
+  const elapsed = el('span', { class: 'song-time', text: '0:00' });
+  const total = el('span', { class: 'song-time', text: song.duration ? formatClock(song.duration) : '' });
+
+  const equalizer = el('span', { class: 'song-eq', 'aria-hidden': 'true' },
+    el('i'), el('i'), el('i'), el('i'));
+
   const setPlaying = (playing) => {
     playBtn.classList.toggle('is-playing', playing);
     playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
     const label = t(playing ? 'songs.pause' : 'songs.play');
     playBtn.setAttribute('aria-label', label);
     playBtn.title = label;
+    equalizer.classList.toggle('is-playing', playing);
+  };
+
+  const ensureAudio = () => {
+    if (audio) return audio;
+    audio = new Audio(song.audio);
+    audio.preload = 'none';
+    audio.addEventListener('play', () => {
+      if (currentAudio && currentAudio !== audio) currentAudio.pause();
+      currentAudio = audio;
+      setPlaying(true);
+    });
+    audio.addEventListener('pause', () => setPlaying(false));
+    audio.addEventListener('ended', () => { setPlaying(false); bar.style.width = '0%'; elapsed.textContent = '0:00'; track.setAttribute('aria-valuenow', '0'); });
+    audio.addEventListener('timeupdate', () => {
+      if (!audio.duration) return;
+      const ratio = Math.min(1, audio.currentTime / audio.duration);
+      bar.style.width = `${ratio * 100}%`;
+      elapsed.textContent = formatClock(audio.currentTime);
+      total.textContent = formatClock(audio.duration);
+      track.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    });
+    audio.addEventListener('error', () => {
+      setPlaying(false);
+      toast(t('songs.playError'), 'error');
+    });
+    return audio;
   };
 
   playBtn.addEventListener('click', () => {
-    if (!audio) {
-      audio = new Audio(song.audio);
-      audio.preload = 'none';
-      audio.addEventListener('play', () => {
-        if (currentAudio && currentAudio !== audio) currentAudio.pause();
-        currentAudio = audio;
-        setPlaying(true);
-      });
-      audio.addEventListener('pause', () => setPlaying(false));
-      audio.addEventListener('ended', () => setPlaying(false));
-      audio.addEventListener('error', () => {
-        setPlaying(false);
-        toast(t('songs.playError'), 'error');
-      });
+    const player = ensureAudio();
+    if (player.paused) player.play().catch(() => toast(t('songs.playError'), 'error'));
+    else player.pause();
+  });
+
+  track.addEventListener('click', (event) => {
+    if (!audio || !audio.duration) return;
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    audio.currentTime = ratio * audio.duration;
+  });
+  track.addEventListener('keydown', (event) => {
+    if (!audio || !audio.duration) return;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      const step = event.key === 'ArrowRight' ? 5 : -5;
+      audio.currentTime = Math.min(audio.duration, Math.max(0, audio.currentTime + step));
     }
-    if (audio.paused) audio.play().catch(() => toast(t('songs.playError'), 'error'));
-    else audio.pause();
   });
 
   const cover = el('div', { class: 'song-cover' },
@@ -288,11 +494,17 @@ function songCard(song, user, reload) {
       ? el('img', { src: song.cover, alt: '', loading: 'lazy', decoding: 'async' })
       : icon('music'));
 
+  const artist = song.artist || `@${user.username}`;
+
   const card = el('div', { class: 'song-card' },
     cover,
     el('div', { class: 'song-info' },
-      el('span', { class: 'song-title', text: song.title }),
-      el('span', { class: 'song-meta', text: timeAgo(song.createdAt) }),
+      el('div', { class: 'song-title-row' },
+        el('span', { class: 'song-title', text: song.title, title: song.title }),
+        equalizer,
+      ),
+      el('span', { class: 'song-artist', text: artist, title: artist }),
+      el('div', { class: 'song-progress-row' }, elapsed, track, total),
     ),
     playBtn,
   );
@@ -332,6 +544,11 @@ function openSongUpload(reload, replacing = false) {
     placeholder: t('songs.titlePlaceholder'), autocomplete: 'off',
   });
   titleInput.id = 'song-title-input';
+  const artistInput = el('input', {
+    type: 'text', class: 'content-input', dir: 'auto', maxlength: '60',
+    placeholder: t('songs.artistPlaceholder'), autocomplete: 'off',
+  });
+  artistInput.id = 'song-artist-input';
   const audioInput = el('input', { type: 'file', accept: fileAccept, class: 'song-file', id: 'song-audio-input' });
   const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'song-file', id: 'song-cover-input' });
   const audioNote = el('span', { class: 'file-note' });
@@ -353,6 +570,9 @@ function openSongUpload(reload, replacing = false) {
     box.appendChild(el('div', { class: 'field' },
       el('label', { for: 'song-title-input', text: t('songs.titleLabel') }),
       titleInput));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'song-artist-input', text: t('songs.artistLabel') }),
+      artistInput));
     box.appendChild(el('div', { class: 'field' },
       el('label', { for: 'song-audio-input', text: t('songs.audioLabel') }), audioInput, audioNote));
     box.appendChild(el('div', { class: 'field' },
@@ -379,6 +599,7 @@ function openSongUpload(reload, replacing = false) {
       try {
         const form = new FormData();
         form.append('title', title);
+        form.append('artist', artistInput.value.trim());
         form.append('audio', audioFile, audioFile.name || 'song');
         if (coverFile && coverFile.size) {
           // Some phones (HEIC) can't be re-encoded; fall back to the raw file.

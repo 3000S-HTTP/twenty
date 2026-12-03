@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
   avatar        TEXT,
   pronouns      TEXT NOT NULL DEFAULT '',
   profile_link  TEXT NOT NULL DEFAULT '',
+  avatar_crop   TEXT NOT NULL DEFAULT '',
   read_receipts     INTEGER NOT NULL DEFAULT 1,
   typing_indicators INTEGER NOT NULL DEFAULT 1,
   notifications_enabled INTEGER NOT NULL DEFAULT 1,
@@ -58,6 +59,9 @@ CREATE TABLE IF NOT EXISTS posts (
   image            TEXT NOT NULL,
   width            INTEGER,
   height           INTEGER,
+  image_crop       TEXT NOT NULL DEFAULT '',
+  cover_media_id   INTEGER,
+  cover_crop       TEXT NOT NULL DEFAULT '',
   caption          TEXT NOT NULL DEFAULT '',
   comments_enabled INTEGER NOT NULL DEFAULT 1,
   created_at       INTEGER NOT NULL
@@ -69,8 +73,17 @@ CREATE TABLE IF NOT EXISTS post_media (
   image      TEXT NOT NULL,
   width      INTEGER,
   height     INTEGER,
+  crop       TEXT NOT NULL DEFAULT '',
   position   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS profile_order (
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind     TEXT NOT NULL,
+  item_id  INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (user_id, kind, item_id)
 );
 
 CREATE TABLE IF NOT EXISTS likes (
@@ -101,6 +114,7 @@ CREATE TABLE IF NOT EXISTS songs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title      TEXT NOT NULL DEFAULT '',
+  artist     TEXT NOT NULL DEFAULT '',
   audio      TEXT NOT NULL,
   cover      TEXT,
   created_at INTEGER NOT NULL
@@ -214,6 +228,7 @@ CREATE TABLE IF NOT EXISTS typing (
 CREATE INDEX IF NOT EXISTS idx_posts_user       ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created    ON posts(id DESC);
 CREATE INDEX IF NOT EXISTS idx_post_media_post  ON post_media(post_id, position);
+CREATE INDEX IF NOT EXISTS idx_profile_order_user ON profile_order(user_id, position);
 CREATE INDEX IF NOT EXISTS idx_comments_post    ON comments(post_id, id);
 CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv    ON messages(conversation_id, id);
@@ -284,6 +299,10 @@ if (!userColumns.some((column) => column.name === 'pronouns')) {
 if (!userColumns.some((column) => column.name === 'profile_link')) {
   db.exec("ALTER TABLE users ADD COLUMN profile_link TEXT NOT NULL DEFAULT ''");
 }
+// Non-destructive avatar crop: JSON next to the untouched avatar key.
+if (!userColumns.some((column) => column.name === 'avatar_crop')) {
+  db.exec("ALTER TABLE users ADD COLUMN avatar_crop TEXT NOT NULL DEFAULT ''");
+}
 
 // Direct-messaging privacy toggles. Both default ON so existing accounts keep
 // the behaviour they already had.
@@ -321,6 +340,27 @@ if (!messageColumns.some((column) => column.name === 'forwarded_from')) {
 const postColumns = db.prepare('PRAGMA table_info(posts)').all();
 if (!postColumns.some((column) => column.name === 'comments_enabled')) {
   db.exec('ALTER TABLE posts ADD COLUMN comments_enabled INTEGER NOT NULL DEFAULT 1');
+}
+// Image crops and cover selection are presentation-only additions.
+if (!postColumns.some((column) => column.name === 'image_crop')) {
+  db.exec("ALTER TABLE posts ADD COLUMN image_crop TEXT NOT NULL DEFAULT ''");
+}
+if (!postColumns.some((column) => column.name === 'cover_media_id')) {
+  db.exec('ALTER TABLE posts ADD COLUMN cover_media_id INTEGER');
+}
+if (!postColumns.some((column) => column.name === 'cover_crop')) {
+  db.exec("ALTER TABLE posts ADD COLUMN cover_crop TEXT NOT NULL DEFAULT ''");
+}
+
+const postMediaColumns = db.prepare('PRAGMA table_info(post_media)').all();
+if (!postMediaColumns.some((column) => column.name === 'crop')) {
+  db.exec("ALTER TABLE post_media ADD COLUMN crop TEXT NOT NULL DEFAULT ''");
+}
+
+// Optional performer credit for a profile song.
+const songColumns = db.prepare('PRAGMA table_info(songs)').all();
+if (!songColumns.some((column) => column.name === 'artist')) {
+  db.exec("ALTER TABLE songs ADD COLUMN artist TEXT NOT NULL DEFAULT ''");
 }
 
 const commentColumns = db.prepare('PRAGMA table_info(comments)').all();

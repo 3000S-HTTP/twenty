@@ -8,6 +8,7 @@
  */
 
 import { t, locale, formatNumber } from './i18n.js';
+import { applyCrop } from './crop.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -94,6 +95,11 @@ export const ICONS = {
   stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
   fullscreen: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
   retry: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  minus: '<path d="M5 12h14"/>',
+  crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>',
+  rotate: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v5h-5"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/>',
+  star2: '<path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.2l5.9-.9z"/>',
 };
 
 /* The wordmark keeps its hand-drawn pixel sparkle: the brand mark is the one
@@ -199,7 +205,9 @@ export function avatar(user, size = 40) {
   const box = el('span', { class: 'avatar', style: { '--av-size': `${size}px` } });
   const closed = user && user.deleted;
   if (user && user.avatar && !closed) {
-    box.appendChild(el('img', { src: user.avatar, alt: '', loading: 'lazy', decoding: 'async' }));
+    const img = el('img', { src: user.avatar, alt: '', loading: 'lazy', decoding: 'async' });
+    applyCrop(img, user.avatarCrop);
+    box.appendChild(img);
   } else {
     box.classList.add('is-fallback');
     box.textContent = (!closed && user && user.username ? user.username[0] : '?');

@@ -3,6 +3,8 @@ import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
+import { openCropEditor, cropPayload } from '../imgedit.js';
+import { applyCrop } from '../crop.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -28,10 +30,12 @@ export async function renderCreate(mount) {
   wrap.append(tabs, stage);
 
   let mode = 'photo';
-  /** @type {Array<{blob: Blob, width: number|null, height: number|null, name: string, size: number, key: string, url: string}>} */
+  /** @type {Array<{blob: Blob, width: number|null, height: number|null, name: string, size: number, key: string, url: string, crop: object|null}>} */
   let selected = [];
   let dragIndex = null;
   let uploading = false;
+  /** The item chosen as the profile-grid cover (follows the item on reorder). */
+  let coverKey = null;
 
   /* ---- shared bits ---- */
   const errorBox = el('div');
@@ -113,6 +117,7 @@ export async function renderCreate(mount) {
   function clearSelection() {
     selected.forEach(revoke);
     selected = [];
+    coverKey = null;
   }
 
   function paintPhoto() {
@@ -125,6 +130,9 @@ export async function renderCreate(mount) {
       );
       return;
     }
+
+    if (!selected.some((item) => item.key === coverKey)) coverKey = selected[0].key;
+    const coverIndex = selected.findIndex((item) => item.key === coverKey);
 
     const editor = el('div', { class: 'media-editor' });
     selected.forEach((item, index) => editor.appendChild(mediaThumb(item, index)));
@@ -153,6 +161,7 @@ export async function renderCreate(mount) {
         el('span', { class: 'hint', text: t('create.maxPhotos', { count: formatNumber(MAX_CAROUSEL_IMAGES) }) }),
       ),
       editor,
+      finalPreview(coverIndex),
       fileInput,
       el('div', { class: 'field mt' },
         el('label', { text: t('create.caption') }),
@@ -165,14 +174,39 @@ export async function renderCreate(mount) {
     if (!uploading) setTimeout(() => caption.focus(), 0);
   }
 
+  /** The final-post preview: the chosen cover first, then the slide order. */
+  function finalPreview(coverIndex) {
+    const cover = selected[coverIndex] || selected[0];
+    const big = el('div', { class: 'post-preview-cover' });
+    big.appendChild(applyCrop(el('img', { src: cover.url, alt: '' }), cover.crop));
+    const strip = el('div', { class: 'post-preview-strip' });
+    selected.forEach((item, index) => {
+      const thumb = el('span', { class: 'post-preview-thumb' });
+      thumb.appendChild(applyCrop(el('img', { src: item.url, alt: '' }), item.crop));
+      if (index === coverIndex) thumb.classList.add('is-cover');
+      strip.appendChild(thumb);
+    });
+    return el('div', { class: 'post-preview' },
+      el('div', { class: 'post-preview-head' },
+        el('strong', { text: t('create.previewTitle') }),
+        el('span', { class: 'hint', text: t('create.previewHint') }),
+      ),
+      el('div', { class: 'post-preview-body' }, big, strip),
+    );
+  }
+
   function mediaThumb(item, index) {
     const thumb = el('div', {
-      class: 'media-thumb', draggable: 'true', dataset: { index: String(index) },
+      class: `media-thumb${item.key === coverKey ? ' is-cover' : ''}`,
+      draggable: 'true', dataset: { index: String(index) },
       'aria-label': t('carousel.slide', { current: formatNumber(index + 1), total: formatNumber(selected.length) }),
     },
-      el('img', { src: item.url, alt: t('create.previewAlt'), draggable: 'false' }),
+      applyCrop(el('img', { src: item.url, alt: t('create.previewAlt'), draggable: 'false' }), item.crop),
       el('span', { class: 'media-order', text: formatNumber(index + 1) }),
     );
+    if (item.key === coverKey) {
+      thumb.appendChild(el('span', { class: 'media-cover-flag' }, icon('star', 'sm'), t('create.coverBadge')));
+    }
 
     const tools = el('div', { class: 'media-tools' },
       el('button', {
@@ -185,6 +219,16 @@ export async function renderCreate(mount) {
         'aria-label': t('create.moveRight'), title: t('create.moveRight'),
         onClick: () => move(index, 1),
       }, icon('moveRight', 'sm')),
+      el('button', {
+        class: 'media-tool', type: 'button',
+        'aria-label': t('crop.edit'), title: t('crop.edit'),
+        onClick: () => editCrop(index),
+      }, icon('crop', 'sm')),
+      el('button', {
+        class: 'media-tool', type: 'button', disabled: item.key === coverKey,
+        'aria-label': t('create.setCover'), title: t('create.setCover'),
+        onClick: () => { coverKey = item.key; paint(); },
+      }, icon('star', 'sm')),
       el('button', {
         class: 'media-tool danger', type: 'button',
         'aria-label': t('create.removePhoto'), title: t('create.removePhoto'),
@@ -223,6 +267,17 @@ export async function renderCreate(mount) {
     return thumb;
   }
 
+  async function editCrop(index) {
+    if (uploading) return;
+    const item = selected[index];
+    if (!item) return;
+    const crop = await openCropEditor({ src: item.url, crop: item.crop, title: t('create.cropTitle') });
+    if (crop) {
+      item.crop = crop;
+      paint();
+    }
+  }
+
   function move(index, delta) {
     reorder(index, index + delta);
   }
@@ -253,6 +308,7 @@ export async function renderCreate(mount) {
     const incoming = Array.from(fileList);
     let added = 0;
     let skippedForLimit = false;
+    const addedItems = [];
 
     for (const file of incoming) {
       if (selected.length >= MAX_CAROUSEL_IMAGES) { skippedForLimit = true; break; }
@@ -281,7 +337,9 @@ export async function renderCreate(mount) {
           size: optimized.blob.size,
           key,
           url: URL.createObjectURL(optimized.blob),
+          crop: null,
         });
+        addedItems.push(selected[selected.length - 1]);
         added += 1;
       } catch (error) {
         toast(error.message, 'error');
@@ -294,6 +352,17 @@ export async function renderCreate(mount) {
     if (added) {
       errorBox.replaceChildren();
       paint();
+      // The crop editor opens before anything is uploaded, so the square
+      // preview the visitor will see is decided up front. Additional photos
+      // can be adjusted from their thumbnail.
+      const first = addedItems[0];
+      if (first) {
+        const crop = await openCropEditor({ src: first.url, crop: first.crop, title: t('create.cropTitle') });
+        if (crop) {
+          first.crop = crop;
+          paint();
+        }
+      }
     }
   }
 
@@ -320,6 +389,9 @@ export async function renderCreate(mount) {
       width: item.width || null,
       height: item.height || null,
     }))));
+    form.append('crops', JSON.stringify(selected.map((item) => cropPayload(item.crop))));
+    const coverIndex = Math.max(0, selected.findIndex((item) => item.key === coverKey));
+    if (coverIndex > 0) form.append('coverIndex', String(coverIndex));
 
     try {
       await api.createPostWithProgress(form, (ratio) => {

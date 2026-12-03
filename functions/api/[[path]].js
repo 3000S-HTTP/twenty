@@ -208,6 +208,7 @@ function publicUser(row, viewerId) {
     pronouns: row.deleted_at ? '' : row.pronouns || '',
     link: row.deleted_at ? '' : row.profile_link || '',
     avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+    avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
     createdAt: row.created_at,
     isMe: viewerId === row.id,
     isCreator: !!row.is_creator,
@@ -239,6 +240,63 @@ function sanitizeProfileLink(value) {
   return url.href;
 }
 
+/* ------------------------------------------------------------------ */
+/* Non-destructive crop metadata                                       */
+/* ------------------------------------------------------------------ */
+
+const CROP_ROTATIONS = new Set([0, 90, 180, 270]);
+
+function clampCropPart(value, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  return Math.min(max, Math.max(min, number));
+}
+
+/**
+ * Validate a crop/position payload. The stored value is a tiny JSON object:
+ *   { z: zoom (1..4), x/y: pan (-1..1), r: rotation (0|90|180|270) }
+ * Anything malformed becomes '' (the safe "cover, centred" default). The
+ * original image bytes are never touched by this.
+ */
+function sanitizeCrop(value) {
+  if (value === undefined || value === null) return '';
+  let crop = value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return '';
+    try {
+      crop = JSON.parse(text);
+    } catch {
+      return '';
+    }
+  }
+  if (!crop || typeof crop !== 'object') return '';
+  const z = Math.round(clampCropPart(crop.z === undefined ? 1 : crop.z, 1, 4) * 1000) / 1000;
+  const x = Math.round(clampCropPart(crop.x, -1, 1) * 1000) / 1000;
+  const y = Math.round(clampCropPart(crop.y, -1, 1) * 1000) / 1000;
+  const rawRotation = Number(crop.r);
+  const r = CROP_ROTATIONS.has(rawRotation) ? rawRotation : 0;
+  if (z === 1 && x === 0 && y === 0 && r === 0) return '';
+  return JSON.stringify({ z, x, y, r });
+}
+
+/** Parse a stored crop for the JSON API (null when there is no crop). */
+function cropValue(value) {
+  if (!value) return null;
+  try {
+    const crop = typeof value === 'string' ? JSON.parse(value) : value;
+    if (!crop || typeof crop !== 'object') return null;
+    return {
+      z: Number(crop.z) || 1,
+      x: Number(crop.x) || 0,
+      y: Number(crop.y) || 0,
+      r: CROP_ROTATIONS.has(Number(crop.r)) ? Number(crop.r) : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Slides for a post: ordered post_media rows, or its single legacy image. */
 function postMedia(row) {
   let list = [];
@@ -249,26 +307,45 @@ function postMedia(row) {
   }
   if (!Array.isArray(list) || !list.length) {
     if (!row.image) return [];
-    return [{ image: mediaUrl(row.image), width: row.width || null, height: row.height || null }];
+    return [{
+      id: null,
+      image: mediaUrl(row.image),
+      width: row.width || null,
+      height: row.height || null,
+      crop: cropValue(row.image_crop),
+    }];
   }
   return list
     .slice()
     .sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0))
     .map((item) => ({
+      id: item.id === null || item.id === undefined ? null : Number(item.id),
       image: mediaUrl(item.image),
       width: Number(item.width) || null,
       height: Number(item.height) || null,
+      crop: cropValue(item.crop),
     }));
 }
 
 function postView(row) {
   const media = postMedia(row);
+  // The cover is a presentation choice only. NULL means the first slide, so
+  // every existing post keeps exactly the image it showed before.
+  let coverIndex = 0;
+  if (row.cover_media_id !== null && row.cover_media_id !== undefined) {
+    const wanted = Number(row.cover_media_id);
+    const found = media.findIndex((item) => item.id !== null && Number(item.id) === wanted);
+    if (found >= 0) coverIndex = found;
+  }
+  const cover = media[coverIndex] || null;
   return {
     id: row.id,
-    image: media.length ? media[0].image : mediaUrl(row.image),
-    width: media.length ? media[0].width : row.width || null,
-    height: media.length ? media[0].height : row.height || null,
+    image: cover ? cover.image : mediaUrl(row.image),
+    width: cover ? cover.width : row.width || null,
+    height: cover ? cover.height : row.height || null,
     media,
+    coverMediaId: cover && cover.id !== null ? cover.id : null,
+    coverCrop: row.cover_crop ? cropValue(row.cover_crop) : (cover ? cover.crop : null),
     caption: row.caption || '',
     createdAt: row.created_at,
     commentsEnabled: row.comments_enabled === undefined || row.comments_enabled === null
@@ -279,6 +356,7 @@ function postView(row) {
       username: row.username,
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+      avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
       deleted: !!row.deleted_at,
     },
@@ -295,6 +373,7 @@ function songView(row) {
   return {
     id: row.id,
     title: row.title || '',
+    artist: row.artist || '',
     audio: mediaUrl(row.audio),
     cover: mediaUrl(row.cover),
     createdAt: row.created_at,
@@ -313,6 +392,7 @@ function repostView(row) {
       username: row.reposter_username,
       displayName: row.reposter_deleted_at ? '' : row.reposter_display_name || row.reposter_username,
       avatar: row.reposter_deleted_at ? null : mediaUrl(row.reposter_avatar),
+      avatarCrop: row.reposter_deleted_at ? null : cropValue(row.reposter_avatar_crop),
       isCreator: !!row.reposter_is_creator,
       deleted: !!row.reposter_deleted_at,
     },
@@ -378,14 +458,15 @@ async function listPinned(env, conversationId) {
 }
 
 const POST_SELECT = `
-  SELECT p.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+  SELECT p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
     (SELECT note FROM reposts rp2 WHERE rp2.post_id = p.id AND rp2.user_id = ?) AS viewer_repost_note,
     (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
     (SELECT json_group_array(json_object(
-        'image', pm.image, 'width', pm.width, 'height', pm.height, 'position', pm.position))
+        'id', pm.id, 'image', pm.image, 'width', pm.width, 'height', pm.height,
+        'crop', pm.crop, 'position', pm.position))
        FROM post_media pm WHERE pm.post_id = p.id) AS media_json
   FROM posts p JOIN users u ON u.id = p.user_id
 `;
@@ -396,15 +477,16 @@ const REPOST_SELECT = `
   SELECT r.id AS repost_id, r.note AS repost_note, r.created_at AS repost_at,
     r.user_id AS reposter_id,
     ru.username AS reposter_username, ru.display_name AS reposter_display_name,
-    ru.avatar AS reposter_avatar, ru.is_creator AS reposter_is_creator, ru.deleted_at AS reposter_deleted_at,
-    p.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+    ru.avatar AS reposter_avatar, ru.avatar_crop AS reposter_avatar_crop, ru.is_creator AS reposter_is_creator, ru.deleted_at AS reposter_deleted_at,
+    p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
     (SELECT note FROM reposts rp2 WHERE rp2.post_id = p.id AND rp2.user_id = ?) AS viewer_repost_note,
     (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
     (SELECT json_group_array(json_object(
-        'image', pm.image, 'width', pm.width, 'height', pm.height, 'position', pm.position))
+        'id', pm.id, 'image', pm.image, 'width', pm.width, 'height', pm.height,
+        'crop', pm.crop, 'position', pm.position))
        FROM post_media pm WHERE pm.post_id = p.id) AS media_json
   FROM reposts r
   JOIN posts p ON p.id = r.post_id
@@ -415,7 +497,7 @@ const REPOST_SELECT = `
 const CONV_SELECT = `
   SELECT c.id, c.last_message_at,
     CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
-    u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+    u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     u.read_receipts AS other_read_receipts,
     u.typing_indicators AS other_typing_indicators,
     (SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = u.id) AS other_last_read_at,
@@ -576,6 +658,7 @@ function conversationView(row, viewerId) {
       username: row.username,
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+      avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
       deleted: !!row.deleted_at,
     },
@@ -829,7 +912,7 @@ async function updateProfile(request, env, { user }) {
   if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
     avatarFile = form.get('avatar');
-    for (const key of ['displayName', 'bio', 'pronouns', 'link', 'removeAvatar']) {
+    for (const key of ['displayName', 'bio', 'pronouns', 'link', 'removeAvatar', 'avatarCrop']) {
       const value = form.get(key);
       if (typeof value === 'string') fields[key] = value;
     }
@@ -853,17 +936,22 @@ async function updateProfile(request, env, { user }) {
   }
 
   let avatar = user.avatar;
+  let avatarCrop = user.avatar_crop || '';
   if (avatarFile && typeof avatarFile !== 'string' && avatarFile.size > 0) {
     const saved = await saveUpload(env, avatarFile, 'av', MAX_AVATAR_BYTES);
     if (user.avatar) await removeUpload(env, user.avatar);
     avatar = saved;
+    // A brand-new picture starts with a fresh crop unless one is supplied.
+    avatarCrop = '';
   } else if (String(fields.removeAvatar) === 'true') {
     if (user.avatar) await removeUpload(env, user.avatar);
     avatar = null;
+    avatarCrop = '';
   }
+  if ('avatarCrop' in fields) avatarCrop = sanitizeCrop(fields.avatarCrop);
 
-  await env.DB.prepare('UPDATE users SET display_name = ?, bio = ?, pronouns = ?, profile_link = ?, avatar = ? WHERE id = ?')
-    .bind(displayName || user.username, bio, pronouns, link, avatar, user.id)
+  await env.DB.prepare('UPDATE users SET display_name = ?, bio = ?, pronouns = ?, profile_link = ?, avatar = ?, avatar_crop = ? WHERE id = ?')
+    .bind(displayName || user.username, bio, pronouns, link, avatar, avatarCrop, user.id)
     .run();
   return json(200, { user: publicUser(await userRow(env, user.id), user.id) });
 }
@@ -983,6 +1071,10 @@ async function getProfile(_request, env, { user, params }) {
     .bind(target.id)
     .all();
   const songs = (songRows.results || []).map(songView);
+  const orderRows = await env.DB.prepare('SELECT kind, item_id FROM profile_order WHERE user_id = ? ORDER BY position ASC')
+    .bind(target.id)
+    .all();
+  const order = (orderRows.results || []).map((row) => `${row.kind}:${row.item_id}`);
   return json(200, {
     user: {
       ...publicUser(target, viewer),
@@ -995,12 +1087,50 @@ async function getProfile(_request, env, { user, params }) {
     posts,
     reposts,
     songs,
+    order,
   });
 }
 
 /* ------------------------------------------------------------------ */
 /* Songs                                                               */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Save the owner's custom profile grid order. This only rewrites
+ * `profile_order` presentation rows; it never touches posts, reposts,
+ * timestamps, likes or comments. Entries the caller does not own are ignored.
+ */
+async function reorderProfile(request, env, { user }) {
+  const body = await readJson(request);
+  const raw = Array.isArray(body.order) ? body.order : Array.isArray(body.items) ? body.items : [];
+  const cleaned = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    const text = String(entry || '').trim();
+    const match = /^([pr]):(\d+)$/.exec(text);
+    if (!match) continue;
+    if (seen.has(text)) continue;
+    const kind = match[1];
+    const itemId = Number(match[2]);
+    const table = kind === 'p' ? 'posts' : 'reposts';
+    const exists = await env.DB.prepare(`SELECT 1 AS ok FROM ${table} WHERE id = ? AND user_id = ?`)
+      .bind(itemId, user.id)
+      .first();
+    if (!exists) continue;
+    seen.add(text);
+    cleaned.push({ kind, itemId });
+  }
+
+  const statements = [env.DB.prepare('DELETE FROM profile_order WHERE user_id = ?').bind(user.id)];
+  cleaned.forEach((item, index) => {
+    statements.push(
+      env.DB.prepare('INSERT INTO profile_order (user_id, kind, item_id, position) VALUES (?, ?, ?, ?)')
+        .bind(user.id, item.kind, item.itemId, index),
+    );
+  });
+  await env.DB.batch(statements);
+  return json(200, { order: cleaned.map((item) => `${item.kind}:${item.itemId}`) });
+}
 
 async function createSong(request, env, { user }) {
   const contentType = request.headers.get('content-type') || '';
@@ -1009,6 +1139,7 @@ async function createSong(request, env, { user }) {
   const form = await request.formData();
   const title = clampText(form.get('title'), 60);
   if (!title) throw new HttpError(400, 'Give your song a name.');
+  const artist = clampText(form.get('artist'), 60);
 
   const audioFile = form.get('audio');
   const coverFile = form.get('cover');
@@ -1049,8 +1180,8 @@ async function createSong(request, env, { user }) {
   statements.push(
     env.DB.prepare('DELETE FROM songs WHERE user_id = ?').bind(user.id),
     env.DB.prepare(
-      'INSERT INTO songs (user_id, title, audio, cover, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(user.id, title, audio, cover, Date.now()),
+      'INSERT INTO songs (user_id, title, artist, audio, cover, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(user.id, title, artist, audio, cover, Date.now()),
   );
 
   try {
@@ -1283,7 +1414,7 @@ async function listMutes(_request, env, { user }) {
 /* ------------------------------------------------------------------ */
 
 const NOTIF_SELECT = `
-  SELECT n.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+  SELECT n.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
          p.image AS post_image, p.caption AS post_caption
   FROM notifications n
   JOIN users u ON u.id = n.actor_id
@@ -1303,6 +1434,7 @@ function notificationView(row) {
       username: row.username,
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+      avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
       deleted: !!row.deleted_at,
     },
@@ -1469,6 +1601,8 @@ async function createPost(request, env, { user }) {
   let files = [];
   let caption = '';
   let dims = [];
+  let crops = [];
+  let coverIndex = 0;
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image, caption is required.
@@ -1507,6 +1641,19 @@ async function createPost(request, env, { user }) {
         height: Number(heights[i]) || null,
       }));
     }
+    const cropsRaw = form.get('crops');
+    if (cropsRaw) {
+      try {
+        const parsed = JSON.parse(cropsRaw);
+        if (Array.isArray(parsed)) crops = parsed.map((item) => sanitizeCrop(item));
+      } catch {
+        crops = [];
+      }
+    }
+    if (form.has('coverIndex')) {
+      const index = Number(form.get('coverIndex'));
+      if (Number.isInteger(index) && index >= 0) coverIndex = index;
+    }
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -1525,26 +1672,39 @@ async function createPost(request, env, { user }) {
 
   const cover = keys[0] || '';
   const coverDims = dims[0] || { width: null, height: null };
+  const coverCrop = crops[0] || '';
   const createdAt = Date.now();
   let postId;
   try {
     const result = await env.DB.prepare(
-      'INSERT INTO posts (user_id, image, width, height, caption, comments_enabled, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)',
+      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, comments_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
     )
-      .bind(user.id, cover, coverDims.width, coverDims.height, caption, createdAt)
+      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, createdAt)
       .run();
     postId = result.meta.last_row_id;
     if (keys.length) {
       await env.DB.batch(keys.map((key, index) => env.DB.prepare(
-        'INSERT INTO post_media (post_id, image, width, height, position, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       ).bind(
         postId,
         key,
         (dims[index] && dims[index].width) || null,
         (dims[index] && dims[index].height) || null,
+        crops[index] || '',
         index,
         createdAt,
       )));
+    }
+    // The chosen cover is presentation metadata only; the slide order is
+    // untouched. NULL (no explicit choice) keeps the first slide as before.
+    if (coverIndex > 0) {
+      const mediaRows = await env.DB.prepare(
+        'SELECT id FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC',
+      ).bind(postId).all();
+      const chosen = (mediaRows.results || [])[coverIndex];
+      if (chosen) {
+        await env.DB.prepare('UPDATE posts SET cover_media_id = ? WHERE id = ?').bind(chosen.id, postId).run();
+      }
     }
   } catch (error) {
     // The post row (and any media rows) must not survive a failed transaction.
@@ -1586,7 +1746,52 @@ async function updatePost(request, env, { user, params }) {
   let image = row.image;
   let width = row.width;
   let height = row.height;
+  let imageCrop = row.image_crop || '';
+  let coverMediaId = row.cover_media_id ?? null;
+  let coverCrop = row.cover_crop || '';
   let replaced = null;
+  let mediaOrder = null;
+  let mediaCrops = null;
+  let imageCropSet = false;
+
+  const applyPresentation = (get) => {
+    const imageCropValue = get('imageCrop');
+    if (imageCropValue !== undefined) {
+      imageCrop = sanitizeCrop(imageCropValue);
+      imageCropSet = true;
+    }
+    const coverCropValue = get('coverCrop');
+    if (coverCropValue !== undefined) coverCrop = sanitizeCrop(coverCropValue);
+    const coverValue = get('coverMediaId');
+    if (coverValue !== undefined) {
+      const wanted = Number(coverValue);
+      coverMediaId = coverValue === '' || coverValue === 'null' || !Number.isInteger(wanted) || wanted <= 0 ? null : wanted;
+    }
+    const orderValue = get('mediaOrder');
+    if (orderValue) {
+      try {
+        const list = typeof orderValue === 'string' ? JSON.parse(orderValue) : orderValue;
+        if (Array.isArray(list)) {
+          mediaOrder = list.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0);
+        }
+      } catch {
+        mediaOrder = null;
+      }
+    }
+    const cropsValue = get('mediaCrops');
+    if (cropsValue) {
+      try {
+        const list = typeof cropsValue === 'string' ? JSON.parse(cropsValue) : cropsValue;
+        if (Array.isArray(list)) {
+          mediaCrops = list
+            .map((item) => ({ id: Number(item && item.id), crop: sanitizeCrop(item && item.crop) }))
+            .filter((item) => Number.isInteger(item.id) && item.id > 0);
+        }
+      } catch {
+        mediaCrops = null;
+      }
+    }
+  };
 
   if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
@@ -1598,14 +1803,16 @@ async function updatePost(request, env, { user, params }) {
       height = Number(form.get('height')) || null;
     }
     if (form.has('caption')) caption = clampText(form.get('caption'), 500);
+    applyPresentation((key) => (form.has(key) ? form.get(key) : undefined));
   } else {
     const body = await readJson(request);
     if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
+    applyPresentation((key) => (key in body ? body[key] : undefined));
   }
 
   if (!image && !caption) throw new HttpError(400, 'A note cannot be empty.');
 
-  const mediaRows = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')
+  const mediaRows = await env.DB.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')
     .bind(id)
     .all();
   const media = mediaRows.results || [];
@@ -1614,8 +1821,41 @@ async function updatePost(request, env, { user, params }) {
     throw new HttpError(400, 'Carousel photos cannot be replaced one at a time.');
   }
 
-  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, caption = ? WHERE id = ?')
-    .bind(image, width, height, caption, id)
+  // Reordering only rewrites slide positions; post ids, timestamps and every
+  // like/comment stay attached to the same post.
+  if (mediaOrder && media.length && mediaOrder.length === media.length) {
+    const known = new Set(media.map((item) => Number(item.id)));
+    if (mediaOrder.every((value) => known.has(value))) {
+      await env.DB.batch(mediaOrder.map((mediaId, index) => env.DB.prepare(
+        'UPDATE post_media SET position = ? WHERE id = ? AND post_id = ?',
+      ).bind(index, mediaId, id)));
+    }
+  }
+
+  if (coverMediaId !== null && !media.some((item) => Number(item.id) === Number(coverMediaId))) {
+    coverMediaId = null;
+  }
+
+  if (mediaCrops && media.length) {
+    const known = new Set(media.map((item) => Number(item.id)));
+    const updates = mediaCrops
+      .filter((entry) => known.has(entry.id))
+      .map((entry) => env.DB.prepare('UPDATE post_media SET crop = ? WHERE id = ? AND post_id = ?')
+        .bind(entry.crop, entry.id, id));
+    if (updates.length) await env.DB.batch(updates);
+  }
+
+  // The single-photo editor sends posts.image_crop only. Mirror it onto the
+  // lone slide so the square grid preview (which reads the chosen slide's
+  // crop) stays in sync with the full post.
+  if (imageCropSet && media.length === 1 && !(mediaCrops && mediaCrops.length)) {
+    await env.DB.prepare('UPDATE post_media SET crop = ? WHERE id = ? AND post_id = ?')
+      .bind(imageCrop, media[0].id, id)
+      .run();
+  }
+
+  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ? WHERE id = ?')
+    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, id)
     .run();
 
   if (replaced) {
@@ -1623,10 +1863,11 @@ async function updatePost(request, env, { user, params }) {
     const oldKeys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
     await env.DB.prepare('DELETE FROM post_media WHERE post_id = ?').bind(id).run();
     await env.DB.prepare(
-      'INSERT INTO post_media (post_id, image, width, height, position, created_at) VALUES (?, ?, ?, ?, 0, ?)',
+      'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
     )
-      .bind(id, replaced, width, height, Date.now())
+      .bind(id, replaced, width, height, imageCrop, Date.now())
       .run();
+    await env.DB.prepare('UPDATE posts SET cover_media_id = NULL WHERE id = ?').bind(id).run();
     for (const key of oldKeys) await removeUpload(env, key);
   }
 
@@ -1675,6 +1916,7 @@ function commentView(row) {
       username: row.username,
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+      avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
       deleted: !!row.deleted_at,
     },
@@ -1682,7 +1924,7 @@ function commentView(row) {
 }
 
 const COMMENT_SELECT = `
-  SELECT c.*, u.username, u.display_name, u.avatar, u.is_creator, u.deleted_at,
+  SELECT c.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
     EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked
   FROM comments c JOIN users u ON u.id = c.user_id
@@ -2293,6 +2535,7 @@ const routes = [
   ['POST', /^\/api\/auth\/password$/, true, changePassword],
   ['PATCH', /^\/api\/me$/, true, updateProfile],
   ['PATCH', /^\/api\/me\/username$/, true, changeUsername],
+  ['POST', /^\/api\/me\/profile-order$/, true, reorderProfile],
   ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
   ['DELETE', /^\/api\/me$/, true, deleteAccount],
   ['GET', /^\/api\/users$/, false, searchUsers],
