@@ -30,8 +30,11 @@ const NAV = [
 const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
 /* Bump this when shipping user-visible changes: each version shows the
-   "What's new" popup once, on the next visit. */
-const APP_VERSION = '7';
+   "What's new" popup once, on the next visit. "7" was the local label for the
+   same release now published as 6.7; treat it as already seen so the relabel
+   never re-opens the popup for existing visitors. */
+const APP_VERSION = '6.7';
+const LEGACY_SEEN_VERSIONS = new Set(['7']);
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
@@ -220,7 +223,7 @@ async function route() {
 function maybeShowWhatsNew() {
   let seen = null;
   try { seen = localStorage.getItem(WHATS_NEW_KEY); } catch { /* storage may be blocked */ }
-  if (seen === APP_VERSION || whatsNewShowing) return;
+  if (seen === APP_VERSION || LEGACY_SEEN_VERSIONS.has(seen) || whatsNewShowing) return;
   whatsNewShowing = true;
 
   const markSeen = () => {

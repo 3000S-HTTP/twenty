@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { openEditProfile } from '../components.js';
+import { openVersionHistory } from '../release-history.js';
 
 function card(iconName, title, children) {
   return el('section', { class: 'frame settings-card' },
@@ -40,7 +41,7 @@ export function renderSettings(mount) {
           })),
         ),
         el('span', { class: 'theme-label' },
-          theme.id === 'christmas' || theme.id === 'iron' ? icon(theme.id === 'iron' ? 'gear' : 'ornament', 'sm') : null,
+          theme.id === 'christmas' || theme.id === 'iron' ? icon(theme.id === 'iron' ? 'sword' : 'ornament', 'sm') : null,
           el('span', { text: t(theme.labelKey) }),
           active ? icon('check', 'sm') : null,
         ),
@@ -59,7 +60,7 @@ export function renderSettings(mount) {
         ? el('p', { class: 'hint christmas-hint' }, icon('snowflake', 'sm'), t('settings.christmasHint'))
         : null,
       getTheme() === 'iron'
-        ? el('p', { class: 'hint iron-hint' }, icon('gear', 'sm'), t('settings.ironHint'))
+        ? el('p', { class: 'hint iron-hint' }, icon('sword', 'sm'), t('settings.ironHint'))
         : null,
     ]));
 
@@ -529,11 +530,18 @@ export function renderSettings(mount) {
     body.appendChild(card('sparkle', 'settings.about', [
       el('p', { text: t('settings.aboutText') }),
       el('p', { class: 'hint', text: t('settings.aboutHint') }),
-      el('div', { class: 'settings-row' },
+      el('div', { class: 'settings-row about-actions' },
         el('span', { class: 'settings-label', text: t('settings.version') }),
         el('div', { class: 'spacer' }),
-        el('span', { class: 'muted', text: `twenty © ${new Date().getFullYear()}` }),
+        el('button', {
+          class: 'btn btn-primary version-history-btn',
+          type: 'button',
+          'aria-haspopup': 'dialog',
+          onClick: openVersionHistory,
+        }, icon('history', 'sm'), t('settings.versionHistory')),
       ),
+      el('p', { class: 'hint about-hint', text: t('settings.versionHistoryHint') }),
+      el('p', { class: 'muted about-copyright', text: `twenty © ${new Date().getFullYear()}` }),
     ]));
   }
 

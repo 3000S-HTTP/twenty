@@ -360,7 +360,7 @@ const en = {
   'settings.theme.christmas': 'Christmas',
   'settings.christmasHint': 'Cozy evergreen, cranberry and soft gold, with a little pixel snow.',
   'settings.theme.iron': 'Iron Silver',
-  'settings.ironHint': 'Brushed silver and refined steel — a mid-tone metallic palette between light and dark.',
+  'settings.ironHint': 'Graphite, brushed steel and chrome pixel art, with Gothic crosses, a pixel sword and cherry accents.',
   'settings.language': 'Language',
   'settings.languageHint': 'The interface language and text direction.',
   'settings.languageEnglish': 'English',
@@ -389,7 +389,9 @@ const en = {
   'settings.aboutText': 'twenty — a tiny pixel-art photo community.',
   'settings.aboutHint': 'Share photos, leave comments and send little messages. No noise, no clutter.',
   'settings.creator': 'Creator',
-  'settings.version': 'Version 7',
+  'settings.version': 'Version 6.7',
+  'settings.versionHistory': 'Version history',
+  'settings.versionHistoryHint': 'Every release, from the first build to 6.7.',
   'settings.logoutHint': 'You can sign back in any time.',
   'settings.reaction': 'Reaction Style',
   'settings.reactionHint': 'Choose your favorite way to react to posts.',
@@ -581,6 +583,67 @@ const en = {
 
   'profile.linkAria': 'Open {url}',
   'profile.linkTitle': 'Open {url}',
+
+  /* ---- version history ------------------------------------------------ */
+  'history.title': 'Version history',
+  'history.subtitle': 'From the first build to 6.7',
+  'history.eyebrow': 'twenty — release ledger',
+  'history.current': 'Current release',
+  'history.major': 'Major release',
+  'history.minor': 'Sub-update',
+  'history.first': 'First release',
+  'history.dateUnknown': 'Date unavailable',
+  'history.note': "Dates and release names are taken from the project's Git history. Early builds were not given public version numbers; where a label was never recorded, the timeline says so instead of inventing one.",
+
+  'history.v67.title': 'Version history and the Iron Silver reforging',
+  'history.v67.summary': 'The About page now opens a complete, sourced release timeline, and IRON SILVER returns as a brighter gothic-knight pixel-chrome theme.',
+  'history.v67.p1': 'A new Version History panel traces every identifiable release from the first build to 6.7.',
+  'history.v67.p2': 'IRON SILVER is rebuilt in graphite, gunmetal and banded chrome pixel art, with an original pixel sword, Gothic crosses and restrained cherry accents.',
+  'history.v67.p3': 'The app version is now 6.7; existing accounts, messages, posts and other themes are untouched.',
+
+  'history.push.title': 'Web Push retired',
+  'history.push.summary': 'Server-triggered Web Push was removed after testing; per-chat mute and all stored data were kept.',
+  'history.push.p1': 'Any old service worker retires itself on its next visit.',
+
+  'history.r6.badge': 'Release 6',
+  'history.r6.title': 'Release 6 — rich Direct messages',
+  'history.r6.summary': 'Direct messages gained attachments, voice notes and video notes.',
+  'history.r6.p1': 'Send photos, videos, audio and documents up to 15 MB.',
+  'history.r6.p2': 'Record voice notes with a live waveform, or video notes with front and rear camera switching.',
+  'history.r6.p3': 'Video and voice messages later received their own pixel-art frames.',
+
+  'history.reposts.title': 'Profile reposts refined',
+  'history.reposts.summary': 'Reposts moved into a single Posts grid with a compact icon-only marker.',
+  'history.reposts.p1': 'The repost indicator was enlarged slightly for clarity.',
+
+  'history.r5.badge': 'Release 5',
+  'history.r5.title': 'Release 5 — native emoji, chat fixes and reposts',
+  'history.r5.summary': 'A broad messaging and feed update.',
+  'history.r5.p1': 'Native emoji, a fixed chat layout and richer Direct messages.',
+  'history.r5.p2': 'Reposts with optional notes, quoted replies and message reactions.',
+  'history.r5.p3': 'Pins, read receipts and live typing indicators.',
+
+  'history.french.title': 'French interface, profile links and mutes',
+  'history.french.summary': 'The app gained a French UI, profile links and pronouns, user mutes and filled like hearts.',
+  'history.french.p1': 'The French translation joined English and Persian, with the same pixel styling.',
+
+  'history.iron.title': 'Iron Silver reforged',
+  'history.iron.summary': 'IRON SILVER was rebuilt as a mid-tone metallic theme with an ornamental horizontal sword.',
+  'history.iron.p1': "Soft-delete accounts, username changes and the What's New popup also landed around this release.",
+
+  'history.carousel.title': 'Carousel posts, threaded comments and Christmas',
+  'history.carousel.summary': 'Multi-photo carousels, threaded comments and the Christmas theme arrived.',
+  'history.carousel.p1': 'IRON SILVER made its first appearance, with header decorations and Persian typography.',
+
+  'history.pixel.title': 'Pixel polish and Persian',
+  'history.pixel.summary': 'A day of interface work: pixel icons, fonts, reactions, songs and right-to-left layout.',
+  'history.pixel.p1': 'A pixel icon set, refined dark mode and customizable reactions.',
+  'history.pixel.p2': 'Pixel fonts, a filled like icon and profile songs.',
+  'history.pixel.p3': 'A Persian pixel font, RTL fixes and PNG app icons for iOS.',
+
+  'history.first.title': 'The first release',
+  'history.first.summary': 'twenty opened as a pixel-art photo community with friends and notifications.',
+  'history.first.p1': 'Accounts, posts, comments, friends, Direct messages and notifications were there from the start.',
 };
 
 const fa = {
@@ -928,7 +991,7 @@ const fa = {
   'settings.theme.christmas': 'کریسمس',
   'settings.christmasHint': 'سبز تیره، قرمز کرنبری و طلایی ملایم، با کمی برف پیکسلی.',
   'settings.theme.iron': 'آهن نقره‌ای',
-  'settings.ironHint': 'نقره‌ برس‌خورده و فولاد صیقلی؛ پالتی فلزی میانی، میان حالت روشن و تیره.',
+  'settings.ironHint': 'گرافیت، فولاد برس‌خورده و هنر پیکسلی کروم، با صلیب‌های گوتیک، شمشیر پیکسلی و لهجه‌های گیلاسی.',
   'settings.language': 'زبان',
   'settings.languageHint': 'زبان رابط و جهت متن.',
   'settings.languageEnglish': 'English',
@@ -957,7 +1020,9 @@ const fa = {
   'settings.aboutText': 'twenty — یک انجمن عکس کوچک با حال‌وهوای پیکسلی.',
   'settings.aboutHint': 'عکس به اشتراک بگذار، نظر بده و پیام‌های کوچک بفرست. بدون شلوغی.',
   'settings.creator': 'خالق برنامه',
-  'settings.version': 'نسخه ۷',
+  'settings.version': 'نسخه ۶.۷',
+  'settings.versionHistory': 'تاریخچه نسخه‌ها',
+  'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۷.',
   'settings.logoutHint': 'هر وقت خواستی می‌توانی دوباره وارد شوی.',
   'settings.reaction': 'سبک واکنش',
   'settings.reactionHint': 'راه دلخواه‌ت برای واکنش به پست‌ها را انتخاب کن.',
@@ -1087,6 +1152,67 @@ const fa = {
   'whatsNew.item6': 'واکنش «لبخند» برداشته شد.',
   'whatsNew.item7': 'پسندها حالا با یک قلب سرخ پُر می‌شوند.',
   'whatsNew.item8': 'از تنظیمات نام کاربری‌ات را عوض کن یا حسابت را ببند.',
+
+  /* ---- تاریخچه نسخه‌ها ------------------------------------------------ */
+  'history.title': 'تاریخچه نسخه‌ها',
+  'history.subtitle': 'از اولین ساخت تا ۶.۷',
+  'history.eyebrow': 'twenty — دفتر انتشار',
+  'history.current': 'نسخه کنونی',
+  'history.major': 'انتشار اصلی',
+  'history.minor': 'به‌روزرسانی فرعی',
+  'history.first': 'اولین انتشار',
+  'history.dateUnknown': 'تاریخ ناموجود',
+  'history.note': 'تاریخ‌ها و نام انتشارها از تاریخچه Git پروژه گرفته شده‌اند. ساخت‌های اولیه شماره نسخه عمومی نداشتند؛ هرجا برچسبی ثبت نشده باشد، همان را صادقانه می‌گوییم و چیزی از خودمان نمی‌سازیم.',
+
+  'history.v67.title': 'تاریخچه نسخه‌ها و بازآفرینی آهن نقره‌ای',
+  'history.v67.summary': 'بخش «درباره» حالا یک تاریخچه کامل و مستند از انتشارها را باز می‌کند و IRON SILVER با حال‌وهوای روشن‌تر شوالیه‌های گوتیک و کروم پیکسلی بازگشته است.',
+  'history.v67.p1': 'پنل تازه تاریخچه نسخه‌ها همه انتشارهای قابل شناسایی را از اولین ساخت تا ۶.۷ دنبال می‌کند.',
+  'history.v67.p2': 'IRON SILVER با گرافیت، فولاد تفنگ و هنر پیکسلی کروم نواری بازسازی شده؛ با شمشیر پیکسلی اصیل، صلیب‌های گوتیک و لهجه‌های محدود گیلاسی.',
+  'history.v67.p3': 'نسخه برنامه حالا ۶.۷ است؛ حساب‌ها، پیام‌ها، پست‌ها و تم‌های دیگر دست‌نخورده می‌مانند.',
+
+  'history.push.title': 'بازنشستگی Web Push',
+  'history.push.summary': 'اعلان‌های Web Push سمت سرور پس از آزمایش حذف شدند؛ بی‌صدا کردن گفتگو و همه داده‌های ذخیره‌شده باقی ماندند.',
+  'history.push.p1': 'هر سرویس‌ورکر قدیمی در نخستین بازدید بعدی خودش را بازنشسته می‌کند.',
+
+  'history.r6.badge': 'انتشار ۶',
+  'history.r6.title': 'انتشار ۶ — پیام‌های مستقیم غنی',
+  'history.r6.summary': 'پیام‌های مستقیم صاحب پیوست، پیام صوتی و پیام ویدیویی شدند.',
+  'history.r6.p1': 'ارسال عکس، ویدیو، صدا و سند تا ۱۵ مگابایت.',
+  'history.r6.p2': 'ضبط پیام صوتی با موج زنده، یا پیام ویدیویی با جابه‌جایی بین دوربین جلو و عقب.',
+  'history.r6.p3': 'پیام‌های ویدیویی و صوتی بعداً قاب‌های پیکسلی اختصاصی گرفتند.',
+
+  'history.reposts.title': 'بازانتشارهای پروفایل مرتب شدند',
+  'history.reposts.summary': 'بازانتشارها در یک شبکه واحد پست‌ها با نشان فشرده و فقط-آیکون جمع شدند.',
+  'history.reposts.p1': 'نشان بازانتشار کمی بزرگ‌تر شد تا بهتر دیده شود.',
+
+  'history.r5.badge': 'انتشار ۵',
+  'history.r5.title': 'انتشار ۵ — ایموجی بومی، اصلاح گفتگو و بازانتشار',
+  'history.r5.summary': 'یک به‌روزرسانی گسترده برای پیام‌رسان و فید.',
+  'history.r5.p1': 'ایموجی بومی، چیدمان درست گفتگو و پیام‌های مستقیم غنی‌تر.',
+  'history.r5.p2': 'بازانتشار با یادداشت اختیاری، پاسخ نقل‌قولی و واکنش به پیام‌ها.',
+  'history.r5.p3': 'سنجاق کردن پیام، رسید خواندن و نشانگر زنده تایپ.',
+
+  'history.french.title': 'رابط فرانسوی، لینک پروفایل و بی‌صدا کردن',
+  'history.french.summary': 'برنامه رابط فرانسوی، لینک و ضمایر پروفایل، بی‌صدا کردن کاربران و قلب لایک توپر گرفت.',
+  'history.french.p1': 'ترجمه فرانسوی با همان ظاهر پیکسلی به انگلیسی و فارسی پیوست.',
+
+  'history.iron.title': 'بازآفرینی آهن نقره‌ای',
+  'history.iron.summary': 'IRON SILVER به‌عنوان یک تم فلزی میانی با شمشیر افقی تزئینی بازسازی شد.',
+  'history.iron.p1': 'حذف نرم حساب، تغییر نام کاربری و بازگشت پنجره «تازه‌ها» هم حدود همین انتشار اضافه شدند.',
+
+  'history.carousel.title': 'پست‌های چرخ‌فلک، نظرهای رشته‌ای و کریسمس',
+  'history.carousel.summary': 'چرخ‌فلک چندعکسی، نظرهای رشته‌ای و تم کریسمس آمدند.',
+  'history.carousel.p1': 'IRON SILVER نخستین بار ظاهر شد؛ همراه با تزئینات سربرگ و تایپوگرافی فارسی.',
+
+  'history.pixel.title': 'صیقل پیکسلی و فارسی',
+  'history.pixel.summary': 'یک روز کار روی رابط: آیکون‌های پیکسلی، فونت‌ها، واکنش‌ها، آهنگ‌ها و چیدمان راست‌به‌چپ.',
+  'history.pixel.p1': 'مجموعه آیکون پیکسلی، حالت تاریک اصلاح‌شده و واکنش‌های قابل تنظیم.',
+  'history.pixel.p2': 'فونت‌های پیکسلی، آیکون لایک توپر و آهنگ پروفایل.',
+  'history.pixel.p3': 'فونت پیکسلی فارسی، اصلاح RTL و آیکون‌های PNG برای iOS.',
+
+  'history.first.title': 'اولین انتشار',
+  'history.first.summary': 'twenty به‌عنوان یک انجمن عکس پیکسلی با دوستان و اعلان‌ها آغاز شد.',
+  'history.first.p1': 'حساب‌ها، پست‌ها، نظرها، دوستان، پیام‌های مستقیم و اعلان‌ها از همان آغاز بودند.',
 };
 
 const fr = {
@@ -1434,7 +1560,7 @@ const fr = {
   'settings.theme.christmas': 'Noël',
   'settings.christmasHint': 'Vert sapin, canneberge et or doux, avec un peu de neige en pixels.',
   'settings.theme.iron': 'Iron Silver',
-  'settings.ironHint': 'Argent brossé et acier raffiné — une palette métallique intermédiaire entre clair et sombre.',
+  'settings.ironHint': 'Graphite, acier brossé et pixel-art chromé, avec des croix gothiques, une épée en pixels et des accents cerise.',
   'settings.language': 'Langue',
   'settings.languageHint': "La langue de l'interface et le sens du texte.",
   'settings.languageEnglish': 'English',
@@ -1464,7 +1590,9 @@ const fr = {
   'settings.aboutText': 'twenty — une petite communauté de photos en pixel art.',
   'settings.aboutHint': 'Partagez des photos, laissez des commentaires et envoyez de petits messages. Sans bruit, sans encombrement.',
   'settings.creator': 'Créateur',
-  'settings.version': 'Version 7',
+  'settings.version': 'Version 6.7',
+  'settings.versionHistory': 'Historique des versions',
+  'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.7.',
   'settings.logoutHint': 'Vous pouvez vous reconnecter à tout moment.',
   'settings.reaction': 'Style de réaction',
   'settings.reactionHint': 'Choisissez votre façon préférée de réagir aux publications.',
@@ -1591,6 +1719,67 @@ const fr = {
   'mute.mutedProfile': 'Vous avez mis ce compte en sourdine. Ses publications sont masquées dans votre fil.',
   'card.mute': 'Mettre en sourdine',
   'card.unmute': 'Réactiver',
+
+  /* ---- historique des versions --------------------------------------- */
+  'history.title': 'Historique des versions',
+  'history.subtitle': 'Du premier build à la 6.7',
+  'history.eyebrow': 'twenty — registre des versions',
+  'history.current': 'Version actuelle',
+  'history.major': 'Version majeure',
+  'history.minor': 'Mise à jour',
+  'history.first': 'Première version',
+  'history.dateUnknown': 'Date indisponible',
+  'history.note': "Les dates et les noms des versions proviennent de l'historique Git du projet. Les premiers builds n'ont pas reçu de numéro public ; lorsqu'une étiquette n'a jamais été enregistrée, la chronologie le dit plutôt que d'en inventer une.",
+
+  'history.v67.title': 'Historique des versions et la refonte d’Iron Silver',
+  'history.v67.summary': 'La page À propos ouvre désormais une chronologie complète et sourcée, et IRON SILVER revient en thème chrome pixel de chevalier gothique, plus lumineux.',
+  'history.v67.p1': 'Un nouveau panneau retrace chaque version identifiable, du premier build à la 6.7.',
+  'history.v67.p2': 'IRON SILVER est reconstruit en graphite, gunmetal et pixel-art chromé par bandes, avec une épée en pixels originale, des croix gothiques et de discrets accents cerise.',
+  'history.v67.p3': 'La version de l’application passe à 6.7 ; les comptes, messages, publications et autres thèmes restent intacts.',
+
+  'history.push.title': 'Web Push retiré',
+  'history.push.summary': 'Les notifications Web Push déclenchées par le serveur ont été retirées après les tests ; la sourdine par conversation et toutes les données stockées ont été conservées.',
+  'history.push.p1': 'Tout ancien service worker se retire de lui-même lors de sa prochaine visite.',
+
+  'history.r6.badge': 'Version 6',
+  'history.r6.title': 'Version 6 — messages directs enrichis',
+  'history.r6.summary': 'Les messages directs ont reçu des pièces jointes, des notes vocales et des notes vidéo.',
+  'history.r6.p1': 'Envoyez photos, vidéos, audio et documents jusqu’à 15 Mo.',
+  'history.r6.p2': 'Enregistrez des notes vocales avec une onde en direct, ou des notes vidéo avec bascule caméra avant/arrière.',
+  'history.r6.p3': 'Les notes vidéo et vocales ont ensuite reçu leurs propres cadres pixel.',
+
+  'history.reposts.title': 'Reposts de profil affinés',
+  'history.reposts.summary': 'Les reposts sont regroupés dans une seule grille de publications avec un marqueur compact.',
+  'history.reposts.p1': 'L’indicateur de repost a été légèrement agrandi pour rester lisible.',
+
+  'history.r5.badge': 'Version 5',
+  'history.r5.title': 'Version 5 — emoji natifs, corrections du chat et reposts',
+  'history.r5.summary': 'Une vaste mise à jour de la messagerie et du fil.',
+  'history.r5.p1': 'Emoji natifs, mise en page du chat corrigée et messages directs enrichis.',
+  'history.r5.p2': 'Reposts avec note facultative, réponses citées et réactions aux messages.',
+  'history.r5.p3': 'Épinglage, accusés de lecture et indicateur de saisie en direct.',
+
+  'history.french.title': 'Interface française, liens de profil et sourdines',
+  'history.french.summary': 'L’application a gagné une interface française, les liens et pronoms de profil, la sourdine des utilisateurs et des cœurs de j’aime pleins.',
+  'history.french.p1': 'La traduction française rejoint l’anglais et le persan, avec le même style pixel.',
+
+  'history.iron.title': 'Iron Silver reforgé',
+  'history.iron.summary': 'IRON SILVER a été reconstruit comme un thème métallique intermédiaire avec une épée horizontale ornementale.',
+  'history.iron.p1': 'La suppression douce des comptes, le changement de nom et le retour de « Nouveautés » sont arrivés vers cette version.',
+
+  'history.carousel.title': 'Publications carrousel, commentaires imbriqués et Noël',
+  'history.carousel.summary': 'Les carrousels multi-photos, les commentaires imbriqués et le thème Noël sont arrivés.',
+  'history.carousel.p1': 'IRON SILVER est apparu pour la première fois, avec des décorations d’en-tête et une typographie persane.',
+
+  'history.pixel.title': 'Polissage pixel et persan',
+  'history.pixel.summary': 'Une journée de travail sur l’interface : icônes, polices, réactions, chansons et mise en page de droite à gauche.',
+  'history.pixel.p1': 'Un jeu d’icônes pixel, un mode sombre affiné et des réactions personnalisables.',
+  'history.pixel.p2': 'Des polices pixel, un cœur de j’aime plein et des chansons de profil.',
+  'history.pixel.p3': 'Une police pixel persane, des corrections RTL et des icônes PNG pour iOS.',
+
+  'history.first.title': 'La première version',
+  'history.first.summary': 'twenty a ouvert comme une communauté de photos en pixel art avec amis et notifications.',
+  'history.first.p1': 'Comptes, publications, commentaires, amis, messages directs et notifications étaient là dès le départ.',
 };
 
 /* ---- Release 5 translations -------------------------------------------
