@@ -163,6 +163,260 @@ const SWORD = `
   </g>
 </svg>`;
 
+/* PERSIAN VINTAGE — a wide carpet-and-garden frieze: a tiled mihrab arch at the
+   centre, cypress trees, a long-haired Persian cat on a kilim, a copper samovar
+   with tea, pomegranates, a nightingale, roses, boteh paisleys and a woven tile
+   border. Every shape is a rect or a stepped polygon on the 2px grid, so the
+   whole scene stays crisp pixel art at any size. */
+const PERSIAN_BAND = `
+<svg class="crest-persian" viewBox="0 0 720 116" role="presentation" focusable="false"
+     shape-rendering="crispEdges">
+  <defs>
+    <pattern id="pTile" width="24" height="10" patternUnits="userSpaceOnUse">
+      <rect width="24" height="10" fill="#234a6d"/>
+      <rect x="0" y="0" width="8" height="10" fill="#2f8f8a"/>
+      <rect x="8" y="0" width="8" height="10" fill="#a83a3a"/>
+      <rect x="16" y="0" width="8" height="10" fill="#c99a2e"/>
+      <rect x="2" y="3" width="4" height="4" fill="#f6ecd2"/>
+      <rect x="10" y="3" width="4" height="4" fill="#f6ecd2"/>
+      <rect x="18" y="3" width="4" height="4" fill="#f6ecd2"/>
+    </pattern>
+
+    <g id="pMedallion">
+      <rect x="16" y="0" width="8" height="4" fill="#2e5f8a"/>
+      <rect x="8" y="4" width="24" height="4" fill="#2e5f8a"/>
+      <rect x="4" y="8" width="32" height="8" fill="#2f8f8a"/>
+      <rect x="0" y="16" width="40" height="8" fill="#2e5f8a"/>
+      <rect x="4" y="24" width="32" height="8" fill="#2f8f8a"/>
+      <rect x="8" y="32" width="24" height="4" fill="#2e5f8a"/>
+      <rect x="16" y="36" width="8" height="4" fill="#2e5f8a"/>
+      <rect x="14" y="14" width="12" height="12" fill="#f6ecd2"/>
+      <rect x="18" y="18" width="4" height="4" fill="#a83a3a"/>
+      <rect x="16" y="8" width="8" height="2" fill="#c99a2e"/>
+      <rect x="16" y="38" width="8" height="2" fill="#c99a2e"/>
+    </g>
+
+    <g id="pBoteh">
+      <rect x="6" y="0" width="4" height="2" fill="#6d2431"/>
+      <rect x="8" y="2" width="2" height="2" fill="#6d2431"/>
+      <rect x="4" y="2" width="2" height="2" fill="#6d2431"/>
+      <rect x="3" y="4" width="8" height="2" fill="#a83a3a"/>
+      <rect x="2" y="6" width="10" height="10" fill="#a83a3a"/>
+      <rect x="3" y="16" width="8" height="4" fill="#a83a3a"/>
+      <rect x="5" y="20" width="4" height="2" fill="#a83a3a"/>
+      <rect x="4" y="8" width="2" height="6" fill="#f6ecd2"/>
+      <rect x="6" y="6" width="2" height="2" fill="#c99a2e"/>
+      <rect x="9" y="12" width="2" height="2" fill="#6d2431"/>
+    </g>
+
+    <g id="pCypress">
+      <rect x="11" y="0" width="4" height="4" fill="#3f6b4a"/>
+      <rect x="9" y="4" width="8" height="4" fill="#3f6b4a"/>
+      <rect x="7" y="8" width="12" height="6" fill="#2f5639"/>
+      <rect x="5" y="14" width="16" height="8" fill="#3f6b4a"/>
+      <rect x="7" y="22" width="12" height="8" fill="#2f5639"/>
+      <rect x="5" y="30" width="16" height="8" fill="#3f6b4a"/>
+      <rect x="7" y="38" width="12" height="8" fill="#2f5639"/>
+      <rect x="9" y="46" width="8" height="6" fill="#3f6b4a"/>
+      <rect x="11" y="52" width="4" height="16" fill="#5a3d28"/>
+      <rect x="9" y="66" width="8" height="2" fill="#4a3020"/>
+      <rect x="13" y="6" width="2" height="40" fill="#5f8a5f"/>
+      <rect x="11" y="20" width="2" height="2" fill="#c99a2e"/>
+      <rect x="15" y="34" width="2" height="2" fill="#c99a2e"/>
+    </g>
+
+    <g id="pCat">
+      <!-- ears -->
+      <polygon points="14,8 18,0 22,8" fill="#4a3020"/>
+      <polygon points="30,8 34,0 38,8" fill="#4a3020"/>
+      <polygon points="16,8 18,3 20,8" fill="#d9a6a6"/>
+      <polygon points="32,8 34,3 36,8" fill="#d9a6a6"/>
+      <!-- head -->
+      <rect x="12" y="6" width="28" height="4" fill="#4a3020"/>
+      <rect x="10" y="10" width="32" height="16" fill="#4a3020"/>
+      <rect x="12" y="12" width="28" height="12" fill="#e8d3a8"/>
+      <rect x="8" y="16" width="4" height="10" fill="#e8d3a8"/>
+      <rect x="40" y="16" width="4" height="10" fill="#e8d3a8"/>
+      <!-- face -->
+      <rect x="16" y="16" width="4" height="4" fill="#3f6b4a"/>
+      <rect x="32" y="16" width="4" height="4" fill="#3f6b4a"/>
+      <rect x="17" y="17" width="2" height="2" fill="#f6ecd2"/>
+      <rect x="33" y="17" width="2" height="2" fill="#f6ecd2"/>
+      <rect x="24" y="22" width="4" height="2" fill="#b86b6b"/>
+      <rect x="20" y="24" width="2" height="2" fill="#4a3020"/>
+      <rect x="30" y="24" width="2" height="2" fill="#4a3020"/>
+      <!-- body -->
+      <rect x="10" y="26" width="32" height="18" fill="#4a3020"/>
+      <rect x="12" y="28" width="28" height="14" fill="#e8d3a8"/>
+      <rect x="20" y="28" width="12" height="12" fill="#f6ecd2"/>
+      <rect x="14" y="30" width="6" height="8" fill="#b5602f"/>
+      <rect x="34" y="30" width="4" height="8" fill="#b5602f"/>
+      <rect x="18" y="42" width="6" height="4" fill="#e8d3a8"/>
+      <rect x="28" y="42" width="6" height="4" fill="#e8d3a8"/>
+      <!-- tail -->
+      <rect x="42" y="26" width="4" height="16" fill="#4a3020"/>
+      <rect x="44" y="28" width="4" height="14" fill="#4a3020"/>
+      <rect x="43" y="28" width="3" height="12" fill="#e8d3a8"/>
+      <rect x="47" y="28" width="2" height="10" fill="#e8d3a8"/>
+      <rect x="42" y="40" width="8" height="3" fill="#e8d3a8"/>
+    </g>
+
+    <g id="pSleepCat">
+      <rect x="2" y="10" width="40" height="10" fill="#4a3020"/>
+      <rect x="4" y="12" width="36" height="6" fill="#c9a07a"/>
+      <rect x="30" y="4" width="14" height="12" fill="#4a3020"/>
+      <rect x="32" y="6" width="10" height="8" fill="#c9a07a"/>
+      <polygon points="32,6 34,2 36,6" fill="#4a3020"/>
+      <rect x="34" y="8" width="2" height="2" fill="#3f6b4a"/>
+      <rect x="8" y="6" width="18" height="6" fill="#4a3020"/>
+      <rect x="10" y="7" width="14" height="4" fill="#e8d3a8"/>
+      <rect x="10" y="12" width="6" height="4" fill="#b5602f"/>
+      <rect x="0" y="8" width="4" height="6" fill="#4a3020"/>
+      <rect x="1" y="9" width="2" height="4" fill="#c9a07a"/>
+    </g>
+
+    <g id="pSamovar">
+      <rect x="17" y="0" width="2" height="4" fill="#b86b6b" opacity=".55"/>
+      <rect x="23" y="2" width="2" height="4" fill="#b86b6b" opacity=".4"/>
+      <rect x="19" y="4" width="4" height="4" fill="#a9713f"/>
+      <rect x="16" y="8" width="10" height="4" fill="#c99a2e"/>
+      <rect x="10" y="12" width="22" height="4" fill="#a9713f"/>
+      <rect x="8" y="16" width="26" height="4" fill="#c99a2e"/>
+      <rect x="6" y="20" width="30" height="22" fill="#a9713f"/>
+      <rect x="8" y="22" width="26" height="18" fill="#c99a2e"/>
+      <rect x="10" y="22" width="4" height="18" fill="#e2b96a"/>
+      <rect x="16" y="24" width="12" height="2" fill="#a9713f"/>
+      <rect x="36" y="24" width="6" height="4" fill="#a9713f"/>
+      <rect x="40" y="22" width="4" height="4" fill="#a9713f"/>
+      <rect x="0" y="22" width="6" height="4" fill="#a9713f"/>
+      <rect x="0" y="26" width="4" height="8" fill="#a9713f"/>
+      <rect x="5" y="42" width="32" height="4" fill="#7a4a24"/>
+      <rect x="3" y="46" width="36" height="4" fill="#a9713f"/>
+      <rect x="9" y="38" width="2" height="4" fill="#a9713f"/>
+      <rect x="31" y="38" width="2" height="4" fill="#a9713f"/>
+      <rect x="18" y="30" width="6" height="2" fill="#f6ecd2"/>
+    </g>
+
+    <g id="pTea">
+      <rect x="3" y="2" width="10" height="2" fill="#c99a2e"/>
+      <rect x="4" y="4" width="8" height="12" fill="#e2b96a"/>
+      <rect x="6" y="8" width="4" height="6" fill="#8c4a1f"/>
+      <rect x="4" y="4" width="2" height="12" fill="#f6ecd2"/>
+      <rect x="1" y="16" width="14" height="2" fill="#a9713f"/>
+      <rect x="2" y="18" width="12" height="2" fill="#c99a2e"/>
+    </g>
+
+    <g id="pRose">
+      <rect x="8" y="0" width="6" height="2" fill="#7a2733"/>
+      <rect x="4" y="2" width="14" height="4" fill="#a83a3a"/>
+      <rect x="2" y="6" width="18" height="8" fill="#b86b6b"/>
+      <rect x="4" y="14" width="14" height="4" fill="#a83a3a"/>
+      <rect x="8" y="18" width="6" height="2" fill="#7a2733"/>
+      <rect x="8" y="6" width="6" height="4" fill="#f6ecd2"/>
+      <rect x="6" y="10" width="10" height="4" fill="#d98a8a"/>
+      <rect x="10" y="10" width="2" height="2" fill="#c99a2e"/>
+    </g>
+
+    <g id="pPome">
+      <rect x="8" y="0" width="8" height="2" fill="#5f6b3a"/>
+      <rect x="10" y="2" width="4" height="4" fill="#3f6b4a"/>
+      <rect x="6" y="6" width="12" height="2" fill="#7a2733"/>
+      <rect x="4" y="8" width="16" height="14" fill="#a83a3a"/>
+      <rect x="6" y="22" width="12" height="4" fill="#7a2733"/>
+      <rect x="8" y="8" width="4" height="8" fill="#d96565"/>
+      <rect x="6" y="10" width="2" height="2" fill="#f6ecd2"/>
+      <rect x="6" y="4" width="2" height="4" fill="#a83a3a"/>
+      <rect x="12" y="4" width="2" height="4" fill="#a83a3a"/>
+      <rect x="16" y="4" width="2" height="4" fill="#a83a3a"/>
+    </g>
+
+    <g id="pBird">
+      <rect x="0" y="20" width="30" height="2" fill="#5a3d28"/>
+      <rect x="0" y="12" width="10" height="4" fill="#8c6a4a"/>
+      <rect x="2" y="10" width="8" height="4" fill="#a9713f"/>
+      <rect x="8" y="8" width="14" height="10" fill="#8c6a4a"/>
+      <rect x="10" y="10" width="12" height="8" fill="#c9a07a"/>
+      <rect x="20" y="6" width="8" height="8" fill="#8c6a4a"/>
+      <rect x="22" y="8" width="6" height="6" fill="#c9a07a"/>
+      <rect x="24" y="8" width="2" height="2" fill="#2c2417"/>
+      <rect x="28" y="9" width="2" height="2" fill="#c99a2e"/>
+      <rect x="10" y="12" width="8" height="4" fill="#a9713f"/>
+      <rect x="14" y="18" width="2" height="2" fill="#7a4a24"/>
+      <rect x="20" y="18" width="2" height="2" fill="#7a4a24"/>
+    </g>
+
+    <g id="pArch">
+      <rect x="20" y="0" width="80" height="4" fill="#2c2417"/>
+      <rect x="16" y="4" width="88" height="4" fill="#2c2417"/>
+      <rect x="12" y="8" width="96" height="8" fill="#2c2417"/>
+      <rect x="8" y="16" width="104" height="8" fill="#2c2417"/>
+      <rect x="4" y="24" width="112" height="64" fill="#2c2417"/>
+      <rect x="24" y="8" width="72" height="4" fill="#f6ecd2"/>
+      <rect x="20" y="12" width="80" height="8" fill="#f6ecd2"/>
+      <rect x="16" y="20" width="88" height="8" fill="#f6ecd2"/>
+      <rect x="12" y="28" width="96" height="56" fill="#f6ecd2"/>
+      <rect x="12" y="28" width="16" height="8" fill="#2f8f8a"/>
+      <rect x="92" y="28" width="16" height="8" fill="#2f8f8a"/>
+      <rect x="16" y="36" width="8" height="8" fill="#58b3aa"/>
+      <rect x="96" y="36" width="8" height="8" fill="#58b3aa"/>
+      <rect x="52" y="8" width="16" height="4" fill="#2e5f8a"/>
+      <rect x="48" y="12" width="24" height="8" fill="#2e5f8a"/>
+      <rect x="52" y="20" width="16" height="8" fill="#2f8f8a"/>
+      <use href="#pBoteh" transform="translate(53 34) scale(1.6)"/>
+      <rect x="24" y="68" width="8" height="8" fill="#2e5f8a"/>
+      <rect x="40" y="68" width="8" height="8" fill="#2f8f8a"/>
+      <rect x="56" y="68" width="8" height="8" fill="#2e5f8a"/>
+      <rect x="72" y="68" width="8" height="8" fill="#2f8f8a"/>
+      <rect x="88" y="68" width="8" height="8" fill="#2e5f8a"/>
+      <rect x="20" y="80" width="80" height="4" fill="#c99a2e"/>
+    </g>
+
+    <g id="pRug">
+      <rect x="0" y="0" width="56" height="12" fill="#7a2733"/>
+      <rect x="2" y="2" width="52" height="8" fill="#a83a3a"/>
+      <rect x="4" y="4" width="4" height="4" fill="#f6ecd2"/>
+      <rect x="12" y="4" width="4" height="4" fill="#2f8f8a"/>
+      <rect x="20" y="4" width="4" height="4" fill="#c99a2e"/>
+      <rect x="28" y="4" width="4" height="4" fill="#f6ecd2"/>
+      <rect x="36" y="4" width="4" height="4" fill="#2f8f8a"/>
+      <rect x="44" y="4" width="4" height="4" fill="#c99a2e"/>
+      <rect x="52" y="4" width="2" height="4" fill="#f6ecd2"/>
+    </g>
+  </defs>
+
+  <!-- woven carpet border along the base of the frieze -->
+  <rect x="0" y="106" width="720" height="10" fill="url(#pTile)"/>
+  <rect x="0" y="104" width="720" height="2" fill="#2c2417"/>
+
+  <!-- far-left ornaments -->
+  <use href="#pMedallion" x="18" y="26"/>
+  <use href="#pBoteh" transform="translate(70 40) scale(1.4)"/>
+  <use href="#pCypress" transform="translate(108 20)"/>
+  <use href="#pRose" transform="translate(150 24)"/>
+  <use href="#pBoteh" transform="translate(178 44) scale(1.1)"/>
+
+  <!-- Persian cat on a kilim -->
+  <use href="#pRug" transform="translate(196 96)"/>
+  <use href="#pCat" transform="translate(198 52)"/>
+
+  <!-- right of the cat: a rose and a sleeping cat -->
+  <use href="#pRose" transform="translate(256 60) scale(1.1)"/>
+  <use href="#pSleepCat" transform="translate(250 12)"/>
+
+  <!-- central tiled mihrab arch -->
+  <use href="#pArch" transform="translate(300 8)"/>
+
+  <!-- samovar and tea on the right -->
+  <use href="#pSamovar" transform="translate(448 50)"/>
+  <use href="#pTea" transform="translate(494 78)"/>
+  <use href="#pPome" transform="translate(520 30)"/>
+  <use href="#pBird" transform="translate(552 34)"/>
+  <use href="#pRose" transform="translate(590 26)"/>
+  <use href="#pCypress" transform="translate(626 20)"/>
+  <use href="#pMedallion" x="662" y="26"/>
+  <use href="#pBoteh" transform="translate(690 42) scale(1.2)"/>
+</svg>`;
+
 /* CHRISTMAS — a cozy retro-pixel tree with a gold star, cranberry, cream and
    gold ornaments and a few tiny lights. Crisp edges keep the pixel feel. */
 const TREE = `
@@ -210,5 +464,15 @@ export function themeBand() {
     class: 'theme-band',
     'aria-hidden': 'true',
     html: SWORD,
+  });
+}
+
+/* PERSIAN VINTAGE — a wide carpet frieze beneath the bar. It is a separate band
+   so it can never appear in IRON SILVER (or any other theme). */
+export function themePersianBand() {
+  return el('span', {
+    class: 'persian-band',
+    'aria-hidden': 'true',
+    html: PERSIAN_BAND,
   });
 }

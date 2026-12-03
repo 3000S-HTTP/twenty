@@ -93,30 +93,6 @@ html[lang='fa'] {
   --like: #e5484d;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    color-scheme: dark;
-    --bg: #14162a;
-    --bg-2: #1b1e36;
-    --card: #232741;
-    --card-2: #2b3052;
-    --ink: #eceefb;
-    --muted: #a4aad0;
-    --line: #3c4270;
-    --shadow: #0a0b18;
-    --accent: #f0875f;
-    --accent-2: #f4c877;
-    --accent-ink: #1a1b2c;
-    --green: #5fd08a;
-    --blue: #7fd1e6;
-    --yellow: #f4c877;
-    --danger: #ff7388;
-    --ring: #8fd3f4;
-    --glow: #f4c877;
-    --like: #ff6b81;
-  }
-}
-
 [data-theme='dark'] {
   color-scheme: dark;
   --bg: #14162a;
@@ -272,6 +248,66 @@ html[lang='fa'] {
   --shield-clip: polygon(25% 8%, 75% 8%, 75% 12%, 94% 12%, 94% 52%, 75% 52%, 75% 66%, 62% 66%, 62% 80%, 50% 88%, 38% 80%, 38% 66%, 25% 66%, 25% 52%, 6% 52%, 6% 12%, 25% 12%);
 }
 
+/* Persian Vintage — an aged-manuscript mood: warm parchment and sepia ink lit
+   by lapis blue and terracotta, like a Persian miniature. Palette only, so it
+   never touches another theme's colours, assets or decorations. */
+[data-theme='persian'] {
+  color-scheme: light;
+  --bg: #f2e6c9;         /* aged parchment */
+  --bg-2: #e7d6ac;       /* woven ground */
+  --card: #fbf3df;       /* fresh page */
+  --card-2: #f3e5c4;
+  --ink: #2c2417;        /* sepia ink */
+  --muted: #7a6a4a;
+  --line: #b89b63;       /* gilded rule */
+  --shadow: #a98f57;
+  --accent: #2e5f8a;     /* lapis blue */
+  --accent-2: #b5602f;   /* terracotta */
+  --accent-ink: #fbf3df;
+  --green: #4f7a4a;
+  --blue: #2e6d8a;
+  --yellow: #c99a2e;     /* aged gold */
+  --danger: #a83a3a;
+  --ring: #2e5f8a;
+  --glow: #d9b45a;
+  --like: #b23a4a;
+  /* Persian Vintage craft tokens: carpet, tile and garden colours, used only by
+     this theme. */
+  --carpet: #a83a3a;
+  --carpet-deep: #7a2733;
+  --turq: #2f8f8a;
+  --turq-bright: #58b3aa;
+  --lapis: #2e5f8a;
+  --copper: #a9713f;
+  --gold: #c99a2e;
+  --olive: #5f6b3a;
+  --rose: #b86b6b;
+  --parch: #f2e6c9;
+  /* Locally stored pixel-art carpet assets (see assets/persian/CREDITS.md).
+     Feature rugs come from the CC0 recursive Persian-rug algorithm; tiles,
+     borders and washes are original pixel work in this palette. */
+  --rug-kashan: url('/assets/persian/rug-kashan.png');
+  --rug-isfahan: url('/assets/persian/rug-isfahan.png');
+  --rug-qashqai: url('/assets/persian/rug-qashqai.png');
+  --rug-tabriz: url('/assets/persian/rug-tabriz.png');
+  --rug-bakhtiari: url('/assets/persian/rug-bakhtiari.png');
+  --rug-garden: url('/assets/persian/rug-garden.png');
+  --tile-diamond: url('/assets/persian/tile-diamond.png');
+  --tile-star: url('/assets/persian/tile-star.png');
+  --tile-boteh: url('/assets/persian/tile-boteh.png');
+  --tile-herati: url('/assets/persian/tile-herati.png');
+  --border-chain: url('/assets/persian/border-diamond-chain.png');
+  --border-recip: url('/assets/persian/border-reciprocal.png');
+  --border-meander: url('/assets/persian/border-meander.png');
+  --wash-herati: url('/assets/persian/wash-herati.png');
+  --wash-diamond: url('/assets/persian/wash-diamond.png');
+  --wash-boteh: url('/assets/persian/wash-boteh.png');
+  --wash-star: url('/assets/persian/wash-star.png');
+  --corner-tack: url('/assets/persian/corner-tack.png');
+  --persian-cat: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20shape-rendering%3D%27crispEdges%27%20viewBox%3D%270%200%2056%2056%27%3E%3Crect%20x%3D%272%27%20y%3D%2744%27%20width%3D%2752%27%20height%3D%2710%27%20fill%3D%27%237a2733%27%2F%3E%3Crect%20x%3D%274%27%20y%3D%2746%27%20width%3D%2748%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%276%27%20y%3D%2747%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2747%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2722%27%20y%3D%2747%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2747%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2738%27%20y%3D%2747%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2746%27%20y%3D%2747%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2738%27%20y%3D%2730%27%20width%3D%274%27%20height%3D%2714%27%20fill%3D%27%234a3020%27%2F%3E%3Crect%20x%3D%2740%27%20y%3D%2732%27%20width%3D%274%27%20height%3D%2712%27%20fill%3D%27%234a3020%27%2F%3E%3Crect%20x%3D%2739%27%20y%3D%2732%27%20width%3D%273%27%20height%3D%2710%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Crect%20x%3D%2743%27%20y%3D%2732%27%20width%3D%272%27%20height%3D%278%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Crect%20x%3D%2738%27%20y%3D%2742%27%20width%3D%278%27%20height%3D%273%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Crect%20x%3D%2720%27%20y%3D%2728%27%20width%3D%2720%27%20height%3D%2718%27%20fill%3D%27%234a3020%27%2F%3E%3Crect%20x%3D%2722%27%20y%3D%2730%27%20width%3D%2716%27%20height%3D%2714%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Crect%20x%3D%2726%27%20y%3D%2730%27%20width%3D%278%27%20height%3D%2710%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2722%27%20y%3D%2732%27%20width%3D%274%27%20height%3D%278%27%20fill%3D%27%23b5602f%27%2F%3E%3Crect%20x%3D%2734%27%20y%3D%2732%27%20width%3D%274%27%20height%3D%278%27%20fill%3D%27%23b5602f%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2740%27%20width%3D%276%27%20height%3D%274%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Crect%20x%3D%2732%27%20y%3D%2740%27%20width%3D%276%27%20height%3D%274%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Cpolygon%20points%3D%2720%2C12%2023%2C4%2026%2C12%27%20fill%3D%27%234a3020%27%2F%3E%3Cpolygon%20points%3D%2732%2C12%2035%2C4%2038%2C12%27%20fill%3D%27%234a3020%27%2F%3E%3Cpolygon%20points%3D%2722%2C12%2023%2C6%2025%2C12%27%20fill%3D%27%23d9a6a6%27%2F%3E%3Cpolygon%20points%3D%2734%2C12%2035%2C6%2037%2C12%27%20fill%3D%27%23d9a6a6%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2710%27%20width%3D%2724%27%20height%3D%274%27%20fill%3D%27%234a3020%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2714%27%20width%3D%2728%27%20height%3D%2714%27%20fill%3D%27%234a3020%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2716%27%20width%3D%2724%27%20height%3D%2710%27%20fill%3D%27%23e8d3a8%27%2F%3E%3Crect%20x%3D%2721%27%20y%3D%2719%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%233f6b4a%27%2F%3E%3Crect%20x%3D%2733%27%20y%3D%2719%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%233f6b4a%27%2F%3E%3Crect%20x%3D%2722%27%20y%3D%2720%27%20width%3D%272%27%20height%3D%272%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2734%27%20y%3D%2720%27%20width%3D%272%27%20height%3D%272%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2728%27%20y%3D%2724%27%20width%3D%274%27%20height%3D%272%27%20fill%3D%27%23b86b6b%27%2F%3E%3C%2Fsvg%3E");
+  --persian-arch: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20shape-rendering%3D%27crispEdges%27%20viewBox%3D%270%200%2072%2072%27%3E%3Crect%20x%3D%2734%27%20y%3D%272%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%276%27%20width%3D%2712%27%20height%3D%276%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2734%27%20y%3D%276%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%2358b3aa%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2712%27%20width%3D%2724%27%20height%3D%276%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2710%27%20width%3D%2712%27%20height%3D%274%27%20fill%3D%27%2358b3aa%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2718%27%20width%3D%2740%27%20height%3D%276%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2716%27%20width%3D%2724%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2722%27%20width%3D%2740%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2710%27%20y%3D%2724%27%20width%3D%2752%27%20height%3D%2744%27%20fill%3D%27%232c2417%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2726%27%20width%3D%2744%27%20height%3D%2740%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2726%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2750%27%20y%3D%2726%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2734%27%20width%3D%276%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%2748%27%20y%3D%2734%27%20width%3D%276%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2730%27%20width%3D%2712%27%20height%3D%2712%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2732%27%20y%3D%2732%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2752%27%20width%3D%2736%27%20height%3D%274%27%20fill%3D%27%23a9713f%27%2F%3E%3Crect%20x%3D%2720%27%20y%3D%2756%27%20width%3D%2732%27%20height%3D%274%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2726%27%20y%3D%2760%27%20width%3D%2720%27%20height%3D%274%27%20fill%3D%27%23a9713f%27%2F%3E%3C%2Fsvg%3E");
+}
+
 * { box-sizing: border-box; }
 
 html, body { height: 100%; }
@@ -314,6 +350,7 @@ body {
 }
 [data-theme='christmas'] .brand .logo-badge { background: var(--accent); color: var(--yellow); }
 [data-theme='christmas'] .theme-option[data-theme-id='christmas'] .theme-label .pixel-icon { color: var(--yellow); }
+[data-theme='persian'] .theme-option[data-theme-id='persian'] .theme-label .pixel-icon { color: var(--accent-2); }
 @media (prefers-reduced-motion: no-preference) {
   [data-theme='christmas'] body { animation: christmas-snow 70s linear infinite; }
   @keyframes christmas-snow {
@@ -654,6 +691,322 @@ body {
   }
 }
 
+/* ---------- PERSIAN VINTAGE: carpets, tiles & garden ------------------- */
+/* An old Persian house as a pixel world: woven carpet grounds, tiled borders,
+   paisley boteh, roses, cypress and a cat on a kilim. Every rule is scoped to
+   [data-theme='persian'], so no other theme can ever inherit it. Ornaments use
+   pointer-events:none and sit on edges, so text and controls stay usable. */
+
+/* Parchment ground over a repeating herati carpet wash and a faint woven grid. */
+[data-theme='persian'] body {
+  background-color: var(--bg);
+  background-image:
+    var(--wash-herati),
+    radial-gradient(circle at 50% 50%, rgba(168, 58, 58, .05) 0 2px, transparent 2px),
+    repeating-linear-gradient(45deg, rgba(46, 95, 138, .045) 0 2px, transparent 2px 12px),
+    repeating-linear-gradient(-45deg, rgba(201, 154, 46, .05) 0 2px, transparent 2px 12px),
+    linear-gradient(var(--bg-2) 1px, transparent 1px),
+    linear-gradient(90deg, var(--bg-2) 1px, transparent 1px);
+  background-size: 56px 56px, 24px 24px, 24px 24px, 24px 24px, 24px 24px, 24px 24px;
+  background-position: 0 0, 0 0, 0 0, 0 0, -1px -1px, -1px -1px;
+}
+
+/* Header: an ivory plate with a woven tile rule beneath. */
+[data-theme='persian'] .topbar {
+  background-color: var(--card);
+  background-image: repeating-linear-gradient(0deg, rgba(169, 113, 63, .06) 0 2px, transparent 2px 4px);
+  border-bottom-color: var(--carpet-deep);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .6), 0 2px 0 var(--carpet-deep);
+}
+[data-theme='persian'] .topbar::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
+  height: 6px; pointer-events: none; opacity: .95;
+  background: var(--border-chain) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .brand .logo-badge {
+  position: relative;
+  background: var(--lapis); color: var(--parch); border-color: var(--carpet-deep);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .35), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+}
+[data-theme='persian'] .brand .logo-badge::after {
+  content: ''; position: absolute; inset-inline-end: -3px; bottom: -3px;
+  width: 5px; height: 5px; pointer-events: none;
+  background: var(--gold); box-shadow: 0 0 0 2px var(--carpet-deep);
+}
+[data-theme='persian'] .brand-name { color: var(--carpet-deep); letter-spacing: .05em; }
+
+/* Navigation: a carpet-red active tab with a turquoise welt and a boteh finial. */
+[data-theme='persian'] .nav-item { color: var(--muted); }
+[data-theme='persian'] .nav-item:hover { background: rgba(168, 58, 58, .09); color: var(--ink); }
+[data-theme='persian'] .nav-item:hover .pixel-icon { color: var(--carpet); }
+[data-theme='persian'] .nav-item.active {
+  background: var(--card-2); color: var(--carpet-deep); border-color: var(--carpet);
+  box-shadow: inset 0 -3px 0 var(--turq), inset 0 2px 0 rgba(255, 255, 255, .6);
+}
+[data-theme='persian'] .nav-item.active .pixel-icon { color: var(--carpet); }
+[data-theme='persian'] .nav-item.active::after {
+  content: ''; position: absolute; left: 50%; bottom: -.42rem;
+  width: .5rem; height: .5rem; transform: translateX(-50%);
+  background: var(--turq); box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--gold);
+}
+[data-theme='persian'] .mobile-nav { background: var(--card); border-top: 3px solid var(--carpet-deep); }
+[data-theme='persian'] .mobile-nav .nav-item.active {
+  background: var(--card-2); color: var(--carpet-deep); box-shadow: inset 0 2px 0 var(--turq);
+}
+[data-theme='persian'] .mobile-nav .nav-item.active .pixel-icon { color: var(--carpet); }
+[data-theme='persian'] .badge { background: var(--carpet); color: var(--parch); border-color: var(--carpet-deep); }
+
+/* Buttons: parchment plaques with copper edging; primary actions are lapis. */
+[data-theme='persian'] .btn,
+[data-theme='persian'] .icon-btn {
+  background: linear-gradient(180deg, #fbf3df 0 55%, #efdfba 55% 100%);
+  color: var(--ink); border-color: var(--copper);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .7), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='persian'] .btn:hover,
+[data-theme='persian'] .icon-btn:hover { background: linear-gradient(180deg, #fdf0cf 0 55%, #e9cfa2 55% 100%); border-color: var(--carpet); }
+[data-theme='persian'] .btn:active,
+[data-theme='persian'] .icon-btn:active { background: #e5d0a6; box-shadow: inset 0 3px 0 rgba(122, 74, 36, .25); }
+[data-theme='persian'] .btn[disabled],
+[data-theme='persian'] .icon-btn[disabled] { opacity: .5; box-shadow: none; }
+[data-theme='persian'] .btn-primary {
+  background: linear-gradient(180deg, #3d719c 0 55%, #2e5f8a 55% 100%);
+  color: var(--parch); border-color: var(--carpet-deep);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, .25);
+}
+[data-theme='persian'] .btn-primary:hover { background: linear-gradient(180deg, #c56a34 0 55%, #a9552a 55% 100%); color: var(--parch); }
+[data-theme='persian'] .btn-danger { background: var(--carpet); color: var(--parch); border-color: var(--carpet-deep); }
+[data-theme='persian'] .btn-danger:hover { background: var(--carpet-deep); }
+[data-theme='persian'] .btn-ghost { background: transparent; border-color: var(--copper); color: var(--ink); box-shadow: none; }
+[data-theme='persian'] .btn-ghost:hover { background: rgba(201, 154, 46, .14); }
+[data-theme='persian'] .icon-btn.plain { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
+[data-theme='persian'] .icon-btn.plain:hover { background: rgba(168, 58, 58, .1); color: var(--carpet-deep); }
+[data-theme='persian'] .icon-btn.active { background: var(--turq); color: var(--parch); border-color: var(--carpet-deep); }
+
+/* Inputs: ivory pockets with a copper border and a turquoise focus. */
+[data-theme='persian'] input[type='text'],
+[data-theme='persian'] input[type='email'],
+[data-theme='persian'] input[type='password'],
+[data-theme='persian'] input[type='search'],
+[data-theme='persian'] input[type='file'],
+[data-theme='persian'] textarea,
+[data-theme='persian'] select {
+  background: #fbf3df; color: var(--ink); border-color: var(--copper);
+  box-shadow: inset 0 3px 0 rgba(122, 74, 36, .08);
+}
+[data-theme='persian'] input:focus,
+[data-theme='persian'] textarea:focus,
+[data-theme='persian'] select:focus { border-color: var(--turq); box-shadow: 0 0 0 2px var(--turq); }
+[data-theme='persian'] input::placeholder,
+[data-theme='persian'] textarea::placeholder { color: var(--muted); }
+
+/* Identity: avatars wear a turquoise-and-copper double ring. */
+[data-theme='persian'] .avatar {
+  border-color: var(--copper); background: var(--parch);
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--turq);
+}
+[data-theme='persian'] .avatar.is-fallback { background: var(--lapis); color: var(--parch); }
+
+/* Feed: each post is a carpet-mounted plaque with woven corner tacks, a
+   meander border under the header and a reciprocal border along its foot. */
+[data-theme='persian'] .post { background-color: var(--card); border-color: var(--copper); position: relative; }
+[data-theme='persian'] .post::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .9;
+  background-image: var(--corner-tack), var(--corner-tack), var(--corner-tack), var(--corner-tack);
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  background-position: 5px 5px, calc(100% - 5px) 5px, 5px calc(100% - 5px), calc(100% - 5px) calc(100% - 5px);
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .post::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: 0; height: 6px; pointer-events: none; opacity: .9;
+  background: var(--border-recip) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .post-head { background: rgba(201, 154, 46, .1); border-bottom-color: var(--copper); }
+[data-theme='persian'] .post-head::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: -1px; height: 5px; pointer-events: none; opacity: .9;
+  background: var(--border-meander) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .post-media { background: #4a3020; }
+[data-theme='persian'] .post-head .who a:hover { color: var(--carpet); }
+
+/* Profiles: a fully opaque carpet mounting — no translucency in this section.
+   The card keeps a real woven border strip and an opaque linen weave instead of
+   see-through watermarks, so the name, bio and stats always sit on solid ground. */
+[data-theme='persian'] .profile-card { position: relative; }
+[data-theme='persian'] .profile-view .frame,
+[data-theme='persian'] .profile-card.frame {
+  background-color: var(--card);
+  background-image: none;
+}
+[data-theme='persian'] .profile-card::before {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 6px; pointer-events: none;
+  background: var(--border-chain) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .profile-head {
+  overflow: hidden; background-color: var(--card); border-color: var(--copper);
+  background-image: repeating-linear-gradient(0deg, #f4e7c9 0 2px, var(--card) 2px 4px);
+}
+[data-theme='persian'] .profile-head::before { content: none; }
+[data-theme='persian'] .profile-head::after {
+  content: ''; position: absolute; inset: 6px; pointer-events: none;
+  background:
+    linear-gradient(var(--carpet), var(--carpet)) left top / 14px 2px no-repeat,
+    linear-gradient(var(--carpet), var(--carpet)) left top / 2px 14px no-repeat,
+    linear-gradient(var(--turq), var(--turq)) right top / 14px 2px no-repeat,
+    linear-gradient(var(--turq), var(--turq)) right top / 2px 14px no-repeat,
+    linear-gradient(var(--turq), var(--turq)) left bottom / 14px 2px no-repeat,
+    linear-gradient(var(--turq), var(--turq)) left bottom / 2px 14px no-repeat,
+    linear-gradient(var(--carpet), var(--carpet)) right bottom / 14px 2px no-repeat,
+    linear-gradient(var(--carpet), var(--carpet)) right bottom / 2px 14px no-repeat;
+}
+[data-theme='persian'] .profile-head .avatar {
+  border-color: var(--copper);
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--turq), inset 0 2px 0 rgba(255, 255, 255, .3);
+}
+[data-theme='persian'] .profile-pronouns,
+[data-theme='persian'] .follows-you { border-color: var(--copper); background: #f0e2c0; color: var(--carpet-deep); }
+[data-theme='persian'] .section-divider { border-top-color: var(--copper); border-top-style: dashed; }
+
+/* Settings: parchment plates with a woven top band and a boteh beside headings. */
+[data-theme='persian'] .settings-card {
+  background-color: var(--card); border-color: var(--copper); position: relative;
+}
+[data-theme='persian'] .settings-card::before {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 6px; pointer-events: none;
+  background: var(--border-chain) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .settings-card h2::after,
+[data-theme='persian'] .grid-title::after,
+[data-theme='persian'] .section-title::after {
+  content: ''; width: .62rem; height: .82rem; flex: none; margin-inline-start: .5rem;
+  background: var(--carpet);
+  clip-path: polygon(50% 0, 68% 14%, 74% 34%, 68% 54%, 56% 68%, 56% 84%, 66% 94%, 50% 100%, 34% 94%, 44% 84%, 44% 68%, 32% 54%, 26% 34%, 32% 14%);
+}
+[data-theme='persian'] .theme-option,
+[data-theme='persian'] .choice-option,
+[data-theme='persian'] .reaction-option { background: var(--card-2); border-color: var(--copper); }
+[data-theme='persian'] .theme-option:hover,
+[data-theme='persian'] .choice-option:hover,
+[data-theme='persian'] .reaction-option:hover { background: #f0e2c0; border-color: var(--carpet); }
+[data-theme='persian'] .theme-option.active,
+[data-theme='persian'] .choice-option.active,
+[data-theme='persian'] .reaction-option.active {
+  background: var(--parch); border-color: var(--carpet);
+  box-shadow: inset 3px 0 0 var(--turq), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='persian'] .theme-option[data-theme-id='persian'] .theme-swatch {
+  border-color: var(--carpet);
+  box-shadow: 0 0 0 2px var(--gold);
+}
+[data-theme='persian'] .theme-option[data-theme-id='persian'] .theme-label .pixel-icon { color: var(--carpet); }
+[data-theme='persian'] .persian-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }
+[data-theme='persian'] .persian-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; color: var(--carpet); }
+
+/* Messages: a tiled chat header, a woven conversation rail and a carpet footer. */
+[data-theme='persian'] .conv-item { border-bottom-color: rgba(169, 113, 63, .35); }
+[data-theme='persian'] .conv-item:hover { background: rgba(201, 154, 46, .12); }
+[data-theme='persian'] .conv-item.active { background: rgba(168, 58, 58, .12); box-shadow: inset calc(4px * var(--shadow-dir)) 0 0 0 var(--carpet); }
+[data-theme='persian'] .chat-head { position: relative; background: var(--card-2); border-bottom-color: var(--copper); }
+[data-theme='persian'] .chat-head::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: -1px; height: 5px; pointer-events: none; opacity: .9;
+  background: var(--border-recip) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .bubbles { background-image: repeating-linear-gradient(45deg, rgba(46, 95, 138, .04) 0 2px, transparent 2px 14px); }
+[data-theme='persian'] .msg { background: var(--card-2); border: 2px solid var(--copper); }
+[data-theme='persian'] .bubble-row.mine .msg { background: var(--lapis); color: var(--parch); border-color: var(--carpet-deep); }
+[data-theme='persian'] .bubble-row.selected .msg { box-shadow: 0 0 0 3px var(--carpet); }
+[data-theme='persian'] .chat-footer { border-top: 3px solid var(--copper); background: var(--card); }
+[data-theme='persian'] .comment .bubble { background: var(--card-2); border-color: var(--copper); }
+
+/* Carousel, dropzone and media editors. */
+[data-theme='persian'] .carousel-frame { background: #4a3020; }
+[data-theme='persian'] .carousel-nav,
+[data-theme='persian'] .carousel-count { background: var(--parch); border-color: var(--copper); color: var(--lapis); box-shadow: calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow); }
+[data-theme='persian'] .carousel-nav:hover { background: var(--carpet); color: var(--parch); }
+[data-theme='persian'] .carousel-dot { background: var(--copper); }
+[data-theme='persian'] .carousel-dot.active { background: var(--carpet); }
+[data-theme='persian'] .dropzone { border-color: var(--copper); background: var(--card-2); }
+[data-theme='persian'] .dropzone:hover,
+[data-theme='persian'] .dropzone.drag { background: var(--card); border-color: var(--carpet); }
+
+/* Modals: a carpet border and corner tacks, opening with a short pixel step. */
+[data-theme='persian'] .modal-overlay { background: rgba(44, 36, 23, .58); }
+[data-theme='persian'] .modal { position: relative; border-color: var(--carpet-deep); animation: persian-modal-in .16s steps(2, end); }
+[data-theme='persian'] .modal::before {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 6px; pointer-events: none;
+  background: var(--border-chain) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+@keyframes persian-modal-in {
+  from { transform: translateY(6px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='persian'] .modal { animation: none; }
+}
+
+/* Empty & loading states: a Persian cat curled on a garden carpet. */
+[data-theme='persian'] .empty-state {
+  background-color: var(--card); border-color: var(--copper); overflow: hidden;
+}
+[data-theme='persian'] .empty-state::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .18;
+  background-image: var(--persian-cat), var(--rug-garden);
+  background-size: 11rem auto, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .empty-state .pixel-icon { color: var(--carpet); position: relative; }
+[data-theme='persian'] .empty-state h3,
+[data-theme='persian'] .empty-state p { position: relative; }
+[data-theme='persian'] .skeleton {
+  background: repeating-linear-gradient(0deg, #efe0bc 0 2px, #e6d3a8 2px 4px);
+  border-color: var(--copper);
+}
+[data-theme='persian'] .skeleton::after { background: linear-gradient(90deg, transparent, rgba(201, 154, 46, .3), transparent); }
+[data-theme='persian'] .spinner { border-color: var(--copper); border-top-color: var(--turq); }
+
+/* Carpets recur across the remaining surfaces: a faint woven wash on plates and
+   the auth card, carpet borders on dividers, and a woven inset on the selector
+   preview. All sit behind content and never capture pointer events. */
+[data-theme='persian'] .frame {
+  background-image: var(--wash-diamond);
+  background-size: 52px 52px;
+}
+[data-theme='persian'] .auth-card {
+  position: relative; border-color: var(--copper);
+  background-image: var(--wash-boteh);
+  background-size: 64px 64px;
+}
+[data-theme='persian'] .auth-card::after {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 6px; pointer-events: none;
+  background: var(--border-chain) repeat-x center / auto 100%;
+  image-rendering: pixelated;
+}
+[data-theme='persian'] .section-divider {
+  border: 0; height: 6px;
+  background: var(--border-chain) repeat-x center / auto 100%;
+  image-rendering: pixelated; opacity: .85;
+}
+[data-theme='persian'] .menu,
+[data-theme='persian'] .dropdown,
+[data-theme='persian'] .popover,
+[data-theme='persian'] .toast {
+  background-color: var(--card);
+  background-image: var(--wash-boteh);
+  background-size: 64px 64px;
+  border-color: var(--copper);
+  image-rendering: pixelated;
+}
+
 img { image-rendering: auto; }
 ::selection { background: var(--yellow); color: var(--line); }
 
@@ -894,6 +1247,16 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
    sword itself at exactly its previous rendered size. */
 .theme-band .crest-sword { width: min(574px, 96vw); max-width: 100%; height: auto; }
 [data-theme='iron'] .theme-band { display: flex; }
+
+/* PERSIAN VINTAGE — a wide carpet frieze under the bar. Hidden in every other
+   theme, exactly like the sword band. */
+.persian-band {
+  display: none; align-items: center; justify-content: center;
+  width: 100%; padding: .1rem 0 .2rem; pointer-events: none; user-select: none;
+}
+.persian-band svg { display: block; overflow: visible; }
+.persian-band .crest-persian { width: min(720px, 97vw); max-width: 100%; height: auto; }
+[data-theme='persian'] .persian-band { display: flex; }
 
 /* A slow, low-key twinkle for the tree's star and lights only. */
 @media (prefers-reduced-motion: no-preference) {
@@ -1671,7 +2034,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .danger-card h2 { color: var(--danger); }
 .danger-card .field { margin-bottom: 0; }
 
-.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: .7rem; }
+.theme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
 .theme-option {
   display: flex; flex-direction: column; gap: .5rem; padding: .5rem; cursor: pointer;
   background: var(--card); border: var(--bw) solid var(--line); text-align: start;

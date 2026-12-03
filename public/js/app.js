@@ -5,7 +5,7 @@ import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initContentTypography } from './text.js';
-import { themeCrest, themeBand } from './decor.js';
+import { themeCrest, themeBand, themePersianBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderFeed } from './views/feed.js';
 import { renderCreate } from './views/create.js';
@@ -98,6 +98,7 @@ function renderShell() {
       ),
     ),
     themeBand(),
+    themePersianBand(),
   );
   const main = el('main', { class: 'main', id: 'main', tabindex: '-1' });
   const mobileInner = el('div', { class: 'mobile-nav-inner' });

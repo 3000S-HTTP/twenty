@@ -41,7 +41,7 @@ export function renderSettings(mount) {
           })),
         ),
         el('span', { class: 'theme-label' },
-          theme.id === 'christmas' || theme.id === 'iron' ? icon(theme.id === 'iron' ? 'sword' : 'ornament', 'sm') : null,
+          theme.id === 'christmas' || theme.id === 'iron' || theme.id === 'persian' ? icon(theme.id === 'iron' ? 'sword' : 'ornament', 'sm') : null,
           el('span', { text: t(theme.labelKey) }),
           active ? icon('check', 'sm') : null,
         ),
@@ -61,6 +61,9 @@ export function renderSettings(mount) {
         : null,
       getTheme() === 'iron'
         ? el('p', { class: 'hint iron-hint' }, icon('sword', 'sm'), t('settings.ironHint'))
+        : null,
+      getTheme() === 'persian'
+        ? el('p', { class: 'hint persian-hint' }, icon('ornament', 'sm'), t('settings.persianHint'))
         : null,
     ]));
 

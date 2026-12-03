@@ -20,7 +20,7 @@ let currentAudio = null;
 const displayLink = (url) => String(url || '').replace(/^https?:\/\//i, '');
 
 export async function renderProfile(mount, { username }) {
-  const wrap = el('div', { class: 'container wide' });
+  const wrap = el('div', { class: 'container wide profile-view' });
   mount.appendChild(wrap);
   const content = el('div');
   wrap.appendChild(content);
@@ -104,7 +104,7 @@ export async function renderProfile(mount, { username }) {
 
   function headCard(profile) {
     const user = profile.user;
-    const card = el('section', { class: 'frame', style: { marginBottom: '1.4rem' } });
+    const card = el('section', { class: 'frame profile-card', style: { marginBottom: '1.4rem' } });
 
     const friendsStat = statNode(profile.friends, 'profile.friendsLabelOne', 'profile.friendsLabel', {
       button: true, ariaLabel: t('profile.friendsTitle'),
