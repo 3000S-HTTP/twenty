@@ -981,6 +981,9 @@ body {
   background-repeat: no-repeat, no-repeat;
   image-rendering: pixelated;
 }
+/* Profile pages keep a plain ground: no cat-on-a-rug overlay in the profile's
+   empty state, so the section reads as calm parchment rather than a carpet. */
+[data-theme='persian'] .profile-view .empty-state::before { content: none; }
 [data-theme='persian'] .empty-state .pixel-icon { color: var(--carpet); position: relative; }
 [data-theme='persian'] .empty-state h3,
 [data-theme='persian'] .empty-state p { position: relative; }
@@ -2131,7 +2134,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 
 /* ---------- empty / loading -------------------------------------------- */
 
-.empty-state { text-align: center; padding: 2.6rem 1.2rem; display: flex; flex-direction: column; align-items: center; gap: .6rem; }
+.empty-state { position: relative; text-align: center; padding: 2.6rem 1.2rem; display: flex; flex-direction: column; align-items: center; gap: .6rem; }
 .empty-state .pixel-icon { width: 2.8rem; height: 2.8rem; color: var(--muted); }
 .empty-state h3 { font-size: 1.05rem; }
 .empty-state p { color: var(--muted); line-height: 1.6; max-width: 40ch; }
