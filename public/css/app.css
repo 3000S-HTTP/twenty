@@ -890,7 +890,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
    full-width band under the bar, centred and never cropped. The single inline
    SVG keeps the whole display symmetrical and horizontal at every size. */
 .theme-band { width: 100%; padding: .1rem 0 .2rem; }
-.theme-band .crest-sword { width: min(560px, 94vw); max-width: 100%; height: auto; }
+/* The canvas is 574 units wide instead of 560, so widen the slot to keep the
+   sword itself at exactly its previous rendered size. */
+.theme-band .crest-sword { width: min(574px, 96vw); max-width: 100%; height: auto; }
 [data-theme='iron'] .theme-band { display: flex; }
 
 /* A slow, low-key twinkle for the tree's star and lights only. */

@@ -20,9 +20,11 @@ import { el } from './ui.js';
    so the whole band reads as one hand-built pixel illustration. Silver dominates;
    cherry appears only as tiny inset pixels. Everything is one inline SVG, so it
    stays symmetrical and never distorts: it simply scales, always horizontal, on
-   any screen size. */
+   any screen size. The canvas is widened symmetrically around the sword so both
+   flanks keep an equal, clearly visible 40px breathing gap (in viewBox units)
+   from the blade; the gap scales with the drawing, so it survives every width. */
 const SWORD = `
-<svg class="crest-sword" viewBox="0 0 560 64" role="presentation" focusable="false"
+<svg class="crest-sword" viewBox="0 0 574 64" role="presentation" focusable="false"
      shape-rendering="crispEdges">
   <defs>
     <!-- One flanking emblem, drawn facing the centre. The right side reuses it
@@ -86,9 +88,12 @@ const SWORD = `
     </g>
   </defs>
 
-  <!-- symmetric ornamentation framing the blade -->
-  <use href="#ironFlank"/>
-  <use href="#ironFlank" transform="translate(560 0) scale(-1 1)"/>
+  <!-- symmetric ornamentation framing the blade: each flank is pushed 40 units
+       clear of the sword so the three elements read independently. The left
+       flank moves out by 22, the right by 36, which equalises the gaps around
+       the off-centre blade without touching the sword itself. -->
+  <use href="#ironFlank" transform="translate(-22 0)"/>
+  <use href="#ironFlank" transform="translate(596 0) scale(-1 1)"/>
 
   <!-- main sword, horizontal and centred -->
   <g>
