@@ -711,6 +711,23 @@ body {
   background-position: 0 0, 0 0, 0 0, 0 0, -1px -1px, -1px -1px;
 }
 
+/* Profile pages drop the tiled herati carpet so the head card, songs, posts
+   and empty states sit on a calm, warm parchment instead. The carpets are
+   still part of the theme everywhere else (header band, post cards, borders,
+   ornaments); this only replaces the large ground behind profile content.
+   `route-profile` is set by the router on the body for profile routes only. */
+[data-theme='persian'] body.route-profile {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(1100px 520px at 50% -8%, rgba(255, 255, 255, .5), transparent 72%),
+    radial-gradient(900px 520px at 100% 108%, rgba(169, 113, 63, .07), transparent 70%),
+    radial-gradient(700px 460px at 0% 100%, rgba(168, 58, 58, .035), transparent 70%),
+    repeating-linear-gradient(0deg, rgba(122, 74, 36, .028) 0 1px, transparent 1px 5px);
+  background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  background-size: auto, auto, auto, auto;
+  background-position: 0 0, 0 0, 0 0, 0 0;
+}
+
 /* Header: an ivory plate with a woven tile rule beneath. */
 [data-theme='persian'] .topbar {
   background-color: var(--card);
@@ -2898,7 +2915,7 @@ body.chat-open .messages-layout .bubbles {
 }
 
 /* ================================================================== */
-/* Release 8 — crops, composer preview, profile arrangement, music     */
+/* Release 8 - crops, composer preview, profile arrangement, music     */
 /* ================================================================== */
 
 /* A cropped image inside any overflow-hidden square frame. The transform is

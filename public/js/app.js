@@ -176,6 +176,13 @@ async function route() {
   // Views opt into a locked, full-height layout themselves; start clean so a
   // previous conversation can never leak that state into another route.
   document.body.classList.remove('chat-open');
+  // Persian Vintage uses a calm parchment ground on profile pages instead of
+  // the tiled carpet used across the rest of the theme (see app.css). This is
+  // presentation only — no stored preference or user data changes.
+  document.body.classList.toggle(
+    'route-profile',
+    !!state.user && (parts[0] === 'u' || parts[0] === 'profile'),
+  );
 
   if (!state.user) {
     clear(app);
