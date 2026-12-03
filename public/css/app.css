@@ -268,6 +268,8 @@ html[lang='fa'] {
   --cherry-soft: rgba(178, 58, 74, .2);
   --cherry-bright: #d4556a;
   --gothic-cross: #dfe7ef;
+  /* A stepped heraldic-shield silhouette reused by watermark ornaments. */
+  --shield-clip: polygon(25% 8%, 75% 8%, 75% 12%, 94% 12%, 94% 52%, 75% 52%, 75% 66%, 62% 66%, 62% 80%, 50% 88%, 38% 80%, 38% 66%, 25% 66%, 25% 52%, 6% 52%, 6% 12%, 25% 12%);
 }
 
 * { box-sizing: border-box; }
@@ -383,14 +385,17 @@ body {
     linear-gradient(var(--cherry), var(--cherry)) right 12px bottom 12px / 2px 2px no-repeat;
 }
 
-/* A small engraved pixel cross beside section headings, with a cherry core. */
+/* A small engraved pixel cross beside section headings: silver arms with a
+   single cherry pixel at the heart. */
 [data-theme='iron'] .settings-card h2::after,
 [data-theme='iron'] .grid-title::after,
 [data-theme='iron'] .section-title::after {
-  content: ''; width: .6rem; height: .6rem; flex: none; margin-inline-start: .45rem;
-  background: var(--cherry);
-  box-shadow: 0 0 0 2px var(--accent);
-  clip-path: polygon(38% 0, 62% 0, 62% 38%, 100% 38%, 100% 62%, 62% 62%, 62% 100%, 38% 100%, 38% 62%, 0 62%, 0 38%, 38% 38%);
+  content: ''; width: .7rem; height: .7rem; flex: none; margin-inline-start: .5rem;
+  background:
+    linear-gradient(var(--cherry), var(--cherry)) center / 2px 2px no-repeat,
+    linear-gradient(var(--accent), var(--accent)) center / 2px 100% no-repeat,
+    linear-gradient(var(--accent), var(--accent)) center / 100% 2px no-repeat;
+  opacity: .95;
 }
 
 /* Header: a flat gunmetal plate with a 2px chrome top bevel and a dashed pixel
@@ -408,10 +413,24 @@ body {
   height: 2px; pointer-events: none; opacity: .8;
   background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 12px);
 }
+/* Cherry end-caps turn the header rule into a piece of jewellery. */
+[data-theme='iron'] .topbar::before {
+  content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
+  height: 2px; pointer-events: none; opacity: .9;
+  background:
+    linear-gradient(var(--cherry), var(--cherry)) left center / 8px 2px no-repeat,
+    linear-gradient(var(--cherry), var(--cherry)) right center / 8px 2px no-repeat;
+}
 [data-theme='iron'] .brand .logo-badge {
+  position: relative;
   background: var(--chrome);
   color: var(--accent-ink); border-color: #5a6470;
   box-shadow: inset 0 2px 0 rgba(255, 255, 255, .8), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+}
+[data-theme='iron'] .brand .logo-badge::after {
+  content: ''; position: absolute; inset-inline-end: -3px; bottom: -3px;
+  width: 4px; height: 4px; pointer-events: none;
+  background: var(--cherry); box-shadow: 0 0 0 2px #2c323a;
 }
 [data-theme='iron'] .brand-name { color: var(--ink); letter-spacing: .04em; }
 
@@ -529,7 +548,8 @@ body {
 [data-theme='iron'] .post-media { background: #2c323a; }
 [data-theme='iron'] .post-head .who a:hover { color: var(--accent); }
 
-/* Profiles: a stepped pixel cross watermark behind the header. */
+/* Profiles: a stepped heraldic-shield watermark with a cherry cross behind the
+   header. It is a silhouette only, so it never competes with the avatar. */
 [data-theme='iron'] .profile-head {
   overflow: hidden;
   background-color: var(--card);
@@ -537,9 +557,13 @@ body {
 }
 [data-theme='iron'] .profile-head::before {
   content: ''; position: absolute; inset-inline-end: -1.5rem; top: -2.5rem;
-  width: 10rem; height: 10rem; pointer-events: none; opacity: .06;
-  background: var(--accent);
-  clip-path: polygon(38% 0, 62% 0, 62% 38%, 100% 38%, 100% 62%, 62% 62%, 62% 100%, 38% 100%, 38% 62%, 0 62%, 0 38%, 38% 38%);
+  width: 10rem; height: 10rem; pointer-events: none; opacity: .09;
+  background:
+    linear-gradient(var(--cherry), var(--cherry)) center / 6% 12% no-repeat,
+    linear-gradient(#8f9aa6, #8f9aa6) center / 12% 46% no-repeat,
+    linear-gradient(#8f9aa6, #8f9aa6) center / 46% 12% no-repeat,
+    var(--accent);
+  clip-path: var(--shield-clip);
 }
 [data-theme='iron'] .profile-head .avatar {
   border-color: #6d7783;
@@ -602,10 +626,14 @@ body {
 /* Empty and loading states. */
 [data-theme='iron'] .empty-state { background-color: var(--card); overflow: hidden; }
 [data-theme='iron'] .empty-state::before {
-  content: ''; position: absolute; top: 50%; left: 50%; width: 6rem; height: 6rem;
-  transform: translate(-50%, -50%); pointer-events: none; opacity: .07;
-  background: var(--accent);
-  clip-path: polygon(38% 0, 62% 0, 62% 38%, 100% 38%, 100% 62%, 62% 62%, 62% 100%, 38% 100%, 38% 62%, 0 62%, 0 38%, 38% 38%);
+  content: ''; position: absolute; top: 50%; left: 50%; width: 6.5rem; height: 6.5rem;
+  transform: translate(-50%, -50%); pointer-events: none; opacity: .1;
+  background:
+    linear-gradient(var(--cherry), var(--cherry)) center / 6% 12% no-repeat,
+    linear-gradient(#8f9aa6, #8f9aa6) center / 12% 46% no-repeat,
+    linear-gradient(#8f9aa6, #8f9aa6) center / 46% 12% no-repeat,
+    var(--accent);
+  clip-path: var(--shield-clip);
 }
 [data-theme='iron'] .empty-state .pixel-icon { color: #8f9aa6; }
 [data-theme='iron'] .skeleton {

@@ -29,34 +29,59 @@ const SWORD = `
          mirrored, so the whole display is exactly symmetrical. Every edge sits
          on the 2px pixel grid. -->
     <g id="ironFlank">
-      <!-- tapered steel rail -->
-      <rect x="58" y="31" width="86" height="2" fill="#8f9aa6"/>
-      <rect x="58" y="31" width="86" height="1" fill="#dfe7ee"/>
-      <rect x="58" y="28" width="2" height="8" fill="#4a535e"/>
+      <!-- heraldic shield with a cherry cross -->
+      <rect x="28" y="16" width="20" height="4" fill="#12161a"/>
+      <rect x="24" y="20" width="28" height="20" fill="#12161a"/>
+      <rect x="28" y="40" width="20" height="6" fill="#12161a"/>
+      <rect x="32" y="46" width="12" height="4" fill="#12161a"/>
+      <rect x="36" y="50" width="4" height="2" fill="#12161a"/>
+      <rect x="30" y="18" width="16" height="4" fill="#cfd8e1"/>
+      <rect x="26" y="22" width="24" height="16" fill="#cfd8e1"/>
+      <rect x="30" y="38" width="16" height="6" fill="#cfd8e1"/>
+      <rect x="34" y="44" width="8" height="4" fill="#cfd8e1"/>
+      <rect x="36" y="48" width="4" height="2" fill="#cfd8e1"/>
+      <rect x="26" y="22" width="2" height="16" fill="#f4f8fb"/>
+      <rect x="37" y="22" width="2" height="18" fill="#6d7783"/>
+      <rect x="30" y="29" width="16" height="4" fill="#6d7783"/>
+      <rect x="38" y="30" width="2" height="2" fill="#b23a4a"/>
+
+      <!-- fleur-de-lis -->
+      <rect x="65" y="18" width="6" height="24" fill="#12161a"/>
+      <rect x="66" y="20" width="4" height="20" fill="#cfd8e1"/>
+      <rect x="66" y="20" width="1" height="20" fill="#f4f8fb"/>
+      <rect x="66" y="14" width="4" height="4" fill="#12161a"/>
+      <rect x="67" y="15" width="2" height="3" fill="#cfd8e1"/>
+      <rect x="55" y="20" width="7" height="8" fill="#12161a"/>
+      <rect x="56" y="21" width="5" height="6" fill="#cfd8e1"/>
+      <rect x="56" y="26" width="9" height="8" fill="#12161a"/>
+      <rect x="57" y="27" width="8" height="6" fill="#cfd8e1"/>
+      <rect x="74" y="20" width="7" height="8" fill="#12161a"/>
+      <rect x="75" y="21" width="5" height="6" fill="#cfd8e1"/>
+      <rect x="71" y="26" width="9" height="8" fill="#12161a"/>
+      <rect x="71" y="27" width="8" height="6" fill="#cfd8e1"/>
+      <rect x="61" y="36" width="14" height="4" fill="#12161a"/>
+      <rect x="62" y="37" width="12" height="2" fill="#8f9aa6"/>
+      <rect x="67" y="29" width="2" height="2" fill="#b23a4a"/>
+
       <!-- Gothic cross with a cherry core -->
-      <rect x="99" y="10" width="8" height="44" fill="#12161a"/>
-      <rect x="100" y="12" width="6" height="40" fill="#4a535e"/>
-      <rect x="100" y="12" width="1" height="40" fill="#cfd8e1"/>
-      <rect x="89" y="28" width="28" height="8" fill="#12161a"/>
-      <rect x="90" y="29" width="26" height="6" fill="#4a535e"/>
-      <rect x="90" y="29" width="26" height="1" fill="#cfd8e1"/>
-      <rect x="102" y="31" width="2" height="2" fill="#d4556a"/>
-      <!-- flared cross ends -->
-      <rect x="97" y="8" width="12" height="2" fill="#cfd8e1"/>
-      <rect x="97" y="54" width="12" height="2" fill="#cfd8e1"/>
-      <rect x="88" y="26" width="2" height="12" fill="#cfd8e1"/>
-      <rect x="116" y="26" width="2" height="12" fill="#cfd8e1"/>
-      <!-- faceted diamond finial -->
-      <rect x="36" y="30" width="24" height="4" fill="#12161a"/>
-      <rect x="42" y="24" width="12" height="16" fill="#12161a"/>
-      <rect x="45" y="22" width="6" height="20" fill="#12161a"/>
-      <rect x="38" y="31" width="20" height="2" fill="#cfd8e1"/>
-      <rect x="44" y="25" width="8" height="14" fill="#cfd8e1"/>
-      <rect x="46" y="23" width="4" height="18" fill="#cfd8e1"/>
-      <rect x="46" y="24" width="1" height="16" fill="#f4f8fb"/>
-      <rect x="47" y="30" width="2" height="4" fill="#b23a4a"/>
-      <!-- platinum studs -->
-      <rect x="74" y="30" width="2" height="4" fill="#dfe7ee"/>
+      <rect x="92" y="12" width="8" height="40" fill="#12161a"/>
+      <rect x="93" y="14" width="6" height="36" fill="#4a535e"/>
+      <rect x="93" y="14" width="1" height="36" fill="#cfd8e1"/>
+      <rect x="84" y="28" width="24" height="8" fill="#12161a"/>
+      <rect x="85" y="29" width="22" height="6" fill="#4a535e"/>
+      <rect x="85" y="29" width="22" height="1" fill="#cfd8e1"/>
+      <rect x="95" y="31" width="2" height="2" fill="#d4556a"/>
+      <rect x="90" y="10" width="12" height="2" fill="#cfd8e1"/>
+      <rect x="90" y="52" width="12" height="2" fill="#cfd8e1"/>
+      <rect x="82" y="26" width="2" height="12" fill="#cfd8e1"/>
+      <rect x="108" y="26" width="2" height="12" fill="#cfd8e1"/>
+
+      <!-- tapered steel rail with rivets -->
+      <rect x="110" y="31" width="32" height="2" fill="#8f9aa6"/>
+      <rect x="110" y="31" width="32" height="1" fill="#dfe7ee"/>
+      <rect x="110" y="28" width="2" height="8" fill="#4a535e"/>
+      <rect x="118" y="30" width="2" height="4" fill="#dfe7ee"/>
+      <rect x="126" y="30" width="2" height="4" fill="#dfe7ee"/>
       <rect x="134" y="30" width="2" height="4" fill="#dfe7ee"/>
     </g>
   </defs>
@@ -98,6 +123,13 @@ const SWORD = `
     <rect x="212" y="8" width="24" height="4" fill="#cfd8e1"/>
     <rect x="212" y="52" width="24" height="4" fill="#cfd8e1"/>
     <rect x="216" y="8" width="16" height="1" fill="#f4f8fb"/>
+    <!-- engraved cap lines, cherry studs and platinum rivets -->
+    <rect x="214" y="9" width="20" height="1" fill="#8f9aa6"/>
+    <rect x="214" y="54" width="20" height="1" fill="#8f9aa6"/>
+    <rect x="224" y="9" width="2" height="2" fill="#b23a4a"/>
+    <rect x="224" y="53" width="2" height="2" fill="#b23a4a"/>
+    <rect x="226" y="16" width="2" height="2" fill="#dfe7ee"/>
+    <rect x="226" y="46" width="2" height="2" fill="#dfe7ee"/>
     <!-- cherry cabochon at the guard's heart -->
     <rect x="223" y="26" width="4" height="12" fill="#7e2735"/>
     <rect x="221" y="29" width="8" height="6" fill="#b23a4a"/>
