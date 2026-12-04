@@ -2590,7 +2590,7 @@ Object.assign(en, {
   'messages.poll': 'Poll',
   'messages.savedSelf': 'Saved Messages',
   'messages.savedSelfHint': 'Only you can see this chat.',
-  'messages.savedFrom': 'Saved from a chat',
+  'messages.savedFromChat': 'Saved from a chat',
 
   'whatsNew.lead69': 'twenty now speaks up. Here is what is new in 6.9:',
   'whatsNew.v69_1': 'Polls: ask a question with 2 to 10 options, right in a post or in Direct messages.',
@@ -2656,7 +2656,7 @@ Object.assign(fa, {
   'messages.poll': 'نظرسنجی',
   'messages.savedSelf': 'پیام‌های ذخیره‌شده',
   'messages.savedSelfHint': 'فقط تو می‌توانی این گفت‌وگو را ببینی.',
-  'messages.savedFrom': 'ذخیره‌شده از یک گفت‌وگو',
+  'messages.savedFromChat': 'ذخیره‌شده از یک گفت‌وگو',
 
   'whatsNew.lead69': 'twenty حالا حرف می‌زند. تازه‌های ۶.۹:',
   'whatsNew.v69_1': 'نظرسنجی: پرسشی با ۲ تا ۱۰ گزینه، هم در پست و هم در پیام‌های مستقیم.',
@@ -2722,7 +2722,7 @@ Object.assign(fr, {
   'messages.poll': 'Sondage',
   'messages.savedSelf': 'Messages enregistrés',
   'messages.savedSelfHint': 'Vous seul pouvez voir cette discussion.',
-  'messages.savedFrom': 'Enregistré depuis une discussion',
+  'messages.savedFromChat': 'Enregistré depuis une discussion',
 
   'whatsNew.lead69': 'twenty prend la parole. Voici les nouveautés de la 6.9 :',
   'whatsNew.v69_1': 'Sondages : posez une question avec 2 à 10 options, dans une publication ou en message direct.',

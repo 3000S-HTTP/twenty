@@ -460,7 +460,7 @@ export async function renderMessages(mount, { id } = {}) {
           },
         },
           icon('bookmark', 'sm'),
-          el('span', { text: t('messages.savedFrom') }),
+          el('span', { text: t('messages.savedFromChat') }),
         ));
       }
 
