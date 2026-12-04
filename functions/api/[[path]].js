@@ -2073,14 +2073,14 @@ async function listHiddenPosts(_request, env, { user }) {
   return json(200, { posts: (rows.results || []).map((row) => postView(row, pinnedId)) });
 }
 
-/** Saber-only Home pin. Creator flag is verified server-side; the client's
- *  username or submitted ids are never trusted. */
+/** Saber-only Home pin. The creator flag is verified server-side; the client's
+ *  username or submitted ids are never trusted. The creator may feature any
+ *  user's post, not only their own. */
 async function pinPostHome(_request, env, { user, params }) {
   if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can pin a post to Home.');
   const id = toStringId(params.id);
-  const row = await env.DB.prepare('SELECT user_id FROM posts WHERE id = ?').bind(id).first();
+  const row = await env.DB.prepare('SELECT id FROM posts WHERE id = ?').bind(id).first();
   if (!row) throw new HttpError(404, 'That post is gone.');
-  if (row.user_id !== user.id) throw new HttpError(403, 'You can only pin your own post.');
   await setHomePin(env, id);
   return json(200, { pinned: true, id });
 }

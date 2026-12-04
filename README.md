@@ -44,17 +44,17 @@ plan without a credit card.
   sent or accepted a friend request — with inline Accept / Decline.
 - **Navigation** — five pixel-icon tabs: Home, Settings, Create, Messages, Profile,
   plus Friends and Notifications buttons in the top bar.
-- **Settings** — pick a theme (System, Light, Dark, Monochrome, Monochrome Dark, Amber), switch
-  between **English and فارسی** (with full right-to-left layout), edit your
-  profile, change your password, and log out.
+- **Settings** — pick one of eight themes (Light, Dark, Monochrome, Monochrome
+  Dark, Amber, IRON SILVER, Christmas, Persian Vintage), switch between
+  **English, فارسی and Français** (Persian uses full right-to-left layout),
+  edit your profile, change your password, and log out.
 - **Creator badge** — the app's creator account shows a small blinking red
   light beside its name throughout the app.
-- **Built-in account** — only the creator account (`Saber`) is seeded, so a
-  fresh install starts clean. Its seed password is `twenty-admin` (change it
-  after the first sign-in); the local Node server also accepts
-  `TWENTY_CREATOR_PASSWORD`. Everyone else signs up from the app. Accounts are
-  permanent: **the app never deletes a user**, and there is no command that
-  removes accounts.
+- **Built-in accounts** — a fresh install seeds the creator account (`Saber`)
+  plus a handful of read-only demo profiles. Saber's seed password is
+  `twenty-admin` (change it after the first sign-in); the local Node server also
+  accepts `TWENTY_CREATOR_PASSWORD`. Everyone else signs up from the app, and an
+  account owner can permanently delete their own account from Settings.
 
 Body text uses **Inter** for readability, headings and labels use **Pixelify
 Sans**, the wordmark uses **Silkscreen**, and Persian uses **Vazirmatn**. The
@@ -256,7 +256,7 @@ pixelgram/
 ├─ public/                 # the front end (no build step)
 │  ├─ index.html
 │  ├─ seed/                # built-in pixel avatars and photos
-│  ├─ css/app.css          # pixel design system + six themes + RTL
+│  ├─ css/app.css          # pixel design system + eight themes + RTL
 │  └─ js/
 │     ├─ app.js            # shell, hash router, navigation, session bootstrap
 │     ├─ api.js            # fetch wrapper with localised errors

@@ -2507,3 +2507,35 @@ Object.assign(fr, {
   'history.v683.p2': 'La tuile carrée a été refaite en carte éditoriale : image Open Graph dominante avec dégradé bas et titre, petite ligne favicon + nom du site, et badge de lien externe. Repli de l’image vers un monogramme de marque puis une carte domaine seul, jamais l’URL brute.',
   'history.v683.p3': 'Les favicons sont récupérés via le même pipeline protégé par les garde-fous SSRF, mis en cache et servis depuis notre propre domaine, afin qu’un site bloquant le hotlink ne casse plus la carte.',
 });
+
+/* ---- 6.8.4 creator can feature any post on Home ---------------------- */
+Object.assign(en, {
+  'settings.version': 'Version 6.8.4',
+  'settings.versionHistoryHint': 'Every release, from the first build to 6.8.4.',
+  'history.subtitle': 'From the first build to 6.8.4',
+  'history.v684.title': 'The creator can feature any post on Home',
+  'history.v684.summary': 'The Saber creator account can now pin any user’s post to the top of Home, not only its own, and the three-dot menu on someone else’s post now reads “Post options” instead of “Mute”.',
+  'history.v684.p1': 'A “Pin to Home” action appears in the post options menu of any post for the verified creator account, so the creator can feature the best of the community — not only its own posts.',
+  'history.v684.p2': 'The permission is still enforced on the server: only the verified creator flag may pin or unpin, and the endpoint re-checks that the post exists. No other account can pin, and the action is hidden from everyone else’s menu.',
+  'history.v684.p3': 'The post options menu is now labelled accurately on other people’s posts, since it holds repost, mute and the creator-only pin.',
+});
+Object.assign(fa, {
+  'settings.version': 'نسخه ۶.۸.۴',
+  'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۸.۴.',
+  'history.subtitle': 'از اولین ساخت تا ۶.۸.۴',
+  'history.v684.title': 'سازنده می‌تواند هر پستی را در خانه برگزیند',
+  'history.v684.summary': 'حساب سازنده‌ی Saber حالا می‌تواند پست هر کاربری را به بالای خانه سنجاق کند، نه فقط پست خودش؛ و منوی سه‌نقطه‌ی پست دیگران حالا «گزینه‌های پست» نام دارد، نه «بی‌صدا».',
+  'history.v684.p1': 'گزینه‌ی «سنجاق به خانه» در منوی گزینه‌های هر پستی برای حساب تأییدشده‌ی سازنده نمایان می‌شود، تا سازنده بتواند بهترین‌های انجمن را برگزیند — نه فقط پست‌های خودش را.',
+  'history.v684.p2': 'اجازه همچنان در سرور اعمال می‌شود: فقط پرچم تأییدشده‌ی سازنده می‌تواند سنجاق یا باز کند و نقطه‌ی پایانی وجود پست را دوباره بررسی می‌کند. هیچ حساب دیگری نمی‌تواند سنجاق کند و این گزینه از منوی دیگران پنهان است.',
+  'history.v684.p3': 'منوی گزینه‌های پست روی پست دیگران حالا درست نام‌گذاری شده، چون شامل بازفرست، بی‌صدا و سنجاقِ مخصوص سازنده است.',
+});
+Object.assign(fr, {
+  'settings.version': 'Version 6.8.4',
+  'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.8.4.',
+  'history.subtitle': 'Du premier build à la 6.8.4',
+  'history.v684.title': 'Le créateur peut mettre n’importe quelle publication à l’accueil',
+  'history.v684.summary': 'Le compte créateur Saber peut désormais épingler la publication de n’importe quel utilisateur en haut de l’accueil, et non seulement les siennes ; le menu à trois points d’une publication d’autrui s’intitule maintenant « Options de la publication » au lieu de « Muet ».',
+  'history.v684.p1': 'Une action « Épingler à l’accueil » apparaît dans le menu des options de n’importe quelle publication pour le compte créateur vérifié, afin qu’il mette en avant le meilleur de la communauté — pas seulement ses propres publications.',
+  'history.v684.p2': 'L’autorisation reste appliquée côté serveur : seul le compte créateur vérifié peut épingler ou détacher, et le point de terminaison vérifie de nouveau que la publication existe. Aucun autre compte ne peut épingler, et l’action est masquée du menu des autres.',
+  'history.v684.p3': 'Le menu des options d’une publication d’autrui est désormais correctement nommé, puisqu’il contient repost, muet et l’épinglage réservé au créateur.',
+});

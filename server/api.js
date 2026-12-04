@@ -1906,14 +1906,15 @@ function listHiddenPosts(_req, res, { user }) {
   json(res, 200, { posts: rows.map((row) => postView(row, pinnedId)) });
 }
 
-/** Pin one of the Saber account's own posts to the top of Home. The creator
- *  flag is the stable server-side identity; client usernames are never trusted. */
+/** Pin a post to the top of Home. Only the verified creator (the Saber account)
+ *  may pin, but the creator can feature any user's post — it is not limited to
+ *  their own. The creator flag is the stable server-side identity; client
+ *  usernames or submitted ids are never trusted for authorization. */
 function pinPostHome(_req, res, { user, params }) {
   if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can pin a post to Home.');
   const id = toStringId(params.id);
-  const row = db.prepare('SELECT user_id FROM posts WHERE id = ?').get(id);
+  const row = db.prepare('SELECT id FROM posts WHERE id = ?').get(id);
   if (!row) throw new HttpError(404, 'That post is gone.');
-  if (row.user_id !== user.id) throw new HttpError(403, 'You can only pin your own post.');
   setHomePin(id);
   json(res, 200, { pinned: true, id });
 }

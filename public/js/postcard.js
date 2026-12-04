@@ -776,14 +776,16 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   }
   paintPinned();
 
-  /* A three-dot menu for other people's posts. Muting hides their posts from
-     the viewer's feed; it is private and never blocks them. */
+  /* A three-dot menu for other people's posts. It holds the creator-only
+     "Pin to Home" action (the verified creator can feature any user's post),
+     repost, and muting. Muting hides their posts from the viewer's feed; it is
+     private and never blocks them. */
   const postMenu = () => {
     if (!state.user || post.author.deleted || post.author.id === state.user.id) return null;
     let muted = false;
     const btn = el('button', {
       class: 'icon-btn plain', type: 'button',
-      'aria-label': t('mute.action'), title: t('mute.action'),
+      'aria-label': t('card.options'), title: t('card.options'),
     }, icon('dots'));
     btn.addEventListener('click', () => {
       openModal((box, close) => {
@@ -791,6 +793,13 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
           el('h2', {}, icon('dots', 'sm'), ' ', `@${post.author.username}`),
         ));
         const sheet = el('div', { class: 'sheet' });
+        // The verified creator can feature any user's post on Home.
+        if (state.user?.canPinHome) {
+          sheet.appendChild(el('button', {
+            class: 'sheet-item', type: 'button',
+            onClick: () => { close(); setPinned(!post.pinnedHome); },
+          }, icon('pin', 'sm'), el('span', { text: post.pinnedHome ? t('post.unpinHome') : t('post.pinHome') })));
+        }
         sheet.appendChild(el('button', {
           class: 'sheet-item', type: 'button',
           onClick: () => {
