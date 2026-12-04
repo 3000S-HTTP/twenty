@@ -928,7 +928,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         if (event.target.closest('button')) return;
         navigate(`/p/${post.id}`);
       },
-    }, pollWidget(post.pollId));
+    }, pollWidget(post.pollId).node);
     card.append(pinnedBadge, head, pollBlock, actions, body);
   } else card.append(pinnedBadge, head, media, actions, body);
   return card;

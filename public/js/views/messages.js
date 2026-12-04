@@ -488,7 +488,7 @@ export async function renderMessages(mount, { id } = {}) {
       const media = attachmentNode(message.attachment);
       if (media) msg.appendChild(media);
 
-      if (message.pollId) msg.appendChild(pollWidget(message.pollId));
+      if (message.pollId) msg.appendChild(pollWidget(message.pollId).node);
 
       const body = String(message.body || '');
       if (body.trim()) {

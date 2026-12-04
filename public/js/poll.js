@@ -16,6 +16,36 @@ const MAX_DESCRIPTION = 1000;
 
 const optionWord = (index) => t('poll.optionN', { number: formatNumber(index + 1) });
 
+/** Normalize a poll text field to a plain string. The server always sends
+ *  strings, but an option/question that ever arrives as an object (for example
+ *  a legacy `{ text }` shape) must render as readable text — never as
+ *  "[object Object]". Unknown shapes collapse to an empty string. */
+function pollText(value) {
+  if (typeof value === 'string') return value;
+  if (value && typeof value === 'object') {
+    if (typeof value.text === 'string') return value.text;
+    if (typeof value.label === 'string') return value.label;
+  }
+  return '';
+}
+
+/** The options array, tolerating a missing or malformed list. Invalid entries
+ *  (null, scalars) are dropped and a bare string is treated as option text, so a
+ *  broken payload renders readable content instead of throwing or leaking an
+ *  object. */
+function pollOptions(poll) {
+  if (!poll || !Array.isArray(poll.options)) return [];
+  const out = [];
+  poll.options.forEach((option, index) => {
+    if (typeof option === 'string') {
+      out.push({ id: index + 1, text: option, votes: 0, percent: 0, mine: false });
+    } else if (option && typeof option === 'object') {
+      out.push(option);
+    }
+  });
+  return out;
+}
+
 /** Build the poll editor used by the post composer and the chat attach sheet.
  *  Resolves through `onSubmit(poll)`; the returned node owns its own error and
  *  busy state. `submitLabel` is the action button text. */
@@ -259,22 +289,24 @@ export function buildPollComposer({ onSubmit, submitLabel, hint } = {}) {
 /** A synchronous, read-only render of a poll used for the live preview. */
 function renderPollSurface(poll, { preview = false } = {}) {
   const box = el('div', { class: `poll-surface${preview ? ' is-preview' : ''}` });
-  if (poll.question) box.appendChild(el('p', { class: 'poll-question-text', dir: 'auto', text: poll.question }));
-  if (poll.description) box.appendChild(el('p', { class: 'poll-description-text', dir: 'auto', text: poll.description }));
+  const question = pollText(poll.question);
+  const description = pollText(poll.description);
+  if (question) box.appendChild(el('p', { class: 'poll-question-text', dir: 'auto', text: question }));
+  if (description) box.appendChild(el('p', { class: 'poll-description-text', dir: 'auto', text: description }));
   const list = el('div', { class: 'poll-option-list' });
-  for (const option of poll.options) {
+  for (const option of pollOptions(poll)) {
     list.appendChild(el('div', { class: 'poll-option-static' },
-      el('span', { class: 'poll-option-bar', style: { width: `${option.percent || 0}%` } }),
+      el('span', { class: 'poll-option-bar', style: { width: `${Number(option.percent) || 0}%` } }),
       el('span', { class: 'poll-option-label', dir: 'auto' },
         option.mine ? icon('check', 'sm') : null,
-        el('span', { text: option.text }),
+        el('span', { text: pollText(option.text) }),
       ),
-      el('span', { class: 'poll-option-percent', text: `${formatNumber(option.percent || 0)}%` }),
+      el('span', { class: 'poll-option-percent', text: `${formatNumber(Number(option.percent) || 0)}%` }),
     ));
   }
   box.appendChild(list);
   box.appendChild(el('div', { class: 'poll-foot' },
-    el('span', { class: 'poll-total', text: t('poll.totalVotes', { count: formatNumber(poll.totalVotes || 0) }) }),
+    el('span', { class: 'poll-total', text: t('poll.totalVotes', { count: formatNumber(Number(poll.totalVotes) || 0) }) }),
     el('span', { class: 'poll-flags' },
       poll.closed ? el('span', { class: 'poll-flag closed' }, icon('lock', 'sm'), t('poll.closed')) : null,
       poll.anonymous ? el('span', { class: 'poll-flag' }, icon('eyeOff', 'sm'), t('poll.anonymousBadge')) : null,
@@ -297,14 +329,19 @@ export function pollWidget(pollId, { onChange } = {}) {
   let pending = null; // Set of option ids chosen locally, not yet submitted.
   let busy = false;
 
+  /** The viewer's committed option ids, tolerating a malformed payload. */
+  function myVoteIds() {
+    return new Set(Array.isArray(poll?.myVotes) ? poll.myVotes.map((value) => Number(value)) : []);
+  }
+
   function currentSelection() {
     if (pending) return new Set(pending);
-    return new Set((poll?.myVotes || []).map((value) => Number(value)));
+    return myVoteIds();
   }
 
   function selectionChanged() {
     if (!pending) return false;
-    const mine = new Set((poll?.myVotes || []).map((value) => Number(value)));
+    const mine = myVoteIds();
     if (mine.size !== pending.size) return true;
     for (const id of pending) if (!mine.has(id)) return true;
     return false;
@@ -350,40 +387,45 @@ export function pollWidget(pollId, { onChange } = {}) {
     const selection = currentSelection();
     const interactive = poll.canVote && !poll.closed;
     const surface = el('div', { class: 'poll-surface' });
-    if (poll.question) surface.appendChild(el('p', { class: 'poll-question-text', dir: 'auto', text: poll.question }));
-    if (poll.description) surface.appendChild(el('p', { class: 'poll-description-text', dir: 'auto', text: poll.description }));
+    const question = pollText(poll.question);
+    const description = pollText(poll.description);
+    if (question) surface.appendChild(el('p', { class: 'poll-question-text', dir: 'auto', text: question }));
+    if (description) surface.appendChild(el('p', { class: 'poll-description-text', dir: 'auto', text: description }));
 
     const list = el('div', { class: 'poll-option-list' });
-    for (const option of poll.options) {
+    for (const option of pollOptions(poll)) {
       const chosen = selection.has(Number(option.id));
-      const committed = (poll.myVotes || []).map(Number).includes(Number(option.id));
+      const committed = myVoteIds().has(Number(option.id));
       const row = el(interactive ? 'button' : 'div', {
         class: `poll-option${chosen ? ' chosen' : ''}${committed ? ' committed' : ''}${interactive ? ' interactive' : ''}`,
         type: interactive ? 'button' : undefined,
         'aria-pressed': interactive ? String(chosen) : undefined,
         ...(interactive ? { onClick: () => toggleOption(Number(option.id)) } : {}),
       },
-        el('span', { class: 'poll-option-bar', style: { width: `${option.percent || 0}%` } }),
+        el('span', { class: 'poll-option-bar', style: { width: `${Number(option.percent) || 0}%` } }),
         el('span', { class: 'poll-option-label', dir: 'auto' },
           committed ? el('span', { class: 'poll-option-check' }, icon('check', 'sm')) : null,
-          el('span', { class: 'poll-option-text', text: option.text }),
+          el('span', { class: 'poll-option-text', text: pollText(option.text) }),
         ),
         el('span', { class: 'poll-option-meta' },
-          el('span', { class: 'poll-option-percent', text: `${formatNumber(option.percent || 0)}%` }),
-          el('span', { class: 'poll-option-count', text: t('poll.votesCount', { count: formatNumber(option.votes || 0) }) }),
+          el('span', { class: 'poll-option-percent', text: `${formatNumber(Number(option.percent) || 0)}%` }),
+          el('span', { class: 'poll-option-count', text: t('poll.votesCount', { count: formatNumber(Number(option.votes) || 0) }) }),
         ),
       );
       if (Array.isArray(option.voters) && option.voters.length) {
         row.appendChild(el('span', { class: 'poll-option-voters' },
-          option.voters.slice(0, 6).map((voter) => el('span', { class: 'poll-voter', text: voter.displayName || voter.username || '' })),
+          option.voters.slice(0, 6).map((voter) => el('span', { class: 'poll-voter', text: pollText(voter && voter.displayName) || pollText(voter && voter.username) || '' })),
         ));
       }
       list.appendChild(row);
     }
     surface.appendChild(list);
+    if (!list.childNodes.length) {
+      surface.appendChild(el('p', { class: 'hint', text: t('poll.unavailable') }));
+    }
 
     surface.appendChild(el('div', { class: 'poll-foot' },
-      el('span', { class: 'poll-total', text: t('poll.totalVotes', { count: formatNumber(poll.totalVotes || 0) }) }),
+      el('span', { class: 'poll-total', text: t('poll.totalVotes', { count: formatNumber(Number(poll.totalVotes) || 0) }) }),
       el('span', { class: 'poll-flags' },
         poll.closed ? el('span', { class: 'poll-flag closed' }, icon('lock', 'sm'), t('poll.closed')) : null,
         poll.anonymous ? el('span', { class: 'poll-flag' }, icon('eyeOff', 'sm'), t('poll.anonymousBadge')) : null,
