@@ -106,6 +106,7 @@ export const api = {
   createPost: (form) => request('POST', '/api/posts', form),
   createPostWithProgress: (form, onProgress) => uploadWithProgress('/api/posts', form, onProgress),
   createNote: (caption, previewDisabled) => request('POST', '/api/posts', { caption, previewDisabled: !!previewDisabled }),
+  createPollPost: (poll) => request('POST', '/api/posts', { poll }),
   editPost: (id, data) => request('PATCH', `/api/posts/${id}`, data),
   deletePost: (id) => request('DELETE', `/api/posts/${id}`),
   setPostVisibility: (id, hidden) => request('PATCH', `/api/posts/${id}/visibility`, { hidden: !!hidden }),
@@ -125,6 +126,7 @@ export const api = {
 
   conversations: () => request('GET', '/api/conversations'),
   openConversation: (username) => request('POST', '/api/conversations', { username }),
+  openSelfChat: () => request('POST', '/api/conversations/self'),
   deleteConversation: (id) => request('DELETE', `/api/conversations/${id}`),
   messages: (id, params) => request('GET', `/api/conversations/${id}/messages${qs(params)}`),
   sendMessage: (id, payload) => request('POST', `/api/conversations/${id}/messages`, payload),
@@ -145,6 +147,9 @@ export const api = {
   savedMessages: () => request('GET', '/api/saved'),
   saveMessage: (messageId) => request('POST', '/api/saved', { messageId }),
   deleteSaved: (id) => request('DELETE', `/api/saved/${id}`),
+  poll: (id) => request('GET', `/api/polls/${id}`),
+  votePoll: (id, optionIds) => request('POST', `/api/polls/${id}/vote`, { optionIds }),
+  closePoll: (id) => request('POST', `/api/polls/${id}/close`),
   resolveMentions: (names) => request('GET', `/api/mentions${qs({ names: names.join(',') })}`),
   linkPreview: (url) => request('GET', `/api/link-preview${qs({ url })}`),
 };

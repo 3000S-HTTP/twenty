@@ -388,6 +388,7 @@ function postView(row, pinnedId = null) {
     previewDisabled: !!Number(row.preview_disabled || 0),
     hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
     pinnedHome: pinnedId !== null && Number(row.id) === Number(pinnedId),
+    pollId: row.poll_id || null,
     author: {
       id: row.user_id,
       username: row.username,
@@ -593,6 +594,7 @@ const REPOST_SELECT = `
 
 const CONV_SELECT = `
   SELECT c.id, c.last_message_at,
+    CASE WHEN c.user_a = c.user_b THEN 1 ELSE 0 END AS is_self,
     CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
     u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     u.read_receipts AS other_read_receipts,
@@ -763,6 +765,7 @@ function conversationView(row, viewerId) {
     ? true : !!Number(row.other_typing_indicators);
   return {
     id: row.id,
+    self: !!Number(row.is_self || 0),
     other: {
       id: row.other_id,
       username: row.username,
@@ -789,6 +792,79 @@ async function conversationById(env, id, viewerId) {
     .bind(...convParams(viewerId), id, viewerId, viewerId)
     .first();
   return row ? conversationView(row, viewerId) : null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Private self-chat ("Saved Messages")                                */
+/* ------------------------------------------------------------------ */
+
+/** The owner's private self-conversation (a 1:1 conversation whose two
+ *  participants are the same account). Created lazily on first use. */
+async function selfConversation(env, userId) {
+  let row = await env.DB.prepare('SELECT * FROM conversations WHERE user_a = ? AND user_b = ?')
+    .bind(userId, userId)
+    .first();
+  if (!row) {
+    const at = Date.now();
+    const created = await env.DB.prepare(
+      'INSERT INTO conversations (user_a, user_b, created_at, last_message_at) VALUES (?, ?, ?, ?)',
+    ).bind(userId, userId, at, at).run();
+    row = await env.DB.prepare('SELECT * FROM conversations WHERE id = ?')
+      .bind(created.meta.last_row_id)
+      .first();
+  }
+  return row;
+}
+
+/** Pull any pre-existing saved items into the self-chat so nothing already
+ *  saved becomes unreachable. Idempotent: a saved item is copied only when no
+ *  message with the same source id exists yet. */
+async function backfillSavedItems(env, userId, conversationId) {
+  const found = await env.DB.prepare('SELECT * FROM saved_items WHERE owner_id = ?').bind(userId).all();
+  const rows = found.results || [];
+  if (!rows.length) return;
+  let added = 0;
+  for (const item of rows) {
+    if (!item.source_message_id) continue;
+    const existing = await env.DB.prepare(
+      'SELECT 1 FROM messages WHERE conversation_id = ? AND saved_from_message_id = ? LIMIT 1',
+    ).bind(conversationId, item.source_message_id).first();
+    if (existing) continue;
+    const created = await env.DB.prepare(
+      `INSERT INTO messages
+         (conversation_id, sender_id, body, forwarded_from, preview_disabled,
+          poll_id, saved_from_message_id, saved_from_conversation_id, created_at)
+       VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?)`,
+    ).bind(
+      conversationId, userId, item.body || '', item.forwarded_from || '',
+      item.source_message_id, item.source_conversation_id || null,
+      item.created_at || item.original_created_at || Date.now(),
+    ).run();
+    const messageId = created.meta.last_row_id;
+    const attachment = await env.DB.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?')
+      .bind(item.id)
+      .first();
+    if (attachment) {
+      await env.DB.prepare(
+        `INSERT INTO message_attachments
+           (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        messageId, attachment.kind, attachment.key, attachment.mime, attachment.name,
+        attachment.size, attachment.width, attachment.height, attachment.duration,
+        attachment.thumb, attachment.created_at || Date.now(),
+      ).run();
+    }
+    added += 1;
+  }
+  if (added) await touchConversation(env, conversationId);
+}
+
+/** Return the owner's self-chat, creating it and pulling in legacy saved items. */
+async function ensureSelfConversation(env, userId) {
+  const row = await selfConversation(env, userId);
+  await backfillSavedItems(env, userId, row.id);
+  return row;
 }
 
 /** A read-only archived thread. `other` is null: the removed participant has no
@@ -838,6 +914,10 @@ const messageView = (row, viewerId, reactions = emptyReactions(), attachment = n
   editedAt: row.edited_at || null,
   forwardedFrom: row.forwarded_from || '',
   previewDisabled: !!Number(row.preview_disabled || 0),
+  pollId: row.poll_id || null,
+  savedFrom: row.saved_from_message_id
+    ? { messageId: row.saved_from_message_id, conversationId: row.saved_from_conversation_id || null }
+    : null,
   createdAt: row.created_at,
   mine: row.sender_id === viewerId,
   reactions,
@@ -1915,13 +1995,16 @@ async function createPost(request, env, { user }) {
   let crops = [];
   let coverIndex = 0;
   let previewDisabled = false;
+  let pollInput = null;
 
   if (contentType.includes('application/json')) {
-    // Text-only note: no image, caption is required.
+    // Text-only note: no image. A poll carries its own content, so a caption is
+    // optional when a poll is present.
     const body = await request.json().catch(() => ({}));
+    pollInput = normalizePollInput(body.poll);
     caption = clampText(body.caption ?? body.note ?? body.body, 280);
     previewDisabled = !!body.previewDisabled;
-    if (!caption) throw new HttpError(400, 'A note cannot be empty.');
+    if (!caption && !pollInput) throw new HttpError(400, 'A note cannot be empty.');
   } else if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
     const gallery = form.getAll('images').filter((file) => file && typeof file !== 'string' && file.size > 0);
@@ -2021,9 +2104,18 @@ async function createPost(request, env, { user }) {
         await env.DB.prepare('UPDATE posts SET cover_media_id = ? WHERE id = ?').bind(chosen.id, postId).run();
       }
     }
+    if (pollInput) {
+      const pollId = await storePoll(env, pollInput, { ownerId: user.id, context: 'post', postId });
+      await env.DB.prepare('UPDATE posts SET poll_id = ? WHERE id = ?').bind(pollId, postId).run();
+    }
   } catch (error) {
     // The post row (and any media rows) must not survive a failed transaction.
     if (postId) {
+      try {
+        await env.DB.prepare('DELETE FROM polls WHERE post_id = ?').bind(postId).run();
+      } catch {
+        /* the poll may not have been created */
+      }
       try {
         await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId).run();
       } catch {
@@ -2044,6 +2136,7 @@ async function deletePost(_request, env, { user, params }) {
   if (!row) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const media = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ?').bind(id).all();
+  await env.DB.prepare('DELETE FROM polls WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
   await clearHomePin(env, id);
   const keys = new Set([row.image, ...(media.results || []).map((item) => item.image)].filter(Boolean));
@@ -2462,7 +2555,11 @@ async function openConversation(request, env, { user }) {
   const username = clampText(body.username, 20);
   const other = await userByName(env, username);
   if (!other) throw new HttpError(404, 'No user with that name.');
-  if (other.id === user.id) throw new HttpError(400, 'You cannot message yourself.');
+  if (other.id === user.id) {
+    // Opening a chat with yourself resolves to your private Saved Messages.
+    const row = await ensureSelfConversation(env, user.id);
+    return json(200, { conversation: await conversationById(env, row.id, user.id) });
+  }
   const a = Math.min(user.id, other.id);
   const b = Math.max(user.id, other.id);
   let row = await env.DB.prepare('SELECT id FROM conversations WHERE user_a = ? AND user_b = ?').bind(a, b).first();
@@ -2477,12 +2574,20 @@ async function openConversation(request, env, { user }) {
   return json(200, { conversation: await conversationById(env, row.id, user.id) });
 }
 
+/** Open the saved-items self-chat, creating it and any legacy backfill first. */
+async function openSelfChat(_request, env, { user }) {
+  const row = await ensureSelfConversation(env, user.id);
+  return json(200, { conversation: await conversationById(env, row.id, user.id) });
+}
+
 async function listMessages(_request, env, { user, params, url }) {
   const id = toStringId(params.id);
   let conv = await conversationById(env, id, user.id);
   const archived = !conv;
   if (archived) conv = await savedConversationById(env, id, user.id);
   if (!conv) throw new HttpError(404, 'Conversation not found.');
+  // The self-chat pulls in any pre-existing saved items before they are read.
+  if (!archived && conv.self) await backfillSavedItems(env, user.id, id);
   const before = toStringId(url.searchParams.get('before'));
   const since = toStringId(url.searchParams.get('since'));
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
@@ -2548,7 +2653,14 @@ async function sendMessage(request, env, { user, params }) {
   const text = clampText(body.body, 2000);
   const attachment = await normalizeAttachment(env, body.attachment);
   if (body.attachment && !attachment) throw new HttpError(400, 'That attachment is no longer available.');
-  if (!text && !attachment) throw new HttpError(400, 'A message cannot be empty.');
+  const pollInput = normalizePollInput(body.poll);
+  const forwardPollId = toStringId(body.forwardPollId);
+  let sharePoll = null;
+  if (forwardPollId) {
+    sharePoll = await pollForViewer(env, forwardPollId, user.id);
+    if (!sharePoll) throw new HttpError(404, 'That poll is no longer available.');
+  }
+  if (!text && !attachment && !pollInput && !sharePoll) throw new HttpError(400, 'A message cannot be empty.');
   const forwardedFrom = clampText(body.forwardedFrom, 60);
   const previewDisabled = !!body.previewDisabled;
   let replyTo = null;
@@ -2560,16 +2672,22 @@ async function sendMessage(request, env, { user, params }) {
     if (target) replyTo = target.id;
   }
   const created = await env.DB.prepare(
-    `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, preview_disabled, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, preview_disabled, poll_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, text, replyTo, forwardedFrom, previewDisabled ? 1 : 0, Date.now())
+    .bind(id, user.id, text, replyTo, forwardedFrom, previewDisabled ? 1 : 0, sharePoll ? Number(sharePoll.id) : null, Date.now())
     .run();
   const messageId = created.meta.last_row_id;
-  await syncMentions(env, 'message_mentions', 'message_id', messageId, text, user.id, {
-    messageId,
-    onlyUserIds: [conv.user_a, conv.user_b],
-  });
+  if (pollInput) {
+    const pollId = await storePoll(env, pollInput, { ownerId: user.id, context: 'message', messageId });
+    await env.DB.prepare('UPDATE messages SET poll_id = ? WHERE id = ?').bind(pollId, messageId).run();
+  }
+  if (conv.user_a !== conv.user_b) {
+    await syncMentions(env, 'message_mentions', 'message_id', messageId, text, user.id, {
+      messageId,
+      onlyUserIds: [conv.user_a, conv.user_b],
+    });
+  }
   let attachmentRow = null;
   if (attachment) {
     await env.DB.prepare(
@@ -2861,6 +2979,251 @@ async function conversationMedia(_request, env, { user, params, url }) {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Polls (one shared engine for chat messages and feed posts)          */
+/* ------------------------------------------------------------------ */
+
+const MAX_POLL_OPTIONS = 10;
+const MIN_POLL_OPTIONS = 2;
+const MAX_POLL_QUESTION = 500;
+const MAX_POLL_OPTION_LENGTH = 200;
+const MAX_POLL_DESCRIPTION = 1000;
+
+/** Validate a poll payload from a client. Returns null when there is no poll;
+ *  throws a 400 for one that is present but malformed. */
+function normalizePollInput(input) {
+  if (!input || typeof input !== 'object') return null;
+  const question = clampText(input.question, MAX_POLL_QUESTION);
+  const options = (Array.isArray(input.options) ? input.options : [])
+    .map((value) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, MAX_POLL_OPTIONS);
+  if (!question) throw new HttpError(400, 'A poll needs a question.');
+  if (options.length < MIN_POLL_OPTIONS) throw new HttpError(400, 'A poll needs at least two options.');
+  const seen = new Set();
+  for (const option of options) {
+    if (option.length > MAX_POLL_OPTION_LENGTH) throw new HttpError(400, 'That poll option is too long.');
+    const key = option.toLowerCase();
+    if (seen.has(key)) throw new HttpError(400, 'Poll options must be different.');
+    seen.add(key);
+  }
+  return {
+    question,
+    description: clampText(input.description, MAX_POLL_DESCRIPTION),
+    options,
+    anonymous: input.anonymous === false || input.anonymous === 0 ? 0 : 1,
+    multiple: input.multiple ? 1 : 0,
+    publicVotes: input.publicVotes ? 1 : 0,
+  };
+}
+
+/** Store a poll and its options; returns the new poll id. */
+async function storePoll(env, input, { ownerId, context, messageId = null, postId = null }) {
+  const created = await env.DB.prepare(
+    `INSERT INTO polls (owner_id, context, message_id, post_id, question, description,
+        anonymous, multiple, public_votes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    ownerId, context, messageId, postId, input.question, input.description,
+    input.anonymous, input.multiple, input.publicVotes, Date.now(),
+  ).run();
+  const pollId = created.meta.last_row_id;
+  const statements = input.options.map((text, position) => env.DB
+    .prepare('INSERT INTO poll_options (poll_id, position, text) VALUES (?, ?, ?)')
+    .bind(pollId, position, text));
+  await env.DB.batch(statements);
+  return pollId;
+}
+
+/** Load a poll the viewer is allowed to see, or null. */
+async function pollForViewer(env, pollId, viewerId) {
+  const id = Number(pollId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const poll = await env.DB.prepare('SELECT * FROM polls WHERE id = ?').bind(id).first();
+  if (!poll) return null;
+  if (poll.context === 'message') {
+    if (!viewerId) return null;
+    const member = await env.DB.prepare(
+      `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.poll_id = ? AND (c.user_a = ? OR c.user_b = ?) LIMIT 1`,
+    ).bind(id, viewerId, viewerId).first();
+    if (!member) return null;
+  } else if (poll.post_id) {
+    const exists = await env.DB.prepare('SELECT 1 FROM posts WHERE id = ?').bind(poll.post_id).first();
+    if (!exists) return null;
+  }
+  return poll;
+}
+
+/** Build poll result views for a set of poll ids, keyed by poll id. */
+async function pollViewsFor(env, ids, viewerId) {
+  const map = new Map();
+  const unique = [...new Set((ids || []).map((value) => Number(value)).filter((id) => Number.isInteger(id) && id > 0))];
+  if (!unique.length) return map;
+  const marks = unique.map(() => '?').join(',');
+  const pollsResult = await env.DB.prepare(`SELECT * FROM polls WHERE id IN (${marks})`).bind(...unique).all();
+  const polls = pollsResult.results || [];
+  if (!polls.length) return map;
+  const optionsResult = await env.DB
+    .prepare(`SELECT * FROM poll_options WHERE poll_id IN (${marks}) ORDER BY position ASC, id ASC`)
+    .bind(...unique).all();
+  const countsResult = await env.DB
+    .prepare(`SELECT poll_id, option_id, COUNT(*) AS n FROM poll_votes WHERE poll_id IN (${marks}) GROUP BY poll_id, option_id`)
+    .bind(...unique).all();
+  const totalsResult = await env.DB
+    .prepare(`SELECT poll_id, COUNT(DISTINCT user_id) AS n FROM poll_votes WHERE poll_id IN (${marks}) GROUP BY poll_id`)
+    .bind(...unique).all();
+  const mineResult = viewerId
+    ? await env.DB.prepare(`SELECT poll_id, option_id FROM poll_votes WHERE poll_id IN (${marks}) AND user_id = ?`).bind(...unique, viewerId).all()
+    : { results: [] };
+
+  const publicIds = polls.filter((poll) => !Number(poll.anonymous) && Number(poll.public_votes)).map((poll) => Number(poll.id));
+  const votersByOption = new Map();
+  if (publicIds.length) {
+    const pmarks = publicIds.map(() => '?').join(',');
+    const votersResult = await env.DB.prepare(
+      `SELECT v.poll_id, v.option_id, u.id AS user_id, u.username, u.display_name, u.deleted_at
+         FROM poll_votes v JOIN users u ON u.id = v.user_id
+        WHERE v.poll_id IN (${pmarks}) ORDER BY v.created_at ASC LIMIT 2000`,
+    ).bind(...publicIds).all();
+    for (const row of votersResult.results || []) {
+      const key = `${row.poll_id}:${row.option_id}`;
+      if (!votersByOption.has(key)) votersByOption.set(key, []);
+      const list = votersByOption.get(key);
+      if (list.length < 50) {
+        list.push({
+          id: row.user_id,
+          username: row.deleted_at ? '' : row.username,
+          displayName: row.deleted_at ? '' : row.display_name || row.username,
+          deleted: !!row.deleted_at,
+        });
+      }
+    }
+  }
+
+  const countMap = new Map((countsResult.results || []).map((row) => [`${row.poll_id}:${row.option_id}`, Number(row.n)]));
+  const totalMap = new Map((totalsResult.results || []).map((row) => [Number(row.poll_id), Number(row.n)]));
+  const mineMap = new Map();
+  for (const row of mineResult.results || []) {
+    const pid = Number(row.poll_id);
+    if (!mineMap.has(pid)) mineMap.set(pid, new Set());
+    mineMap.get(pid).add(Number(row.option_id));
+  }
+  const optionsByPoll = new Map();
+  for (const option of optionsResult.results || []) {
+    const pid = Number(option.poll_id);
+    if (!optionsByPoll.has(pid)) optionsByPoll.set(pid, []);
+    optionsByPoll.get(pid).push(option);
+  }
+
+  for (const poll of polls) {
+    const pollId = Number(poll.id);
+    const totalVotes = totalMap.get(pollId) || 0;
+    const mySet = mineMap.get(pollId) || new Set();
+    const anonymous = !!Number(poll.anonymous);
+    const publicVotes = !anonymous && !!Number(poll.public_votes);
+    map.set(pollId, {
+      id: pollId,
+      context: poll.context,
+      messageId: poll.message_id || null,
+      postId: poll.post_id || null,
+      ownerId: poll.owner_id,
+      question: poll.question || '',
+      description: poll.description || '',
+      anonymous,
+      multiple: !!Number(poll.multiple),
+      publicVotes,
+      closed: poll.closed_at !== null && poll.closed_at !== undefined,
+      createdAt: poll.created_at,
+      totalVotes,
+      myVotes: [...mySet],
+      voted: mySet.size > 0,
+      options: (optionsByPoll.get(pollId) || []).map((option) => {
+        const votes = countMap.get(`${pollId}:${option.id}`) || 0;
+        return {
+          id: Number(option.id),
+          text: option.text || '',
+          votes,
+          percent: totalVotes ? Math.round((votes / totalVotes) * 100) : 0,
+          mine: mySet.has(Number(option.id)),
+          ...(publicVotes ? { voters: votersByOption.get(`${pollId}:${option.id}`) || [] } : {}),
+        };
+      }),
+    });
+  }
+  return map;
+}
+
+async function pollView(env, pollId, viewerId) {
+  if (!pollId) return null;
+  const map = await pollViewsFor(env, [pollId], viewerId);
+  return map.get(Number(pollId)) || null;
+}
+
+/** Read one poll's results. */
+async function getPoll(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const viewerId = user ? user.id : null;
+  const poll = await pollForViewer(env, id, viewerId);
+  if (!poll) throw new HttpError(404, 'That poll is gone.');
+  const view = await pollView(env, id, viewerId);
+  if (view) {
+    view.canVote = !!user && !view.closed;
+    view.isOwner = !!user && poll.owner_id === user.id;
+  }
+  return json(200, { poll: view });
+}
+
+/** Cast or change a vote, atomically and idempotently per option. */
+async function votePoll(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const poll = await pollForViewer(env, id, user.id);
+  if (!poll) throw new HttpError(404, 'That poll is gone.');
+  if (poll.closed_at !== null && poll.closed_at !== undefined) {
+    throw new HttpError(400, 'This poll is closed.');
+  }
+  const body = await readJson(request);
+  const requested = Array.isArray(body.optionIds)
+    ? [...new Set(body.optionIds.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0))]
+    : [];
+  const validResult = await env.DB.prepare('SELECT id FROM poll_options WHERE poll_id = ?').bind(id).all();
+  const valid = new Set((validResult.results || []).map((row) => Number(row.id)));
+  if (requested.some((optionId) => !valid.has(optionId))) throw new HttpError(400, 'Unknown poll option.');
+  if (!Number(poll.multiple) && requested.length > 1) {
+    throw new HttpError(400, 'This poll allows a single answer.');
+  }
+  const statements = [];
+  if (requested.length) {
+    const marks = requested.map(() => '?').join(',');
+    statements.push(
+      env.DB.prepare(`DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ? AND option_id NOT IN (${marks})`)
+        .bind(id, user.id, ...requested),
+    );
+    for (const optionId of requested) {
+      statements.push(
+        env.DB.prepare('INSERT OR IGNORE INTO poll_votes (poll_id, option_id, user_id, created_at) VALUES (?, ?, ?, ?)')
+          .bind(id, optionId, user.id, Date.now()),
+      );
+    }
+  } else {
+    statements.push(env.DB.prepare('DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?').bind(id, user.id));
+  }
+  await env.DB.batch(statements);
+  return json(200, { poll: await pollView(env, id, user.id) });
+}
+
+/** Close a poll (its owner only). Results stay visible; voting ends. */
+async function closePoll(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const poll = await env.DB.prepare('SELECT * FROM polls WHERE id = ?').bind(id).first();
+  if (!poll) throw new HttpError(404, 'That poll is gone.');
+  if (poll.owner_id !== user.id) throw new HttpError(403, 'That is not your poll.');
+  if (poll.closed_at === null || poll.closed_at === undefined) {
+    await env.DB.prepare('UPDATE polls SET closed_at = ? WHERE id = ?').bind(Date.now(), id).run();
+  }
+  return json(200, { poll: await pollView(env, id, user.id) });
+}
+
 function savedItemView(row, attachment) {
   return {
     id: row.id,
@@ -2920,19 +3283,56 @@ async function saveMessage(request, env, { user }) {
   }
   if (!source) throw new HttpError(404, 'That message is not available to save.');
 
+  const self = await selfConversation(env, user.id);
   const existing = await env.DB.prepare(
     'SELECT id FROM saved_items WHERE owner_id = ? AND source_message_id = ? ORDER BY id DESC LIMIT 1',
   ).bind(user.id, messageId).first();
   if (existing) {
     const row = await env.DB.prepare('SELECT * FROM saved_items WHERE id = ?').bind(existing.id).first();
     const attachment = await env.DB.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?').bind(existing.id).first();
-    return json(200, { item: savedItemView(row, attachment || null), duplicate: true });
+    const copy = await env.DB.prepare(
+      'SELECT * FROM messages WHERE conversation_id = ? AND saved_from_message_id = ? ORDER BY id DESC LIMIT 1',
+    ).bind(self.id, messageId).first();
+    const copyAttachment = copy
+      ? await env.DB.prepare('SELECT * FROM message_attachments WHERE message_id = ?').bind(copy.id).first()
+      : null;
+    return json(200, {
+      item: savedItemView(row, attachment || null),
+      message: copy ? messageView(copy, user.id, emptyReactions(), copyAttachment || null) : null,
+      duplicate: true,
+    });
   }
 
   const attachment = await env.DB.prepare('SELECT * FROM message_attachments WHERE message_id = ?').bind(messageId).first()
     || await env.DB.prepare('SELECT * FROM saved_message_attachments WHERE message_id = ?').bind(messageId).first()
     || null;
   const senderName = source.display_name || source.username || '';
+  const savedAt = Date.now();
+
+  // 1. Put the copy into the private self-chat (the real Saved Messages inbox).
+  const copyResult = await env.DB.prepare(
+    `INSERT INTO messages
+       (conversation_id, sender_id, body, forwarded_from, preview_disabled,
+        poll_id, saved_from_message_id, saved_from_conversation_id, created_at)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  ).bind(
+    self.id, user.id, source.body || '', source.forwarded_from || '',
+    source.poll_id || null, messageId, conversationId, savedAt,
+  ).run();
+  const copyId = copyResult.meta.last_row_id;
+  if (attachment) {
+    await env.DB.prepare(
+      `INSERT INTO message_attachments
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      copyId, attachment.kind, attachment.key, attachment.mime, attachment.name, attachment.size,
+      attachment.width, attachment.height, attachment.duration, attachment.thumb, savedAt,
+    ).run();
+  }
+  await touchConversation(env, self.id);
+
+  // 2. Keep the legacy saved_items record so nothing previously saved is lost.
   const result = await env.DB.prepare(
     `INSERT INTO saved_items
        (owner_id, source_message_id, source_conversation_id, source_sender_id, source_sender_name,
@@ -2940,7 +3340,7 @@ async function saveMessage(request, env, { user }) {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     user.id, messageId, conversationId, source.sender_id || null, senderName,
-    source.body || '', source.forwarded_from || '', source.created_at || 0, Date.now(),
+    source.body || '', source.forwarded_from || '', source.created_at || 0, savedAt,
   ).run();
   const itemId = result.meta.last_row_id;
   if (attachment) {
@@ -2950,17 +3350,22 @@ async function saveMessage(request, env, { user }) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       itemId, attachment.kind, attachment.key, attachment.mime, attachment.name, attachment.size,
-      attachment.width, attachment.height, attachment.duration, attachment.thumb, Date.now(),
+      attachment.width, attachment.height, attachment.duration, attachment.thumb, savedAt,
     ).run();
   }
   const row = await env.DB.prepare('SELECT * FROM saved_items WHERE id = ?').bind(itemId).first();
   const attached = await env.DB.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?').bind(itemId).first();
-  return json(201, { item: savedItemView(row, attached || null) });
+  const copy = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(copyId).first();
+  const copyAttachment = await env.DB.prepare('SELECT * FROM message_attachments WHERE message_id = ?').bind(copyId).first();
+  return json(201, {
+    item: savedItemView(row, attached || null),
+    message: messageView(copy, user.id, emptyReactions(), copyAttachment || null),
+  });
 }
 
 async function deleteSaved(_request, env, { user, params }) {
   const id = toStringId(params.id);
-  const row = await env.DB.prepare('SELECT id FROM saved_items WHERE id = ? AND owner_id = ?')
+  const row = await env.DB.prepare('SELECT id, source_message_id FROM saved_items WHERE id = ? AND owner_id = ?')
     .bind(id, user.id)
     .first();
   if (!row) throw new HttpError(404, 'That saved item is gone.');
@@ -2968,6 +3373,22 @@ async function deleteSaved(_request, env, { user, params }) {
     .bind(id)
     .all();
   await env.DB.prepare('DELETE FROM saved_items WHERE id = ?').bind(id).run();
+  if (row.source_message_id) {
+    const self = await selfConversation(env, user.id);
+    const copiesResult = await env.DB.prepare(
+      'SELECT id FROM messages WHERE conversation_id = ? AND saved_from_message_id = ?',
+    ).bind(self.id, row.source_message_id).all();
+    const copyIds = (copiesResult.results || []).map((entry) => Number(entry.id));
+    if (copyIds.length) {
+      const marks = copyIds.map(() => '?').join(',');
+      const copyKeysResult = await env.DB.prepare(
+        `SELECT key, thumb FROM message_attachments WHERE message_id IN (${marks})`,
+      ).bind(...copyIds).all();
+      const copyKeys = (copyKeysResult.results || []).flatMap((item) => [item.key, item.thumb]);
+      await env.DB.prepare(`DELETE FROM messages WHERE id IN (${marks})`).bind(...copyIds).run();
+      await cleanupUploads(env, copyKeys);
+    }
+  }
   await purgeUploads(env, (attachments.results || []).flatMap((item) => [item.key, item.thumb]));
   return json(200, { ok: true });
 }
@@ -3431,6 +3852,21 @@ async function editMessage(request, env, { user, params }) {
   return json(200, { message: messageView(updated, user.id, reactions, attachment || null) });
 }
 
+/** Delete polls that no longer have any message reference. */
+async function cleanupPollsForMessages(env, messageIds) {
+  if (!messageIds.length) return;
+  const marks = messageIds.map(() => '?').join(',');
+  const found = await env.DB.prepare(
+    `SELECT DISTINCT poll_id FROM messages WHERE id IN (${marks}) AND poll_id IS NOT NULL`,
+  ).bind(...messageIds).all();
+  const pollIds = (found.results || []).map((row) => Number(row.poll_id));
+  for (const pollId of pollIds) {
+    const stillUsed = await env.DB.prepare('SELECT 1 FROM messages WHERE poll_id = ? LIMIT 1').bind(pollId).first();
+    const isPostPoll = await env.DB.prepare('SELECT 1 FROM polls WHERE id = ? AND post_id IS NOT NULL').bind(pollId).first();
+    if (!stillUsed && !isPostPoll) await env.DB.prepare('DELETE FROM polls WHERE id = ?').bind(pollId).run();
+  }
+}
+
 async function deleteMessage(_request, env, { user, params }) {
   const id = toStringId(params.id);
   const row = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
@@ -3439,6 +3875,7 @@ async function deleteMessage(_request, env, { user, params }) {
   const keys = await attachmentKeysForMessages(env, [Number(id)]);
   await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id = ?`).bind(Number(id)).run();
   await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(id).run();
+  await cleanupPollsForMessages(env, [Number(id)]);
   await cleanupUploads(env, keys);
   await touchConversation(env, row.conversation_id);
   return json(200, { ok: true });
@@ -3464,6 +3901,7 @@ async function deleteMessages(request, env, { user }) {
   await env.DB.prepare(`DELETE FROM messages WHERE id IN (${ownIds.map(() => '?').join(',')})`)
     .bind(...ownIds)
     .run();
+  await cleanupPollsForMessages(env, ownIds);
   await cleanupUploads(env, keys);
   for (const conversationId of new Set(mine.map((row) => row.conversation_id))) {
     await touchConversation(env, conversationId);
@@ -3473,7 +3911,7 @@ async function deleteMessages(request, env, { user }) {
 
 async function deleteConversation(_request, env, { user, params }) {
   const id = toStringId(params.id);
-  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+  const conv = await env.DB.prepare('SELECT id, user_a, user_b FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
     .bind(id, user.id, user.id)
     .first();
   if (!conv) {
@@ -3499,6 +3937,11 @@ async function deleteConversation(_request, env, { user, params }) {
     await purgeUploads(env, keys);
     return json(200, { ok: true });
   }
+  // Saved Messages is a permanent, private self-chat: deleting it would erase
+  // the saved copies and the legacy saved items behind them.
+  if (conv.user_a === conv.user_b) {
+    throw new HttpError(400, 'Saved Messages cannot be deleted.');
+  }
   let keys = [];
   try {
     const attached = await env.DB.prepare(
@@ -3513,7 +3956,10 @@ async function deleteConversation(_request, env, { user, params }) {
     /* table may not exist on very old databases */
   }
   await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`).bind(id).run();
+  const pollFound = await env.DB.prepare('SELECT id FROM messages WHERE conversation_id = ? AND poll_id IS NOT NULL').bind(id).all();
+  const pollMessageIds = (pollFound.results || []).map((row) => Number(row.id));
   await env.DB.prepare('DELETE FROM messages WHERE conversation_id = ?').bind(id).run();
+  await cleanupPollsForMessages(env, pollMessageIds);
   await purgeUploads(env, keys);
   await env.DB.prepare('DELETE FROM reads WHERE conversation_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM conversations WHERE id = ?').bind(id).run();
@@ -3578,6 +4024,7 @@ const routes = [
   ['DELETE', /^\/api\/songs\/(\d+)$/, true, deleteSong],
   ['GET', /^\/api\/conversations$/, true, listConversations],
   ['POST', /^\/api\/uploads$/, true, uploadAttachment],
+  ['POST', /^\/api\/conversations\/self$/, true, openSelfChat],
   ['POST', /^\/api\/conversations$/, true, openConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)$/, true, deleteConversation],
   ['GET', /^\/api\/conversations\/(\d+)\/messages$/, true, listMessages],
@@ -3592,6 +4039,9 @@ const routes = [
   ['GET', /^\/api\/saved$/, true, listSaved],
   ['POST', /^\/api\/saved$/, true, saveMessage],
   ['DELETE', /^\/api\/saved\/(\d+)$/, true, deleteSaved],
+  ['GET', /^\/api\/polls\/(\d+)$/, false, getPoll],
+  ['POST', /^\/api\/polls\/(\d+)\/vote$/, true, votePoll],
+  ['POST', /^\/api\/polls\/(\d+)\/close$/, true, closePoll],
   ['GET', /^\/api\/mentions$/, false, resolveMentions],
   ['GET', /^\/api\/link-preview$/, true, linkPreview],
   ['GET', /^\/api\/link-icon$/, true, linkIcon],
@@ -3619,6 +4069,9 @@ const PARAM_KEYS = {
   searchMessages: ['id'],
   conversationMedia: ['id'],
   deleteSaved: ['id'],
+  getPoll: ['id'],
+  votePoll: ['id'],
+  closePoll: ['id'],
   listFriends: ['username'],
   muteUser: ['username'],
   unmuteUser: ['username'],

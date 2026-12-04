@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS posts (
   comments_enabled INTEGER NOT NULL DEFAULT 1,
   preview_disabled INTEGER NOT NULL DEFAULT 0,
   hidden_from_profile INTEGER NOT NULL DEFAULT 0,
+  poll_id          INTEGER,
   created_at       INTEGER NOT NULL
 );
 
@@ -189,6 +190,9 @@ CREATE TABLE IF NOT EXISTS messages (
   edited_at       INTEGER,
   forwarded_from  TEXT NOT NULL DEFAULT '',
   preview_disabled INTEGER NOT NULL DEFAULT 0,
+  poll_id         INTEGER,
+  saved_from_message_id INTEGER,
+  saved_from_conversation_id INTEGER,
   created_at      INTEGER NOT NULL
 );
 
@@ -417,6 +421,53 @@ CREATE TABLE IF NOT EXISTS message_mentions (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (message_id, user_id)
 );
+
+-- App-wide polls. One shared engine backs both a chat message and a standalone
+-- post: a poll belongs to exactly one origin. Votes are kept entirely separate
+-- from post likes and chat reactions.
+--
+-- `message_id` / `post_id` deliberately carry no foreign key: a poll can be
+-- forwarded or saved, so several messages may point at the same poll (via
+-- `messages.poll_id`) and deleting one copy must not erase everyone's votes.
+-- Orphaned polls are cleaned up explicitly when their last reference goes away.
+CREATE TABLE IF NOT EXISTS polls (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  context      TEXT NOT NULL DEFAULT 'post',
+  message_id   INTEGER,
+  post_id      INTEGER,
+  question     TEXT NOT NULL DEFAULT '',
+  description  TEXT NOT NULL DEFAULT '',
+  anonymous    INTEGER NOT NULL DEFAULT 1,
+  multiple     INTEGER NOT NULL DEFAULT 0,
+  public_votes INTEGER NOT NULL DEFAULT 0,
+  closed_at    INTEGER,
+  created_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS poll_options (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  poll_id  INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  text     TEXT NOT NULL DEFAULT ''
+);
+
+-- A user may pick more than one option (multiple-choice). The primary key makes
+-- a repeated click or a network retry idempotent for the same option.
+CREATE TABLE IF NOT EXISTS poll_votes (
+  poll_id    INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+  option_id  INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (poll_id, option_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_poll_options_poll ON poll_options(poll_id, position);
+CREATE INDEX IF NOT EXISTS idx_poll_votes_poll   ON poll_votes(poll_id);
+CREATE INDEX IF NOT EXISTS idx_poll_votes_user   ON poll_votes(poll_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_polls_message     ON polls(message_id);
+CREATE INDEX IF NOT EXISTS idx_polls_post        ON polls(post_id);
+CREATE INDEX IF NOT EXISTS idx_messages_poll     ON messages(poll_id);
 
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,

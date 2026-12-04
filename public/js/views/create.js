@@ -5,6 +5,7 @@ import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
 import { openCropEditor, cropPayload } from '../imgedit.js';
 import { applyCrop } from '../crop.js';
+import { buildPollComposer } from '../poll.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -24,7 +25,8 @@ export async function renderCreate(mount) {
   const tabs = el('div', { class: 'tabs' });
   const photoTab = el('button', { type: 'button' }, icon('image', 'sm'), ' ', t('create.photo'));
   const noteTab = el('button', { type: 'button' }, icon('pencil', 'sm'), ' ', t('create.note'));
-  tabs.append(photoTab, noteTab);
+  const pollTab = el('button', { type: 'button' }, icon('poll', 'sm'), ' ', t('create.poll'));
+  tabs.append(photoTab, noteTab, pollTab);
 
   const stage = el('div', { class: 'frame', style: { padding: '1rem' } });
   wrap.append(tabs, stage);
@@ -116,13 +118,27 @@ export async function renderCreate(mount) {
 
   photoTab.addEventListener('click', () => { if (mode !== 'photo') { mode = 'photo'; paint(); } });
   noteTab.addEventListener('click', () => { if (mode !== 'note') { mode = 'note'; paint(); } });
+  pollTab.addEventListener('click', () => { if (mode !== 'poll') { mode = 'poll'; paint(); } });
+
+  /* ---- poll mode ---- */
+  const pollComposer = buildPollComposer({
+    submitLabel: t('create.postPoll'),
+    onSubmit: async (poll) => {
+      const { post } = await api.createPollPost(poll);
+      toast(t('create.pollPosted'), 'success');
+      navigate(post ? `/p/${post.id}` : '/');
+    },
+  });
 
   /* ---- rendering ---- */
   function paint() {
     photoTab.classList.toggle('active', mode === 'photo');
     noteTab.classList.toggle('active', mode === 'note');
+    pollTab.classList.toggle('active', mode === 'poll');
     clear(stage);
-    if (mode === 'note') paintNote(); else paintPhoto();
+    if (mode === 'note') paintNote();
+    else if (mode === 'poll') paintPoll();
+    else paintPhoto();
   }
 
   function revoke(item) {
@@ -446,6 +462,14 @@ export async function renderCreate(mount) {
       ),
     );
     setTimeout(() => noteInput.focus(), 0);
+  }
+
+  function paintPoll() {
+    stage.append(
+      el('p', { class: 'hint', text: t('create.pollHint') }),
+      pollComposer.node,
+    );
+    setTimeout(() => pollComposer.focus(), 0);
   }
 
   /* ---- note handling ---- */

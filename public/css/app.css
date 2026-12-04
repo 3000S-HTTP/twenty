@@ -3413,3 +3413,164 @@ body.chat-open .messages-layout .bubbles {
 
 .post-grid .grid-item.grid-link .grid-overlay { z-index: 4; }
 .post-grid .grid-item.grid-link:hover img { filter: brightness(1.08); }
+
+/* ==========================================================================
+   6.9 — polls (feed + Direct) and the Saved Messages self-chat
+   --------------------------------------------------------------------------
+   One poll skin is reused by the Home/profile card and by the chat bubble.
+   Every colour comes from a theme token, so all eight themes stay consistent,
+   and every inset uses a logical property so RTL mirrors automatically.
+   ========================================================================== */
+
+/* ---------- poll surface (results + voting) ----------------------------- */
+
+.poll { display: block; }
+.post-poll { padding: .2rem .75rem .6rem; }
+.bubble-row .msg > .poll { margin-top: .35rem; }
+
+.poll-surface {
+  display: flex; flex-direction: column; gap: .55rem;
+  padding: .7rem .75rem;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--ink);
+  min-width: 0;
+}
+.poll-surface.is-preview { background: var(--card-2); }
+
+.poll-question-text {
+  font-family: var(--font-pixel); font-weight: 700; font-size: .98rem; line-height: 1.35;
+  word-break: break-word; unicode-bidi: plaintext;
+}
+.poll-description-text {
+  font-size: .85rem; line-height: 1.45; color: var(--muted);
+  white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext;
+}
+
+.poll-option-list { display: flex; flex-direction: column; gap: .4rem; }
+
+.poll-option,
+.poll-option-static {
+  position: relative; width: 100%; overflow: hidden;
+  display: grid; grid-template-columns: 1fr auto; align-items: center;
+  gap: .12rem .6rem;
+  padding: .5rem .65rem;
+  border: 2px solid var(--line); border-radius: 3px;
+  background: var(--card-2); color: var(--ink);
+  font: inherit; text-align: start; cursor: default;
+}
+.poll-option.interactive { cursor: pointer; transition: border-color .12s ease, background-color .12s ease; }
+.poll-option.interactive:hover { border-color: var(--accent); }
+.poll-option.interactive:active { transform: translate(calc(1px * var(--shadow-dir)), 1px); }
+
+/* The bar is purely decorative: it never receives the click. Its width is set
+   from the server's authoritative percentage. */
+.poll-option-bar {
+  position: absolute; inset-block: 0; inset-inline-start: 0; z-index: 0;
+  background: var(--accent); opacity: .16; pointer-events: none;
+  transition: width .45s cubic-bezier(.2, .7, .3, 1);
+}
+.poll-option.committed .poll-option-bar { opacity: .3; }
+[data-theme='mono'] .poll-option-bar,
+[data-theme='mono-dark'] .poll-option-bar { opacity: .22; }
+.poll-option.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+.poll-option-label {
+  position: relative; z-index: 1; display: flex; align-items: center; gap: .4rem;
+  min-width: 0; font-size: .9rem; line-height: 1.35;
+}
+.poll-option-text { word-break: break-word; unicode-bidi: plaintext; }
+.poll-option-check { display: inline-flex; align-items: center; color: var(--accent); flex: none; }
+.poll-option-check .pixel-icon { width: .95rem; height: .95rem; }
+
+.poll-option-meta {
+  position: relative; z-index: 1; display: inline-flex; align-items: baseline; gap: .5rem;
+  font-family: var(--font-pixel); font-size: .78rem; color: var(--muted); white-space: nowrap;
+}
+.poll-option-percent { color: var(--ink); font-weight: 600; }
+.poll-option-count { font-size: .72rem; }
+
+.poll-option-voters {
+  grid-column: 1 / -1; position: relative; z-index: 1;
+  display: flex; flex-wrap: wrap; gap: .25rem .45rem; margin-top: .2rem;
+  font-size: .72rem; color: var(--muted);
+}
+.poll-voter { display: inline-flex; align-items: center; }
+.poll-voter::before { content: '@'; opacity: .6; margin-inline-end: 1px; }
+
+.poll-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  flex-wrap: wrap; margin-top: .1rem;
+}
+.poll-total { font-family: var(--font-pixel); font-size: .78rem; font-weight: 600; color: var(--muted); }
+.poll-flags { display: inline-flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+.poll-flag {
+  display: inline-flex; align-items: center; gap: .25rem;
+  padding: .1rem .4rem; border: 2px solid var(--line); border-radius: 999px;
+  font-family: var(--font-pixel); font-size: .66rem; font-weight: 600;
+  letter-spacing: var(--track); text-transform: uppercase; color: var(--muted); background: var(--card-2);
+}
+.poll-flag .pixel-icon { width: .78rem; height: .78rem; }
+.poll-flag.closed { color: var(--accent); border-color: var(--accent); }
+
+.poll-action { display: flex; justify-content: flex-end; }
+.poll-vote-btn { min-width: 6rem; }
+
+/* ---------- poll composer ------------------------------------------------ */
+
+.poll-composer { display: flex; flex-direction: column; gap: .8rem; }
+.poll-question { font-weight: 600; }
+.poll-options-editor { display: flex; flex-direction: column; gap: .45rem; }
+.poll-option-row { display: flex; align-items: center; gap: .4rem; }
+.poll-option-row .poll-option-input { flex: 1 1 auto; min-width: 0; }
+.poll-add-option { align-self: flex-start; }
+.poll-settings { display: flex; flex-wrap: wrap; gap: .6rem 1.1rem; }
+.poll-setting { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
+.poll-setting input { flex: none; }
+
+.poll-composer-preview {
+  display: flex; flex-direction: column; gap: .5rem;
+  padding: .7rem; border: 2px dashed var(--line); border-radius: 4px; background: var(--card-2);
+}
+.poll-composer-preview-head {
+  display: inline-flex; align-items: center; gap: .35rem;
+  font-family: var(--font-pixel); font-size: .72rem; font-weight: 600;
+  letter-spacing: var(--track); text-transform: uppercase; color: var(--muted);
+}
+
+/* ---------- poll tile in the profile grid ------------------------------- */
+
+.post-grid .grid-item.grid-poll {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: .4rem; padding: .5rem; text-align: center; color: var(--ink);
+  background: var(--card-2); font: inherit; cursor: pointer;
+}
+.grid-poll-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2.4rem; height: 2.4rem; border: 2px solid var(--line); border-radius: 4px;
+  background: var(--accent); color: var(--accent-ink);
+}
+.grid-poll-icon .pixel-icon { width: 1.3rem; height: 1.3rem; }
+.grid-poll-label {
+  font-family: var(--font-pixel); font-size: .72rem; font-weight: 700;
+  letter-spacing: var(--track); text-transform: uppercase;
+}
+.post-grid .grid-item.grid-poll .grid-overlay { z-index: 2; }
+
+/* ---------- Saved Messages self-chat ------------------------------------- */
+
+.conv-item.saved-entry .avatar {
+  background: var(--accent); color: var(--accent-ink);
+}
+.chat-head .who .name .pixel-icon { width: 1rem; height: 1rem; }
+
+/* Inside the self-chat a saved copy keeps a pointer back to its source. */
+.msg-saved-from {
+  display: inline-flex; align-items: center; gap: .3rem; align-self: flex-start;
+  margin-bottom: .2rem; padding: 0; border: 0; background: none;
+  font-family: var(--font-pixel); font-size: .7rem; font-weight: 600;
+  color: inherit; opacity: .8; cursor: pointer; text-align: start;
+}
+.msg-saved-from:hover { opacity: 1; text-decoration: underline; text-underline-offset: 2px; }
+.msg-saved-from .pixel-icon { width: .82rem; height: .82rem; }

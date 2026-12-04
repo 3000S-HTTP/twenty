@@ -7,6 +7,7 @@ import { getReaction, reactionIcon, reactionFills } from './reactions.js';
 import { applyCrop, croppedImg } from './crop.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
 import { renderRichText, firstUrl, getLinkPreview } from './rich.js';
+import { pollWidget } from './poll.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -532,7 +533,8 @@ function editPostDialog(post) {
 /** A single post card used by the feed, profiles and post pages. */
 export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange } = {}) {
   const card = el('article', { class: 'post frame' });
-  const isNote = !post.image;
+  const isPoll = !!post.pollId;
+  const isNote = !post.image && !isPoll;
   const slides = postSlides(post);
   const isCarousel = slides.length > 1;
 
@@ -861,7 +863,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     loading: 'lazy',
     decoding: 'async',
   }) : null;
-  let media = isNote
+  let media = (isNote || isPoll)
     ? null
     : isCarousel
       ? carouselViewer(post, slides)
@@ -917,7 +919,18 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   );
 
   if (isNote) card.append(pinnedBadge, head, note, actions, body);
-  else card.append(pinnedBadge, head, media, actions, body);
+  else if (isPoll) {
+    // Tapping the poll body opens the post; tapping an option or the vote
+    // button is handled by the widget itself and never navigates.
+    const pollBlock = el('div', {
+      class: 'post-poll',
+      onClick: (event) => {
+        if (event.target.closest('button')) return;
+        navigate(`/p/${post.id}`);
+      },
+    }, pollWidget(post.pollId));
+    card.append(pinnedBadge, head, pollBlock, actions, body);
+  } else card.append(pinnedBadge, head, media, actions, body);
   return card;
 }
 
@@ -927,8 +940,10 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
  *  showing the raw URL. */
 export function gridItem(post, { reposted = false, onClick } = {}) {
   const isNote = !post.image;
+  const isPoll = !!post.pollId;
   const slides = postSlides(post);
-  const linkUrl = isNote ? firstUrl(post.caption) : null;
+  const linkUrl = isNote && !isPoll ? firstUrl(post.caption) : null;
+  if (isPoll) return pollGridItem(post, { reposted });
   if (linkUrl) return linkGridItem(post, linkUrl, { reposted });
   return el('button', {
     class: `grid-item${isNote ? ' grid-note' : ''}`,
@@ -961,6 +976,27 @@ function domainOf(url) {
 function monogramOf(value) {
   const text = String(value || '').replace(/^www\./i, '').trim();
   return text ? text[0].toUpperCase() : '?';
+}
+
+/** Square poll tile for the profile grid. It opens the internal post. */
+function pollGridItem(post, { reposted = false } = {}) {
+  return el('button', {
+    class: 'grid-item grid-poll',
+    type: 'button',
+    'aria-label': t('poll.label'),
+    title: t('poll.label'),
+    onClick: () => navigate(`/p/${post.id}`),
+  },
+    el('span', { class: 'grid-poll-icon' }, icon('poll')),
+    el('span', { class: 'grid-poll-label', text: t('poll.label') }),
+    reposted
+      ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
+      : null,
+    el('span', { class: 'grid-overlay' },
+      el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
+      el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
+    ),
+  );
 }
 
 /** Square link tile for the profile grid. The whole tile opens the internal

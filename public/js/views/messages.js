@@ -4,6 +4,7 @@ import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
 import { renderRichText } from '../rich.js';
+import { buildPollComposer, pollWidget } from '../poll.js';
 import {
   MAX_ATTACHMENT_BYTES, formatBytes, kindFromFile, kindLabel, prepareAttachment, uploadBlob,
   CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
@@ -59,6 +60,7 @@ const messagePreview = (message) => {
   if (!message) return t('messages.replyGone');
   const body = String(message.body || '').trim();
   if (body) return excerpt(body);
+  if (message.pollId) return t('poll.label');
   if (message.attachment) return kindLabel(message.attachment.kind);
   if (message.attachmentKind) return kindLabel(message.attachmentKind);
   return t('messages.attachment');
@@ -164,7 +166,7 @@ export async function renderMessages(mount, { id } = {}) {
 
     const list = el('div', { class: 'conv-list' });
     list.appendChild(savedEntry());
-    const visible = state.conversations.filter((conv) => !unreadOnly || conv.unread > 0);
+    const visible = state.conversations.filter((conv) => !conv.self && (!unreadOnly || conv.unread > 0));
     if (!visible.length) {
       list.appendChild(el('p', { class: 'muted', style: { padding: '1rem' }, text: unreadOnly ? t('messages.noUnread') : t('messages.empty') }));
     } else {
@@ -177,7 +179,14 @@ export async function renderMessages(mount, { id } = {}) {
   bindRoute('conversations', paintList);
 
   if (savedMode) {
-    await paintSaved();
+    // Saved Messages is a real, private self-chat: it reuses the whole chat
+    // UI. If it cannot be opened (offline), fall back to the legacy list.
+    try {
+      const { conversation } = await api.openSelfChat();
+      await paintChat(conversation.id);
+    } catch {
+      await paintSaved();
+    }
     return;
   }
 
@@ -206,6 +215,7 @@ export async function renderMessages(mount, { id } = {}) {
 
     const conv = data.conversation;
     const archived = !!conv.archived;
+    const isSelf = !!conv.self;
     clear(chatPanel);
 
     let lastId = 0;
@@ -286,6 +296,7 @@ export async function renderMessages(mount, { id } = {}) {
             body: message.body || '',
             attachment,
             forwardedFrom: senderLabel(message),
+            forwardPollId: message.pollId || undefined,
           });
           toast(t('messages.forwarded'), 'success');
           refreshConversations();
@@ -319,8 +330,8 @@ export async function renderMessages(mount, { id } = {}) {
         const status = row.querySelector('.msg-status');
         if (!status) continue;
         if (newestMine && Number(id) === newestMine.id) {
-          const seen = Number(conv.otherLastReadAt) > 0 && Number(conv.otherLastReadAt) >= newestMine.createdAt;
-          status.textContent = t(seen ? 'messages.seen' : 'messages.sent');
+          const seen = !isSelf && Number(conv.otherLastReadAt) > 0 && Number(conv.otherLastReadAt) >= newestMine.createdAt;
+          status.textContent = isSelf ? '' : t(seen ? 'messages.seen' : 'messages.sent');
           status.classList.toggle('seen', seen);
         } else {
           status.textContent = '';
@@ -437,6 +448,22 @@ export async function renderMessages(mount, { id } = {}) {
         ));
       }
 
+      // A message the owner saved from another chat keeps a pointer home. The
+      // link is shown only while the source conversation is still known; the
+      // server re-checks access on open, so a stale link can never leak.
+      if (isSelf && message.savedFrom) {
+        msg.appendChild(el('button', {
+          class: 'msg-saved-from', type: 'button',
+          onClick: (event) => {
+            event.stopPropagation();
+            if (message.savedFrom.conversationId) navigate(`/messages/${message.savedFrom.conversationId}`);
+          },
+        },
+          icon('bookmark', 'sm'),
+          el('span', { text: t('messages.savedFrom') }),
+        ));
+      }
+
       if (message.replyToId) {
         const original = messagesById.get(message.replyToId);
         msg.appendChild(el('button', {
@@ -460,6 +487,8 @@ export async function renderMessages(mount, { id } = {}) {
 
       const media = attachmentNode(message.attachment);
       if (media) msg.appendChild(media);
+
+      if (message.pollId) msg.appendChild(pollWidget(message.pollId));
 
       const body = String(message.body || '');
       if (body.trim()) {
@@ -846,6 +875,7 @@ export async function renderMessages(mount, { id } = {}) {
       api.typing(targetId, false).catch(() => {});
     }
     function onInputChange() {
+      if (isSelf) return;
       if (!input.value.trim()) { stopTypingSignal(); return; }
       const nowTs = Date.now();
       if (!typingSent || nowTs - typingLastAt > 3000) {
@@ -886,24 +916,32 @@ export async function renderMessages(mount, { id } = {}) {
           el('span', { class: 'name name-row' }, el('span', { text: t('messages.savedChat') })),
           el('span', { class: 'handle', text: t('messages.archivedNote') }),
         )
-      : el('a', { class: 'who', href: `#/u/${encodeURIComponent(conv.other.username)}` },
-          el('span', { class: 'name name-row' },
-            el('span', { text: otherName }),
-            creatorBadge(conv.other),
-            mutedNote,
-          ),
-          el('span', { class: 'handle', text: `@${conv.other.username}` }),
-        );
+      : isSelf
+        ? el('span', { class: 'who' },
+            el('span', { class: 'name name-row' },
+              icon('bookmark', 'sm'),
+              el('span', { text: t('messages.savedMessages') }),
+            ),
+            el('span', { class: 'handle', text: t('messages.savedHint') }),
+          )
+        : el('a', { class: 'who', href: `#/u/${encodeURIComponent(conv.other.username)}` },
+            el('span', { class: 'name name-row' },
+              el('span', { text: otherName }),
+              creatorBadge(conv.other),
+              mutedNote,
+            ),
+            el('span', { class: 'handle', text: `@${conv.other.username}` }),
+          );
 
     const head = el('div', { class: 'chat-head' },
       el('button', { class: 'icon-btn plain chat-back', type: 'button', 'aria-label': t('messages.back'), onClick: () => navigate('/messages') }, icon('back')),
-      archived ? archivedAvatar(40) : avatar(conv.other, 40),
+      isSelf ? avatar(state.user, 40) : (archived ? archivedAvatar(40) : avatar(conv.other, 40)),
       whoEl,
-      typingEl,
+      (archived || isSelf) ? null : typingEl,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
       archived ? null : el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.searchInChat'), title: t('messages.searchInChat'), onClick: () => openChatSearch() }, icon('search')),
       archived ? null : el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
-      archived ? null : menuBtn,
+      (archived || isSelf) ? null : menuBtn,
     );
 
     /* ---- chat options menu -------------------------------------------- */
@@ -917,18 +955,20 @@ export async function renderMessages(mount, { id } = {}) {
           onClick: () => { close(); onClick(); },
         }, icon(iconName, 'sm'), el('span', { text: label }));
 
-        sheet.appendChild(item(
-          muted ? t('messages.unmuteChat') : t('messages.muteChat'),
-          muted ? 'volume' : 'volumeOff',
-          false,
-          () => toggleChatMute(),
-        ));
-        sheet.appendChild(item(
-          chatPinned ? t('messages.unpinChat') : t('messages.pinChat'),
-          'pin',
-          false,
-          () => toggleChatPin(),
-        ));
+        if (!isSelf) {
+          sheet.appendChild(item(
+            muted ? t('messages.unmuteChat') : t('messages.muteChat'),
+            muted ? 'volume' : 'volumeOff',
+            false,
+            () => toggleChatMute(),
+          ));
+          sheet.appendChild(item(
+            chatPinned ? t('messages.unpinChat') : t('messages.pinChat'),
+            'pin',
+            false,
+            () => toggleChatPin(),
+          ));
+        }
         sheet.appendChild(item(t('messages.searchInChat'), 'search', false, () => openChatSearch()));
         sheet.appendChild(item(t('messages.mediaGallery'), 'image', false, () => openMediaGallery()));
         sheet.appendChild(item(
@@ -937,12 +977,14 @@ export async function renderMessages(mount, { id } = {}) {
           false,
           () => setSelectMode(true),
         ));
-        sheet.appendChild(item(
-          t('messages.deleteChat'),
-          'trash',
-          true,
-          () => removeConversation(),
-        ));
+        if (!isSelf) {
+          sheet.appendChild(item(
+            t('messages.deleteChat'),
+            'trash',
+            true,
+            () => removeConversation(),
+          ));
+        }
         box.appendChild(sheet);
       });
     }
@@ -1195,6 +1237,7 @@ export async function renderMessages(mount, { id } = {}) {
       input.focus();
     };
     const detectMention = () => {
+      if (isSelf) { closeMention(); return; }
       const caret = input.selectionStart ?? input.value.length;
       const before = input.value.slice(0, caret);
       const match = /(^|[\s\n])@([A-Za-z0-9_]{0,20})$/.exec(before);
@@ -1781,6 +1824,25 @@ export async function renderMessages(mount, { id } = {}) {
 
     /* ---- attach menu -------------------------------------------------- */
 
+    function openPollComposer() {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', {}, icon('poll', 'sm'), ' ', t('poll.createTitle'))));
+        const composer = buildPollComposer({
+          submitLabel: t('poll.send'),
+          onSubmit: async (poll) => {
+            const { message } = await api.sendMessage(targetId, { poll });
+            append(message);
+            refreshConversations();
+            close();
+            toast(t('poll.sent'), 'success');
+          },
+        });
+        box.appendChild(composer.node);
+        setTimeout(() => composer.focus(), 0);
+      });
+    }
+
     function openAttachMenu() {
       openModal((box, close) => {
         box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t('messages.attach') })));
@@ -1794,6 +1856,7 @@ export async function renderMessages(mount, { id } = {}) {
           item(t('messages.audio'), 'music', () => pickFile('audio')),
           item(t('messages.document'), 'file', () => pickFile('file')),
           item(t('messages.videoNote'), 'camera', () => openVideoMessage()),
+          item(t('poll.createTitle'), 'poll', () => openPollComposer()),
         );
         box.appendChild(sheet);
       });
