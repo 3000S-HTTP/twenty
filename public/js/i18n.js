@@ -2469,3 +2469,41 @@ Object.assign(fr, {
   'history.v682.p2': '« Retirer des publications » masque la publication de la grille de son auteur tout en conservant la publication, ses likes, commentaires, reposts et sa présence dans le fil. « Afficher dans les publications » la restaure sans doublon.',
   'history.v682.p3': 'Le compte créateur Saber peut épingler une de ses propres publications en haut de l’accueil, avec un marqueur et une action de détachement ; la restriction est appliquée côté serveur.',
 });
+
+/* ---- 6.8.3 link post navigation + editorial grid card ---------------- */
+Object.assign(en, {
+  'post.openPost': 'Open post',
+  'post.linkPost': 'Link post',
+  'settings.version': 'Version 6.8.3',
+  'settings.versionHistoryHint': 'Every release, from the first build to 6.8.3.',
+  'history.subtitle': 'From the first build to 6.8.3',
+  'history.v683.title': 'Link posts open inside the app; richer square previews',
+  'history.v683.summary': 'A link post in the profile grid now opens the TWENTY post instead of jumping to the external site, and its tile is a richer square card; the external website opens only from the preview inside the post.',
+  'history.v683.p1': 'A link note in the Posts grid opens the internal post view like any other post. The external website opens only when you tap the preview inside the opened post.',
+  'history.v683.p2': 'The square link tile was rebuilt as an editorial card: a dominant Open Graph image with a bottom scrim and title, a small favicon + site-name row, and an external-link badge. It falls back from image to a branded monogram and finally to a domain-only card, never a raw URL.',
+  'history.v683.p3': 'Website icons are fetched through the same SSRF-guarded pipeline and cached, then served from our own origin, so a site that blocks hotlinking can no longer break the card.',
+});
+Object.assign(fa, {
+  'post.openPost': 'باز کردن پست',
+  'post.linkPost': 'پست پیوندی',
+  'settings.version': 'نسخه ۶.۸.۳',
+  'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۸.۳.',
+  'history.subtitle': 'از اولین ساخت تا ۶.۸.۳',
+  'history.v683.title': 'پست‌های پیوندی داخل برنامه باز می‌شوند؛ پیش‌نمایش مربعی غنی‌تر',
+  'history.v683.summary': 'پست پیوندی در شبکه‌ی پروفایل حالا خودِ پست TWENTY را باز می‌کند، نه سایت بیرونی، و کاشی آن کارتی مربعی و غنی‌تر است؛ سایت بیرونی فقط از پیش‌نمایشِ داخل پست باز می‌شود.',
+  'history.v683.p1': 'یادداشت پیوند در شبکه‌ی پست‌ها مثل هر پست دیگری نمای داخلی پست را باز می‌کند. سایت بیرونی فقط با لمس پیش‌نمایش داخل پست باز می‌شود.',
+  'history.v683.p2': 'کاشی مربعی پیوند به کارتی ادیتوریال بازطراحی شد: تصویر غالبِ Open Graph با پرده‌ی پایین و عنوان، ردیف کوچکِ فاوآیکون + نام سایت و نشان پیوند بیرونی. از تصویر به مونوگرامِ برند و در نهایت کارتِ فقط‌دامنه جایگزین می‌شود؛ هرگز نشانی خام.',
+  'history.v683.p3': 'آیکون‌های سایت با همان مسیر محافظت‌شده‌ی SSRF واکشی و ذخیره می‌شوند و از دامنه‌ی خودمان سرو می‌شوند، تا مسدودکردن hotlink هیچ‌وقت کارت را نشکند.',
+});
+Object.assign(fr, {
+  'post.openPost': 'Ouvrir la publication',
+  'post.linkPost': 'Publication avec lien',
+  'settings.version': 'Version 6.8.3',
+  'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.8.3.',
+  'history.subtitle': 'Du premier build à la 6.8.3',
+  'history.v683.title': 'Les publications-liens s’ouvrent dans l’app ; des cartes carrées plus riches',
+  'history.v683.summary': 'Une publication-liens de la grille du profil ouvre désormais la publication TWENTY au lieu du site externe, et sa tuile est une carte carrée plus riche ; le site externe ne s’ouvre que depuis l’aperçu dans la publication.',
+  'history.v683.p1': 'Une note-liens de la grille ouvre la vue interne de la publication comme n’importe quelle autre. Le site externe ne s’ouvre qu’en touchant l’aperçu à l’intérieur de la publication.',
+  'history.v683.p2': 'La tuile carrée a été refaite en carte éditoriale : image Open Graph dominante avec dégradé bas et titre, petite ligne favicon + nom du site, et badge de lien externe. Repli de l’image vers un monogramme de marque puis une carte domaine seul, jamais l’URL brute.',
+  'history.v683.p3': 'Les favicons sont récupérés via le même pipeline protégé par les garde-fous SSRF, mis en cache et servis depuis notre propre domaine, afin qu’un site bloquant le hotlink ne casse plus la carte.',
+});

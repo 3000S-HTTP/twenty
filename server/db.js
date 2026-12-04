@@ -371,6 +371,16 @@ CREATE TABLE IF NOT EXISTS link_previews (
   fetched_at  INTEGER NOT NULL
 );
 
+-- Cached website icons (favicons), served from our origin so hotlink blocks
+-- never break a preview card. Same SSRF guards as the metadata fetcher.
+CREATE TABLE IF NOT EXISTS link_icons (
+  url_key    TEXT PRIMARY KEY,
+  type       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  bytes      BLOB NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS post_mentions (
   post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

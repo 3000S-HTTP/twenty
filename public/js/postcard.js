@@ -949,29 +949,40 @@ function domainOf(url) {
   try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return url; }
 }
 
-/** Square link tile for the profile grid. The whole tile opens the original
- *  URL; the raw URL is never shown as the tile's content. */
+function monogramOf(value) {
+  const text = String(value || '').replace(/^www\./i, '').trim();
+  return text ? text[0].toUpperCase() : '?';
+}
+
+/** Square link tile for the profile grid. The whole tile opens the internal
+ *  TWENTY post (never the external site); the external link is opened only from
+ *  the preview card inside the opened post. The raw URL is never tile text. */
 function linkGridItem(post, url, { reposted = false } = {}) {
   const domain = domainOf(url);
-  const title = el('span', { class: 'grid-link-title', dir: 'auto', text: domain });
-  const site = el('span', { class: 'grid-link-site', dir: 'auto', text: domain });
-  const fallback = el('span', { class: 'grid-link-fallback' },
-    el('span', { class: 'grid-link-icon' }, icon('link', 'sm')),
-    title,
-    site,
-  );
+  const monogram = el('span', { class: 'grid-link-monogram', 'aria-hidden': 'true', text: monogramOf(domain) });
+  const favicon = el('span', { class: 'grid-link-favicon' });
+  const domainEl = el('span', { class: 'grid-link-domain', dir: 'ltr', text: domain });
+  const titleEl = el('span', { class: 'grid-link-title', dir: 'auto', text: domain });
+  const descEl = el('span', { class: 'grid-link-desc', dir: 'auto' });
   const media = el('span', { class: 'grid-link-media' });
-  const tile = el('a', {
+  const scrim = el('span', { class: 'grid-link-scrim', 'aria-hidden': 'true' });
+  const badge = el('span', { class: 'grid-link-badge', 'aria-hidden': 'true' }, icon('link', 'sm'));
+  const content = el('span', { class: 'grid-link-content' },
+    monogram,
+    titleEl,
+    el('span', { class: 'grid-link-brand' }, favicon, domainEl),
+    descEl,
+  );
+  const tile = el('button', {
     class: 'grid-item grid-link',
-    href: url,
-    target: '_blank',
-    rel: 'noopener noreferrer',
-    'aria-label': post.caption || domain,
-    title: url,
+    type: 'button',
+    'aria-label': t('post.openPost'),
+    title: t('post.openPost'),
   },
     media,
-    fallback,
-    el('span', { class: 'grid-link-domain', dir: 'ltr', text: domain }),
+    scrim,
+    content,
+    badge,
     reposted
       ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
       : null,
@@ -980,18 +991,44 @@ function linkGridItem(post, url, { reposted = false } = {}) {
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );
+  // Internal navigation only. The external destination lives inside the post.
+  tile.addEventListener('click', () => navigate(`/p/${post.id}`));
 
+  const setFaviconMonogram = (name) => {
+    favicon.replaceChildren(el('span', { class: 'grid-link-favicon-mono', text: monogramOf(name) }));
+  };
+
+  // Note: no `isConnected` guard here. The profile builds this tile before the
+  // section is appended (gridSection is awaited), and a warm preview cache can
+  // resolve in the same microtask — the tile is still the element that gets
+  // appended, so populating it now is correct and anything later is a no-op.
   getLinkPreview(url).then((data) => {
-    if (!data || !data.ok || !tile.isConnected) return;
-    if (data.siteName) site.textContent = data.siteName;
-    if (data.title) title.textContent = data.title;
+    if (!data || !data.ok) { setFaviconMonogram(domain); return; }
+    if (data.siteName) {
+      domainEl.textContent = data.siteName;
+      monogram.textContent = monogramOf(data.siteName);
+    }
+    if (data.title) titleEl.textContent = data.title;
+    if (data.description) descEl.textContent = data.description;
     if (data.image) {
-      const img = el('img', { src: data.image, alt: '', loading: 'lazy', decoding: 'async' });
+      const img = el('img', {
+        src: data.image, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
+      });
       img.addEventListener('load', () => { img.classList.add('ready'); tile.classList.add('has-image'); });
       img.addEventListener('error', () => { img.remove(); tile.classList.remove('has-image'); });
       media.appendChild(img);
     }
-  }).catch(() => { /* keep the clean text fallback */ });
+    if (data.favicon) {
+      const iconImg = el('img', {
+        src: `/api/link-icon?url=${encodeURIComponent(data.favicon)}`,
+        alt: '', loading: 'lazy', referrerpolicy: 'no-referrer',
+      });
+      iconImg.addEventListener('error', () => { iconImg.remove(); setFaviconMonogram(data.siteName || domain); });
+      favicon.appendChild(iconImg);
+    } else {
+      setFaviconMonogram(data.siteName || domain);
+    }
+  }).catch(() => { setFaviconMonogram(domain); });
   return tile;
 }
 

@@ -387,6 +387,17 @@ CREATE TABLE IF NOT EXISTS link_previews (
   fetched_at  INTEGER NOT NULL
 );
 
+-- Cached website icons (favicons) for link previews. Serving them from our own
+-- origin avoids third-party hotlink blocks and keeps the preview card reliable;
+-- the fetch reuses the same SSRF guards as the metadata fetcher.
+CREATE TABLE IF NOT EXISTS link_icons (
+  url_key    TEXT PRIMARY KEY,
+  type       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  bytes      BLOB NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
 -- Mention references resolved at write time. Their user FKs cascade, so a
 -- deleted account's stale @name stops linking automatically.
 CREATE TABLE IF NOT EXISTS post_mentions (

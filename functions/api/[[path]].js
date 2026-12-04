@@ -3178,6 +3178,110 @@ async function linkPreview(_request, env, { url }) {
   return json(200, { ...record, ok: !!record.ok });
 }
 
+/* Cached website icons served from our own origin (no hotlink blocks). */
+
+const ICON_TTL = 30 * 24 * 60 * 60 * 1000;
+const ICON_MAX_BYTES = 128 * 1024;
+
+async function readCappedBytes(response, limit) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buffer = new Uint8Array(await response.arrayBuffer());
+    return buffer.slice(0, limit);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (size < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = value.slice(0, limit - size);
+    chunks.push(chunk);
+    size += chunk.length;
+  }
+  try { await reader.cancel(); } catch { /* already closed */ }
+  const merged = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+  return merged;
+}
+
+function sniffIconType(buf) {
+  const ext = detectImage(buf);
+  if (ext && MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
+  if (buf && buf.length >= 4 && buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && buf[3] === 0) return 'image/x-icon';
+  return null;
+}
+
+async function fetchIconBytes(startUrl) {
+  let current = startUrl;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PREVIEW_TIMEOUT);
+    let response;
+    try {
+      response = await fetch(current.href, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'user-agent': 'twenty-link-preview (+https://twenty-20.pages.dev)',
+          accept: 'image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon,*/*;q=0.1',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      const next = location ? safePreviewUrl(new URL(location, current).href) : null;
+      if (!next) return null;
+      current = next;
+      continue;
+    }
+    if (!response.ok) return null;
+    const declared = (response.headers.get('content-type') || '').toLowerCase();
+    if (declared && !declared.includes('image/') && !declared.includes('application/octet-stream')) return null;
+    const bytes = await readCappedBytes(response, ICON_MAX_BYTES);
+    if (!bytes.length || bytes.length > ICON_MAX_BYTES) return null;
+    const type = sniffIconType(bytes);
+    if (!type) return null;
+    return { bytes, type };
+  }
+  return null;
+}
+
+async function linkIcon(_request, env, { url }) {
+  const target = safePreviewUrl(url.searchParams.get('url'));
+  if (!target) throw new HttpError(400, 'That icon cannot be loaded.');
+  const key = target.href;
+  const cached = await env.DB.prepare('SELECT * FROM link_icons WHERE url_key = ?').bind(key).first();
+  if (cached && Date.now() - Number(cached.fetched_at) < ICON_TTL) {
+    return new Response(cached.bytes, {
+      status: 200,
+      headers: { 'content-type': cached.type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff' },
+    });
+  }
+  let icon = null;
+  try { icon = await fetchIconBytes(target); } catch { icon = null; }
+  if (!icon) {
+    // 204 (not 404): the client image still errors and falls back to the
+    // monogram, but the browser logs no "failed to load resource" noise.
+    return new Response(null, {
+      status: 204,
+      headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+    });
+  }
+  await env.DB.prepare(
+    `INSERT INTO link_icons (url_key, type, size, bytes, fetched_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(url_key) DO UPDATE SET type = excluded.type, size = excluded.size,
+       bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
+  ).bind(key, icon.type, icon.bytes.length, icon.bytes.buffer, Date.now()).run();
+  return new Response(icon.bytes.buffer, {
+    status: 200,
+    headers: { 'content-type': icon.type, 'cache-control': 'public, max-age=604800', 'x-content-type-options': 'nosniff' },
+  });
+}
+
 async function setPrivacy(request, env, { user }) {
   const body = await readJson(request);
   const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
@@ -3490,6 +3594,7 @@ const routes = [
   ['DELETE', /^\/api\/saved\/(\d+)$/, true, deleteSaved],
   ['GET', /^\/api\/mentions$/, false, resolveMentions],
   ['GET', /^\/api\/link-preview$/, true, linkPreview],
+  ['GET', /^\/api\/link-icon$/, true, linkIcon],
   ['POST', /^\/api\/messages\/delete$/, true, deleteMessages],
   ['POST', /^\/api\/messages\/(\d+)\/reaction$/, true, reactToMessage],
   ['DELETE', /^\/api\/messages\/(\d+)\/pin$/, true, unpinMessage],
