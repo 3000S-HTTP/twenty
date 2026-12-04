@@ -219,6 +219,10 @@ function publicUser(row, viewerId) {
         ? true : !!Number(row.read_receipts),
       typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
         ? true : !!Number(row.typing_indicators),
+      linkPreviews: row.link_previews === undefined || row.link_previews === null
+        ? true : !!Number(row.link_previews),
+      mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
+        ? true : !!Number(row.mention_notifications),
     } : {}),
   };
 }
@@ -351,6 +355,7 @@ function postView(row) {
     commentsEnabled: row.comments_enabled === undefined || row.comments_enabled === null
       ? true
       : !!Number(row.comments_enabled),
+    previewDisabled: !!Number(row.preview_disabled || 0),
     author: {
       id: row.user_id,
       username: row.username,
@@ -455,6 +460,66 @@ async function listPinned(env, conversationId) {
       deleted: !!row.deleted_at,
     },
   }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Mentions                                                            */
+/* ------------------------------------------------------------------ */
+
+const MENTION_RE = /(^|[^\w@])@([A-Za-z0-9_]{3,20})/g;
+
+function mentionNames(text) {
+  const source = String(text || '');
+  const names = new Set();
+  MENTION_RE.lastIndex = 0;
+  let match;
+  while ((match = MENTION_RE.exec(source))) names.add(match[2].toLowerCase());
+  return [...names];
+}
+
+async function usersByMentionNames(env, names) {
+  if (!names.length) return [];
+  const marks = names.map(() => '?').join(',');
+  const result = await env.DB.prepare(
+    `SELECT id, username FROM users WHERE deleted_at IS NULL AND username IN (${marks}) COLLATE NOCASE`,
+  )
+    .bind(...names)
+    .all();
+  return result.results || [];
+}
+
+async function mentionNotificationsAllowed(env, targetId, actorId) {
+  const target = await env.DB.prepare('SELECT mention_notifications FROM users WHERE id = ?').bind(targetId).first();
+  if (!target || Number(target.mention_notifications) === 0) return false;
+  const muted = await env.DB.prepare('SELECT 1 AS x FROM mutes WHERE user_id = ? AND muted_id = ?')
+    .bind(targetId, actorId)
+    .first();
+  return !muted;
+}
+
+/** Keep resolved mention references and mention notifications in sync. */
+async function syncMentions(env, table, column, targetId, text, actorId, {
+  notifyMention = true, postId = null, commentId = null, messageId = null, onlyUserIds = null,
+} = {}) {
+  const mentioned = await usersByMentionNames(env, mentionNames(text));
+  if (table) {
+    await env.DB.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).bind(targetId).run();
+    for (const row of mentioned) {
+      await env.DB.prepare(`INSERT OR IGNORE INTO ${table} (${column}, user_id) VALUES (?, ?)`)
+        .bind(targetId, row.id)
+        .run();
+    }
+  }
+  if (!notifyMention) return;
+  if (postId) await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND post_id = ?`).bind(postId).run();
+  if (commentId) await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND comment_id = ?`).bind(commentId).run();
+  if (messageId) await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id = ?`).bind(messageId).run();
+  for (const row of mentioned) {
+    if (row.id === actorId) continue;
+    if (onlyUserIds && !onlyUserIds.includes(row.id)) continue;
+    if (!(await mentionNotificationsAllowed(env, row.id, actorId))) continue;
+    await notify(env, row.id, actorId, 'mention', { postId, commentId, messageId, body: text });
+  }
 }
 
 const POST_SELECT = `
@@ -740,6 +805,7 @@ const messageView = (row, viewerId, reactions = emptyReactions(), attachment = n
   replyToId: row.reply_to_id || null,
   editedAt: row.edited_at || null,
   forwardedFrom: row.forwarded_from || '',
+  previewDisabled: !!Number(row.preview_disabled || 0),
   createdAt: row.created_at,
   mine: row.sender_id === viewerId,
   reactions,
@@ -1093,6 +1159,11 @@ async function collectUserUploadKeys(env, userId) {
     .bind(userId)
     .all();
   for (const row of saved.results || []) { add(row.key); add(row.thumb); }
+  const savedItems = await env.DB
+    .prepare('SELECT key, thumb FROM saved_item_attachments WHERE item_id IN (SELECT id FROM saved_items WHERE owner_id = ?)')
+    .bind(userId)
+    .all();
+  for (const row of savedItems.results || []) { add(row.key); add(row.thumb); }
   return [...keys];
 }
 
@@ -1603,10 +1674,12 @@ async function listMutes(_request, env, { user }) {
 
 const NOTIF_SELECT = `
   SELECT n.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-         p.image AS post_image, p.caption AS post_caption
+         p.image AS post_image, p.caption AS post_caption,
+         m.conversation_id AS message_conversation_id
   FROM notifications n
   JOIN users u ON u.id = n.actor_id
   LEFT JOIN posts p ON p.id = n.post_id
+  LEFT JOIN messages m ON m.id = n.message_id
 `;
 
 function notificationView(row) {
@@ -1617,6 +1690,9 @@ function notificationView(row) {
     read: !!row.read_at,
     body: row.body || '',
     post: row.post_id ? { id: row.post_id, image: mediaUrl(row.post_image), caption: row.post_caption || '' } : null,
+    message: row.message_id
+      ? { id: row.message_id, conversationId: row.message_conversation_id || null }
+      : null,
     actor: {
       id: row.actor_id,
       username: row.username,
@@ -1630,13 +1706,13 @@ function notificationView(row) {
 }
 
 /** Record an activity for someone. Realtime on Pages is poll-based. */
-async function notify(env, userId, actorId, type, { postId = null, commentId = null, body = null } = {}) {
+async function notify(env, userId, actorId, type, { postId = null, commentId = null, messageId = null, body = null } = {}) {
   if (!userId || !actorId || userId === actorId) return;
   await env.DB.prepare(
-    `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, body, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, message_id, body, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(userId, actorId, type, postId, commentId, body, Date.now())
+    .bind(userId, actorId, type, postId, commentId, messageId, body, Date.now())
     .run();
 }
 
@@ -1791,11 +1867,13 @@ async function createPost(request, env, { user }) {
   let dims = [];
   let crops = [];
   let coverIndex = 0;
+  let previewDisabled = false;
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image, caption is required.
     const body = await request.json().catch(() => ({}));
     caption = clampText(body.caption ?? body.note ?? body.body, 280);
+    previewDisabled = !!body.previewDisabled;
     if (!caption) throw new HttpError(400, 'A note cannot be empty.');
   } else if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
@@ -1842,6 +1920,7 @@ async function createPost(request, env, { user }) {
       const index = Number(form.get('coverIndex'));
       if (Number.isInteger(index) && index >= 0) coverIndex = index;
     }
+    if (form.has('previewDisabled')) previewDisabled = String(form.get('previewDisabled')) === 'true';
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -1865,11 +1944,12 @@ async function createPost(request, env, { user }) {
   let postId;
   try {
     const result = await env.DB.prepare(
-      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, comments_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
+      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, comments_enabled, preview_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
     )
-      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, createdAt)
+      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, previewDisabled ? 1 : 0, createdAt)
       .run();
     postId = result.meta.last_row_id;
+    await syncMentions(env, 'post_mentions', 'post_id', postId, caption, user.id, { postId });
     if (keys.length) {
       await env.DB.batch(keys.map((key, index) => env.DB.prepare(
         'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -1941,6 +2021,7 @@ async function updatePost(request, env, { user, params }) {
   let mediaOrder = null;
   let mediaCrops = null;
   let imageCropSet = false;
+  let previewDisabled = !!Number(row.preview_disabled || 0);
 
   const applyPresentation = (get) => {
     const imageCropValue = get('imageCrop');
@@ -1991,10 +2072,12 @@ async function updatePost(request, env, { user, params }) {
       height = Number(form.get('height')) || null;
     }
     if (form.has('caption')) caption = clampText(form.get('caption'), 500);
+    if (form.has('previewDisabled')) previewDisabled = String(form.get('previewDisabled')) === 'true';
     applyPresentation((key) => (form.has(key) ? form.get(key) : undefined));
   } else {
     const body = await readJson(request);
     if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
+    if (body.previewDisabled !== undefined) previewDisabled = !!body.previewDisabled;
     applyPresentation((key) => (key in body ? body[key] : undefined));
   }
 
@@ -2042,9 +2125,10 @@ async function updatePost(request, env, { user, params }) {
       .run();
   }
 
-  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ? WHERE id = ?')
-    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, id)
+  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, preview_disabled = ? WHERE id = ?')
+    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, previewDisabled ? 1 : 0, id)
     .run();
+  await syncMentions(env, 'post_mentions', 'post_id', id, caption, user.id, { postId: id });
 
   if (replaced) {
     // Keep the ordered slide table in step with the legacy cover column.
@@ -2159,6 +2243,7 @@ async function addComment(request, env, { user, params }) {
     .bind(id, user.id, parentId, rootId, text, Date.now())
     .run();
   const commentId = result.meta.last_row_id;
+  await syncMentions(env, 'comment_mentions', 'comment_id', commentId, text, user.id, { commentId });
 
   const parent = parentId
     ? await env.DB.prepare('SELECT user_id FROM comments WHERE id = ?').bind(parentId).first()
@@ -2269,10 +2354,17 @@ async function listConversations(_request, env, { user }) {
   const savedRows = await env.DB.prepare(`${SAVED_CONV_SELECT} WHERE s.owner_id = ? ORDER BY s.last_message_at DESC`)
     .bind(user.id)
     .all();
+  const pinnedRows = await env.DB.prepare('SELECT conversation_id FROM conversation_pins WHERE user_id = ?')
+    .bind(user.id)
+    .all();
+  const pinned = new Set((pinnedRows.results || []).map((row) => Number(row.conversation_id)));
   const conversations = [
-    ...(rows.results || []).map((r) => conversationView(r, user.id)),
-    ...(savedRows.results || []).map((r) => savedConversationView(r, user.id)),
-  ].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    ...(rows.results || []).map((r) => ({ ...conversationView(r, user.id), pinned: pinned.has(Number(r.id)) })),
+    ...(savedRows.results || []).map((r) => ({ ...savedConversationView(r, user.id), pinned: false })),
+  ].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+  });
   return json(200, { conversations });
 }
 
@@ -2369,6 +2461,7 @@ async function sendMessage(request, env, { user, params }) {
   if (body.attachment && !attachment) throw new HttpError(400, 'That attachment is no longer available.');
   if (!text && !attachment) throw new HttpError(400, 'A message cannot be empty.');
   const forwardedFrom = clampText(body.forwardedFrom, 60);
+  const previewDisabled = !!body.previewDisabled;
   let replyTo = null;
   const replyToId = toStringId(body.replyTo);
   if (replyToId) {
@@ -2378,12 +2471,16 @@ async function sendMessage(request, env, { user, params }) {
     if (target) replyTo = target.id;
   }
   const created = await env.DB.prepare(
-    `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, preview_disabled, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, text, replyTo, forwardedFrom, Date.now())
+    .bind(id, user.id, text, replyTo, forwardedFrom, previewDisabled ? 1 : 0, Date.now())
     .run();
   const messageId = created.meta.last_row_id;
+  await syncMentions(env, 'message_mentions', 'message_id', messageId, text, user.id, {
+    messageId,
+    onlyUserIds: [conv.user_a, conv.user_b],
+  });
   let attachmentRow = null;
   if (attachment) {
     await env.DB.prepare(
@@ -2579,19 +2676,428 @@ async function unpinMessage(_request, env, { user, params }) {
   return json(200, { pinned: await listPinned(env, message.conversation_id) });
 }
 
+/* ------------------------------------------------------------------ */
+/* Chat pins, search, saved messages, mentions                          */
+/* ------------------------------------------------------------------ */
+
+async function pinChat(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  await env.DB.prepare(
+    `INSERT INTO conversation_pins (user_id, conversation_id, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, conversation_id) DO NOTHING`,
+  ).bind(user.id, id, Date.now()).run();
+  return json(200, { pinned: true });
+}
+
+async function unpinChat(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  await env.DB.prepare('DELETE FROM conversation_pins WHERE user_id = ? AND conversation_id = ?')
+    .bind(user.id, id)
+    .run();
+  return json(200, { pinned: false });
+}
+
+async function searchMessages(_request, env, { user, params, url }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const q = clampText(url.searchParams.get('q'), 100);
+  if (!q) return json(200, { results: [] });
+  const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+  const rows = await env.DB.prepare(
+    `SELECT m.id, m.body, m.created_at, m.sender_id, u.username, u.display_name, u.deleted_at,
+            a.kind AS attachment_kind, a.name AS attachment_name
+       FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       LEFT JOIN message_attachments a ON a.message_id = m.id
+      WHERE m.conversation_id = ?
+        AND (m.body LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\')
+      ORDER BY m.id DESC LIMIT 100`,
+  ).bind(id, like, like).all();
+  return json(200, {
+    results: (rows.results || []).map((row) => ({
+      id: row.id,
+      body: row.body || '',
+      createdAt: row.created_at,
+      attachmentKind: row.attachment_kind || null,
+      attachmentName: row.attachment_name || '',
+      sender: {
+        id: row.sender_id,
+        username: row.username,
+        displayName: row.deleted_at ? '' : row.display_name || row.username,
+        deleted: !!row.deleted_at,
+      },
+    })),
+  });
+}
+
+async function conversationMedia(_request, env, { user, params, url }) {
+  const id = toStringId(params.id);
+  const conv = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
+    .bind(id, user.id, user.id)
+    .first();
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const kind = clampText(url.searchParams.get('kind'), 12);
+  const allowed = new Set(['image', 'video', 'audio', 'voice', 'file']);
+  const rows = await env.DB.prepare(
+    `SELECT m.id, m.body, m.created_at, a.*
+       FROM messages m
+       JOIN message_attachments a ON a.message_id = m.id
+      WHERE m.conversation_id = ?${allowed.has(kind) ? ' AND a.kind = ?' : ''}
+      ORDER BY m.id DESC LIMIT 300`,
+  ).bind(...(allowed.has(kind) ? [id, kind] : [id])).all();
+  return json(200, {
+    items: (rows.results || []).map((row) => ({
+      messageId: row.id,
+      body: row.body || '',
+      createdAt: row.created_at,
+      attachment: attachmentView(row),
+    })),
+  });
+}
+
+function savedItemView(row, attachment) {
+  return {
+    id: row.id,
+    body: row.body || '',
+    forwardedFrom: row.forwarded_from || '',
+    originalCreatedAt: row.original_created_at,
+    savedAt: row.created_at,
+    source: row.source_message_id
+      ? {
+        messageId: row.source_message_id,
+        conversationId: row.source_conversation_id || null,
+        senderId: row.source_sender_id || null,
+        senderName: row.source_sender_name || '',
+      }
+      : null,
+    attachment: attachmentView(attachment),
+  };
+}
+
+async function listSaved(_request, env, { user }) {
+  const rows = await env.DB.prepare('SELECT * FROM saved_items WHERE owner_id = ? ORDER BY id DESC LIMIT 500')
+    .bind(user.id)
+    .all();
+  const ids = (rows.results || []).map((row) => row.id);
+  const attachments = new Map();
+  if (ids.length) {
+    const marks = ids.map(() => '?').join(',');
+    const att = await env.DB.prepare(`SELECT * FROM saved_item_attachments WHERE item_id IN (${marks})`)
+      .bind(...ids)
+      .all();
+    for (const row of att.results || []) attachments.set(row.item_id, row);
+  }
+  return json(200, {
+    items: (rows.results || []).map((row) => savedItemView(row, attachments.get(row.id) || null)),
+  });
+}
+
+async function saveMessage(request, env, { user }) {
+  const body = await readJson(request);
+  const messageId = toStringId(body.messageId);
+  if (!messageId) throw new HttpError(400, 'Unknown message.');
+  const live = await env.DB.prepare(
+    `SELECT m.*, u.username, u.display_name FROM messages m
+       JOIN users u ON u.id = m.sender_id
+       JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.id = ? AND (c.user_a = ? OR c.user_b = ?)`,
+  ).bind(messageId, user.id, user.id).first();
+  let source = live;
+  let conversationId = live ? live.conversation_id : null;
+  if (!source) {
+    source = await env.DB.prepare(
+      `SELECT sm.*, s.owner_id AS archive_owner FROM saved_messages sm
+         JOIN saved_conversations s ON s.id = sm.conversation_id
+        WHERE sm.id = ? AND s.owner_id = ?`,
+    ).bind(messageId, user.id).first();
+    if (source) conversationId = source.conversation_id;
+  }
+  if (!source) throw new HttpError(404, 'That message is not available to save.');
+
+  const existing = await env.DB.prepare(
+    'SELECT id FROM saved_items WHERE owner_id = ? AND source_message_id = ? ORDER BY id DESC LIMIT 1',
+  ).bind(user.id, messageId).first();
+  if (existing) {
+    const row = await env.DB.prepare('SELECT * FROM saved_items WHERE id = ?').bind(existing.id).first();
+    const attachment = await env.DB.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?').bind(existing.id).first();
+    return json(200, { item: savedItemView(row, attachment || null), duplicate: true });
+  }
+
+  const attachment = await env.DB.prepare('SELECT * FROM message_attachments WHERE message_id = ?').bind(messageId).first()
+    || await env.DB.prepare('SELECT * FROM saved_message_attachments WHERE message_id = ?').bind(messageId).first()
+    || null;
+  const senderName = source.display_name || source.username || '';
+  const result = await env.DB.prepare(
+    `INSERT INTO saved_items
+       (owner_id, source_message_id, source_conversation_id, source_sender_id, source_sender_name,
+        body, forwarded_from, original_created_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    user.id, messageId, conversationId, source.sender_id || null, senderName,
+    source.body || '', source.forwarded_from || '', source.created_at || 0, Date.now(),
+  ).run();
+  const itemId = result.meta.last_row_id;
+  if (attachment) {
+    await env.DB.prepare(
+      `INSERT INTO saved_item_attachments
+         (item_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      itemId, attachment.kind, attachment.key, attachment.mime, attachment.name, attachment.size,
+      attachment.width, attachment.height, attachment.duration, attachment.thumb, Date.now(),
+    ).run();
+  }
+  const row = await env.DB.prepare('SELECT * FROM saved_items WHERE id = ?').bind(itemId).first();
+  const attached = await env.DB.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?').bind(itemId).first();
+  return json(201, { item: savedItemView(row, attached || null) });
+}
+
+async function deleteSaved(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT id FROM saved_items WHERE id = ? AND owner_id = ?')
+    .bind(id, user.id)
+    .first();
+  if (!row) throw new HttpError(404, 'That saved item is gone.');
+  const attachments = await env.DB.prepare('SELECT key, thumb FROM saved_item_attachments WHERE item_id = ?')
+    .bind(id)
+    .all();
+  await env.DB.prepare('DELETE FROM saved_items WHERE id = ?').bind(id).run();
+  await purgeUploads(env, (attachments.results || []).flatMap((item) => [item.key, item.thumb]));
+  return json(200, { ok: true });
+}
+
+async function resolveMentions(_request, env, { url }) {
+  const raw = String(url.searchParams.get('names') || '').toLowerCase();
+  const names = [...new Set(raw.split(',').map((name) => name.trim()).filter((name) => /^[a-z0-9_]{3,20}$/.test(name)))].slice(0, 50);
+  if (!names.length) return json(200, { users: [] });
+  return json(200, { users: await usersByMentionNames(env, names) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Link previews (SSRF-guarded, cached)                                */
+/* ------------------------------------------------------------------ */
+
+const PREVIEW_TTL = 7 * 24 * 60 * 60 * 1000;
+const PREVIEW_MAX_BYTES = 200 * 1024;
+const PREVIEW_TIMEOUT = 5000;
+
+function isPrivateIpv4(host) {
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function safePreviewUrl(raw) {
+  let url;
+  try { url = new URL(String(raw)); } catch { return null; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  if (url.port && url.port !== '80' && url.port !== '443') return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host.length > 253) return null;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return null;
+  if (host === 'metadata.google.internal' || host === 'metadata' || host === 'instance-data') return null;
+  if (host.startsWith('[')) {
+    const inner = host.slice(1, -1);
+    if (inner === '::1' || inner === '::' || /^f[cd]/.test(inner) || /^fe[89ab]/.test(inner)) return null;
+  } else if (/^[0-9.]+$/.test(host)) {
+    if (isPrivateIpv4(host)) return null;
+  } else if (/^0x|^[0-9]+$/.test(host)) {
+    return null;
+  }
+  url.hash = '';
+  return url;
+}
+
+function htmlDecode(text) {
+  return String(text || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&nbsp;/gi, ' ');
+}
+const stripTags = (text) => String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+function metaContent(html, patterns) {
+  for (const pattern of patterns) {
+    const match = pattern.exec(html);
+    if (match) {
+      const value = stripTags(htmlDecode(match[1] || match[2] || '')).slice(0, 300);
+      if (value) return value;
+    }
+  }
+  return '';
+}
+
+function parsePreview(html, baseUrl) {
+  const absolute = (value) => {
+    if (!value) return '';
+    try {
+      const url = new URL(htmlDecode(value), baseUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+      return url.href;
+    } catch { return ''; }
+  };
+  const title = metaContent(html, [
+    /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:title["']/i,
+    /<meta[^>]+name=["']twitter:title["'][^>]+content=["']([^"']*)["']/i,
+    /<title[^>]*>([\s\S]*?)<\/title>/i,
+  ]);
+  const description = metaContent(html, [
+    /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:description["']/i,
+    /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+name=["']twitter:description["'][^>]+content=["']([^"']*)["']/i,
+  ]);
+  const siteName = metaContent(html, [
+    /<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:site_name["']/i,
+  ]);
+  const image = absolute(metaContent(html, [
+    /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+    /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']*)["']/i,
+  ]));
+  let favicon = absolute(metaContent(html, [
+    /<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]+href=["']([^"']*)["']/i,
+    /<link[^>]+href=["']([^"']*)["'][^>]+rel=["'][^"']*icon[^"']*["']/i,
+  ]));
+  if (!favicon) {
+    try { favicon = `${new URL(baseUrl).origin}/favicon.ico`; } catch { favicon = ''; }
+  }
+  return { title, description, siteName, image, favicon };
+}
+
+async function readCappedText(response, limit) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    return text.slice(0, limit);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (size < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = value.slice(0, limit - size);
+    chunks.push(chunk);
+    size += chunk.length;
+  }
+  try { await reader.cancel(); } catch { /* already closed */ }
+  const merged = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+  return new TextDecoder('utf-8').decode(merged);
+}
+
+async function fetchPreviewMetadata(startUrl) {
+  let current = startUrl;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PREVIEW_TIMEOUT);
+    let response;
+    try {
+      response = await fetch(current.href, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'user-agent': 'twenty-link-preview (+https://twenty-20.pages.dev)',
+          accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      const next = location ? safePreviewUrl(new URL(location, current).href) : null;
+      if (!next) return null;
+      current = next;
+      continue;
+    }
+    if (!response.ok) return null;
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (!type.includes('text/html') && !type.includes('application/xhtml')) return null;
+    const html = await readCappedText(response, PREVIEW_MAX_BYTES);
+    return { ...parsePreview(html, current.href), finalUrl: current.href };
+  }
+  return null;
+}
+
+async function linkPreview(_request, env, { url }) {
+  const target = safePreviewUrl(url.searchParams.get('url'));
+  if (!target) throw new HttpError(400, 'That link cannot be previewed.');
+  const key = target.href;
+  const cached = await env.DB.prepare('SELECT * FROM link_previews WHERE url_key = ?').bind(key).first();
+  if (cached && Date.now() - Number(cached.fetched_at) < PREVIEW_TTL) {
+    return json(200, {
+      url: cached.url,
+      ok: !!Number(cached.ok),
+      title: cached.title || '',
+      description: cached.description || '',
+      siteName: cached.site_name || '',
+      image: cached.image || '',
+      favicon: cached.favicon || '',
+    });
+  }
+  let meta = null;
+  try { meta = await fetchPreviewMetadata(target); } catch { meta = null; }
+  const record = {
+    url: target.href,
+    ok: meta ? 1 : 0,
+    title: meta ? meta.title : '',
+    description: meta ? meta.description : '',
+    siteName: meta ? meta.siteName : '',
+    image: meta ? meta.image : '',
+    favicon: meta ? meta.favicon : '',
+  };
+  await env.DB.prepare(
+    `INSERT INTO link_previews (url_key, url, ok, title, description, site_name, image, favicon, fetched_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(url_key) DO UPDATE SET
+       url = excluded.url, ok = excluded.ok, title = excluded.title,
+       description = excluded.description, site_name = excluded.site_name,
+       image = excluded.image, favicon = excluded.favicon, fetched_at = excluded.fetched_at`,
+  ).bind(key, record.url, record.ok, record.title, record.description, record.siteName, record.image, record.favicon, Date.now()).run();
+  return json(200, { ...record, ok: !!record.ok });
+}
+
 async function setPrivacy(request, env, { user }) {
   const body = await readJson(request);
   const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
   const typingIndicators = typeof body.typingIndicators === 'boolean'
     ? body.typingIndicators : Number(user.typing_indicators) !== 0;
+  const linkPreviews = typeof body.linkPreviews === 'boolean'
+    ? body.linkPreviews : Number(user.link_previews) !== 0;
+  const mentionNotifications = typeof body.mentionNotifications === 'boolean'
+    ? body.mentionNotifications : Number(user.mention_notifications) !== 0;
   await env.DB.prepare(
     `UPDATE users
-        SET read_receipts = ?, typing_indicators = ?
+        SET read_receipts = ?, typing_indicators = ?, link_previews = ?, mention_notifications = ?
       WHERE id = ?`,
   )
     .bind(
       readReceipts ? 1 : 0,
       typingIndicators ? 1 : 0,
+      linkPreviews ? 1 : 0,
+      mentionNotifications ? 1 : 0,
       user.id,
     )
     .run();
@@ -2621,6 +3127,7 @@ async function uploadReferenced(env, key) {
   const queries = [
     ['SELECT 1 AS x FROM message_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM saved_message_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
+    ['SELECT 1 AS x FROM saved_item_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM posts WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM post_media WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
@@ -2659,6 +3166,8 @@ async function filterUnreferencedUploads(env, keys) {
       `SELECT thumb AS k FROM message_attachments WHERE thumb IN (${marks})`,
       `SELECT key AS k FROM saved_message_attachments WHERE key IN (${marks})`,
       `SELECT thumb AS k FROM saved_message_attachments WHERE thumb IN (${marks})`,
+      `SELECT key AS k FROM saved_item_attachments WHERE key IN (${marks})`,
+      `SELECT thumb AS k FROM saved_item_attachments WHERE thumb IN (${marks})`,
       `SELECT image AS k FROM posts WHERE image IN (${marks})`,
       `SELECT image AS k FROM post_media WHERE image IN (${marks})`,
       `SELECT audio AS k FROM songs WHERE audio IN (${marks})`,
@@ -2704,6 +3213,13 @@ async function editMessage(request, env, { user, params }) {
   await env.DB.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?')
     .bind(text, Date.now(), id)
     .run();
+  const conv = await env.DB.prepare('SELECT user_a, user_b FROM conversations WHERE id = ?')
+    .bind(row.conversation_id)
+    .first();
+  await syncMentions(env, 'message_mentions', 'message_id', id, text, user.id, {
+    messageId: id,
+    onlyUserIds: conv ? [conv.user_a, conv.user_b] : null,
+  });
   const updated = await env.DB.prepare('SELECT * FROM messages WHERE id = ?').bind(id).first();
   const reactions = (await reactionsForMessages(env, [Number(id)], user.id)).get(Number(id)) || emptyReactions();
   const attachment = await env.DB.prepare('SELECT * FROM message_attachments WHERE message_id = ?')
@@ -2718,6 +3234,7 @@ async function deleteMessage(_request, env, { user, params }) {
   if (!row) throw new HttpError(404, 'That message is gone.');
   if (row.sender_id !== user.id) throw new HttpError(403, 'That is not your message.');
   const keys = await attachmentKeysForMessages(env, [Number(id)]);
+  await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id = ?`).bind(Number(id)).run();
   await env.DB.prepare('DELETE FROM messages WHERE id = ?').bind(id).run();
   await cleanupUploads(env, keys);
   await touchConversation(env, row.conversation_id);
@@ -2738,6 +3255,9 @@ async function deleteMessages(request, env, { user }) {
   if (!mine.length) throw new HttpError(403, 'You can only delete your own messages.');
   const ownIds = mine.map((row) => row.id);
   const keys = await attachmentKeysForMessages(env, ownIds);
+  await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id IN (${ownIds.map(() => '?').join(',')})`)
+    .bind(...ownIds)
+    .run();
   await env.DB.prepare(`DELETE FROM messages WHERE id IN (${ownIds.map(() => '?').join(',')})`)
     .bind(...ownIds)
     .run();
@@ -2789,6 +3309,7 @@ async function deleteConversation(_request, env, { user, params }) {
   } catch {
     /* table may not exist on very old databases */
   }
+  await env.DB.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`).bind(id).run();
   await env.DB.prepare('DELETE FROM messages WHERE conversation_id = ?').bind(id).run();
   await purgeUploads(env, keys);
   await env.DB.prepare('DELETE FROM reads WHERE conversation_id = ?').bind(id).run();
@@ -2858,6 +3379,15 @@ const routes = [
   ['POST', /^\/api\/conversations\/(\d+)\/read$/, true, markRead],
   ['POST', /^\/api\/conversations\/(\d+)\/typing$/, true, setTyping],
   ['POST', /^\/api\/conversations\/(\d+)\/pin$/, true, pinMessage],
+  ['POST', /^\/api\/conversations\/(\d+)\/pin-chat$/, true, pinChat],
+  ['DELETE', /^\/api\/conversations\/(\d+)\/pin-chat$/, true, unpinChat],
+  ['GET', /^\/api\/conversations\/(\d+)\/search$/, true, searchMessages],
+  ['GET', /^\/api\/conversations\/(\d+)\/media$/, true, conversationMedia],
+  ['GET', /^\/api\/saved$/, true, listSaved],
+  ['POST', /^\/api\/saved$/, true, saveMessage],
+  ['DELETE', /^\/api\/saved\/(\d+)$/, true, deleteSaved],
+  ['GET', /^\/api\/mentions$/, false, resolveMentions],
+  ['GET', /^\/api\/link-preview$/, true, linkPreview],
   ['POST', /^\/api\/messages\/delete$/, true, deleteMessages],
   ['POST', /^\/api\/messages\/(\d+)\/reaction$/, true, reactToMessage],
   ['DELETE', /^\/api\/messages\/(\d+)\/pin$/, true, unpinMessage],
@@ -2876,6 +3406,11 @@ const PARAM_KEYS = {
   addFriend: ['username'],
   removeFriend: ['username'],
   removeFriendById: ['id'],
+  pinChat: ['id'],
+  unpinChat: ['id'],
+  searchMessages: ['id'],
+  conversationMedia: ['id'],
+  deleteSaved: ['id'],
   listFriends: ['username'],
   muteUser: ['username'],
   unmuteUser: ['username'],

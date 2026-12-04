@@ -83,6 +83,10 @@ function publicUser(row, viewerId) {
         ? true : !!Number(row.read_receipts),
       typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
         ? true : !!Number(row.typing_indicators),
+      linkPreviews: row.link_previews === undefined || row.link_previews === null
+        ? true : !!Number(row.link_previews),
+      mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
+        ? true : !!Number(row.mention_notifications),
     } : {}),
   };
 }
@@ -214,6 +218,7 @@ function postView(row) {
     commentsEnabled: row.comments_enabled === undefined || row.comments_enabled === null
       ? true
       : !!Number(row.comments_enabled),
+    previewDisabled: !!Number(row.preview_disabled || 0),
     author: {
       id: row.user_id,
       username: row.username,
@@ -318,6 +323,71 @@ function listPinned(conversationId) {
         deleted: !!row.deleted_at,
       },
     }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Mentions                                                            */
+/* ------------------------------------------------------------------ */
+
+const MENTION_RE = /(^|[^\w@])@([A-Za-z0-9_]{3,20})/g;
+
+/** Lowercased @names in a piece of text, without matching e-mail addresses. */
+function mentionNames(text) {
+  const source = String(text || '');
+  const names = new Set();
+  MENTION_RE.lastIndex = 0;
+  let match;
+  while ((match = MENTION_RE.exec(source))) names.add(match[2].toLowerCase());
+  return [...names];
+}
+
+function usersByMentionNames(names) {
+  if (!names.length) return [];
+  const marks = names.map(() => '?').join(',');
+  return db
+    .prepare(`SELECT id, username FROM users WHERE deleted_at IS NULL AND username IN (${marks}) COLLATE NOCASE`)
+    .all(...names);
+}
+
+/** Resolved mentions attached to one item (used so the UI can decide links). */
+function mentionsFor(table, column, id) {
+  return db
+    .prepare(
+      `SELECT u.id, u.username FROM ${table} t JOIN users u ON u.id = t.user_id
+        WHERE t.${column} = ? AND u.deleted_at IS NULL ORDER BY u.username`,
+    )
+    .all(id)
+    .map((row) => ({ id: row.id, username: row.username }));
+}
+
+function mentionNotificationsAllowed(targetId, actorId) {
+  const target = db.prepare('SELECT mention_notifications FROM users WHERE id = ?').get(targetId);
+  if (!target || Number(target.mention_notifications) === 0) return false;
+  const muted = db.prepare('SELECT 1 AS x FROM mutes WHERE user_id = ? AND muted_id = ?').get(targetId, actorId);
+  return !muted;
+}
+
+/** Keep resolved mention references and mention notifications in sync with a
+ *  piece of text. Re-running replaces the item's references, so edits and
+ *  duplicate requests never create duplicate notifications. */
+function syncMentions(table, column, targetId, text, actorId, {
+  notifyMention = true, postId = null, commentId = null, messageId = null, onlyUserIds = null,
+} = {}) {
+  if (table) {
+    db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(targetId);
+    const insert = db.prepare(`INSERT OR IGNORE INTO ${table} (${column}, user_id) VALUES (?, ?)`);
+    for (const row of usersByMentionNames(mentionNames(text))) insert.run(targetId, row.id);
+  }
+  if (!notifyMention) return;
+  if (postId) db.prepare(`DELETE FROM notifications WHERE type = 'mention' AND post_id = ?`).run(postId);
+  if (commentId) db.prepare(`DELETE FROM notifications WHERE type = 'mention' AND comment_id = ?`).run(commentId);
+  if (messageId) db.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id = ?`).run(messageId);
+  for (const row of usersByMentionNames(mentionNames(text))) {
+    if (row.id === actorId) continue;
+    if (onlyUserIds && !onlyUserIds.includes(row.id)) continue;
+    if (!mentionNotificationsAllowed(row.id, actorId)) continue;
+    notify(row.id, actorId, 'mention', { postId, commentId, messageId, body: text });
+  }
 }
 
 const POST_SELECT = `
@@ -599,6 +669,7 @@ const messageView = (row, viewerId, reactions = emptyReactions(), attachment = n
   replyToId: row.reply_to_id || null,
   editedAt: row.edited_at || null,
   forwardedFrom: row.forwarded_from || '',
+  previewDisabled: !!Number(row.preview_disabled || 0),
   createdAt: row.created_at,
   mine: row.sender_id === viewerId,
   reactions,
@@ -948,6 +1019,12 @@ function collectUserUploadKeys(userId) {
         JOIN saved_conversations s ON s.id = m.conversation_id
        WHERE s.owner_id = ?`,
     )
+    .all(userId)) {
+    add(row.key);
+    add(row.thumb);
+  }
+  for (const row of db
+    .prepare('SELECT key, thumb FROM saved_item_attachments WHERE item_id IN (SELECT id FROM saved_items WHERE owner_id = ?)')
     .all(userId)) {
     add(row.key);
     add(row.thumb);
@@ -1452,10 +1529,12 @@ function listMutes(_req, res, { user }) {
 
 const NOTIF_SELECT = `
   SELECT n.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-         p.image AS post_image, p.caption AS post_caption
+         p.image AS post_image, p.caption AS post_caption,
+         m.conversation_id AS message_conversation_id
   FROM notifications n
   JOIN users u ON u.id = n.actor_id
   LEFT JOIN posts p ON p.id = n.post_id
+  LEFT JOIN messages m ON m.id = n.message_id
 `;
 
 function notificationView(row) {
@@ -1466,6 +1545,9 @@ function notificationView(row) {
     read: !!row.read_at,
     body: row.body || '',
     post: row.post_id ? { id: row.post_id, image: mediaUrl(row.post_image), caption: row.post_caption || '' } : null,
+    message: row.message_id
+      ? { id: row.message_id, conversationId: row.message_conversation_id || null }
+      : null,
     actor: {
       id: row.actor_id,
       username: row.username,
@@ -1479,14 +1561,14 @@ function notificationView(row) {
 }
 
 /** Record an activity for someone and, on the dev server, push it live. */
-function notify(userId, actorId, type, { postId = null, commentId = null, body = null } = {}) {
+function notify(userId, actorId, type, { postId = null, commentId = null, messageId = null, body = null } = {}) {
   if (!userId || !actorId || userId === actorId) return;
   const result = db
     .prepare(
-      `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, body, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, message_id, body, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(userId, actorId, type, postId, commentId, body, now());
+    .run(userId, actorId, type, postId, commentId, messageId, body, now());
   const row = db.prepare(`${NOTIF_SELECT} WHERE n.id = ?`).get(Number(result.lastInsertRowid));
   sse.sendTo(userId, 'notification', { notification: notificationView(row) });
 }
@@ -1629,11 +1711,13 @@ async function createPost(req, res, { user }) {
   let dims = [];
   let crops = [];
   let coverIndex = 0;
+  let previewDisabled = false;
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image, caption is required.
     const body = await readJson(req);
     caption = clampText(body.caption ?? body.note ?? body.body, 280);
+    previewDisabled = !!body.previewDisabled;
     if (!caption) throw new HttpError(400, 'A note cannot be empty.');
   } else if (contentType.includes('multipart/form-data')) {
     const raw = await readBody(req, 30 * 1024 * 1024);
@@ -1677,6 +1761,7 @@ async function createPost(req, res, { user }) {
       const index = Number(parsed.fields.coverIndex);
       if (Number.isInteger(index) && index >= 0) coverIndex = index;
     }
+    previewDisabled = String(parsed.fields.previewDisabled) === 'true';
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -1696,9 +1781,10 @@ async function createPost(req, res, { user }) {
   let id;
   try {
     const result = db
-      .prepare('INSERT INTO posts (user_id, image, width, height, image_crop, caption, comments_enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)')
-      .run(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, createdAt);
+      .prepare('INSERT INTO posts (user_id, image, width, height, image_crop, caption, comments_enabled, preview_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+      .run(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, previewDisabled ? 1 : 0, createdAt);
     id = Number(result.lastInsertRowid);
+    syncMentions('post_mentions', 'post_id', id, caption, user.id, { postId: id });
     const insertMedia = db.prepare(
       'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
@@ -1764,6 +1850,7 @@ async function updatePost(req, res, { user, params }) {
   let mediaOrder = null;
   let mediaCrops = null;
   let imageCropSet = false;
+  let previewDisabled = !!Number(row.preview_disabled || 0);
 
   const applyPresentation = (fields) => {
     if (fields.imageCrop !== undefined) {
@@ -1812,10 +1899,12 @@ async function updatePost(req, res, { user, params }) {
       height = Number(fields.height) || null;
     }
     if (fields.caption !== undefined) caption = clampText(fields.caption, 500);
+    if (fields.previewDisabled !== undefined) previewDisabled = String(fields.previewDisabled) === 'true';
     applyPresentation(fields);
   } else {
     const body = await readJson(req);
     if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
+    if (body.previewDisabled !== undefined) previewDisabled = !!body.previewDisabled;
     applyPresentation(body);
   }
 
@@ -1857,8 +1946,9 @@ async function updatePost(req, res, { user, params }) {
     db.prepare('UPDATE post_media SET crop = ? WHERE id = ? AND post_id = ?').run(imageCrop, media[0].id, id);
   }
 
-  db.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ? WHERE id = ?')
-    .run(image, width, height, imageCrop, coverMediaId, coverCrop, caption, id);
+  db.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, preview_disabled = ? WHERE id = ?')
+    .run(image, width, height, imageCrop, coverMediaId, coverCrop, caption, previewDisabled ? 1 : 0, id);
+  syncMentions('post_mentions', 'post_id', id, caption, user.id, { postId: id });
 
   if (replaced) {
     const oldKeys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
@@ -1953,6 +2043,7 @@ async function addComment(req, res, { user, params }) {
     .prepare('INSERT INTO comments (post_id, user_id, parent_id, root_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, user.id, parentId, rootId, text, now());
   const commentId = Number(result.lastInsertRowid);
+  syncMentions('comment_mentions', 'comment_id', commentId, text, user.id, { commentId });
 
   const parent = parentId
     ? db.prepare('SELECT user_id FROM comments WHERE id = ?').get(parentId)
@@ -2044,10 +2135,17 @@ function listConversations(_req, res, { user }) {
   const savedRows = db
     .prepare(`${SAVED_CONV_SELECT} WHERE s.owner_id = ? ORDER BY s.last_message_at DESC`)
     .all(user.id);
+  const pinned = new Set(
+    db.prepare('SELECT conversation_id FROM conversation_pins WHERE user_id = ?').all(user.id)
+      .map((row) => Number(row.conversation_id)),
+  );
   const conversations = [
-    ...rows.map((r) => conversationView(r, user.id)),
-    ...savedRows.map((r) => savedConversationView(r, user.id)),
-  ].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    ...rows.map((r) => ({ ...conversationView(r, user.id), pinned: pinned.has(Number(r.id)) })),
+    ...savedRows.map((r) => ({ ...savedConversationView(r, user.id), pinned: false })),
+  ].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+  });
   json(res, 200, { conversations });
 }
 
@@ -2140,6 +2238,7 @@ async function sendMessage(req, res, { user, params }) {
   if (body.attachment && !attachment) throw new HttpError(400, 'That attachment is no longer available.');
   if (!text && !attachment) throw new HttpError(400, 'A message cannot be empty.');
   const forwardedFrom = clampText(body.forwardedFrom, 60);
+  const previewDisabled = !!body.previewDisabled;
   let replyTo = null;
   const replyToId = toStringId(body.replyTo);
   if (replyToId) {
@@ -2148,11 +2247,15 @@ async function sendMessage(req, res, { user, params }) {
   }
   const result = db
     .prepare(
-      `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (conversation_id, sender_id, body, reply_to_id, forwarded_from, preview_disabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(id, user.id, text, replyTo, forwardedFrom, now());
+    .run(id, user.id, text, replyTo, forwardedFrom, previewDisabled ? 1 : 0, now());
   const messageId = Number(result.lastInsertRowid);
+  syncMentions('message_mentions', 'message_id', messageId, text, user.id, {
+    messageId,
+    onlyUserIds: [conv.user_a, conv.user_b],
+  });
   let attachmentRow = null;
   if (attachment) {
     db.prepare(
@@ -2390,18 +2493,445 @@ function unpinMessage(req, res, { user, params }) {
   json(res, 200, { pinned: listPinned(message.conversation_id) });
 }
 
+/* ------------------------------------------------------------------ */
+/* Chat organization: pinned chats                                     */
+/* ------------------------------------------------------------------ */
+
+function pinChat(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const conv = db.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)').get(id, user.id, user.id);
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  db.prepare(
+    `INSERT INTO conversation_pins (user_id, conversation_id, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, conversation_id) DO NOTHING`,
+  ).run(user.id, id, now());
+  json(res, 200, { pinned: true });
+}
+
+function unpinChat(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  db.prepare('DELETE FROM conversation_pins WHERE user_id = ? AND conversation_id = ?').run(user.id, id);
+  json(res, 200, { pinned: false });
+}
+
+/* ------------------------------------------------------------------ */
+/* Search inside one conversation                                      */
+/* ------------------------------------------------------------------ */
+
+function searchMessages(_req, res, { user, params, url }) {
+  const id = toStringId(params.id);
+  const conv = db.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)').get(id, user.id, user.id);
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const q = clampText(url.searchParams.get('q'), 100);
+  if (!q) return json(res, 200, { results: [] });
+  // Escape LIKE wildcards so a query is always a literal substring.
+  const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.body, m.created_at, m.sender_id, u.username, u.display_name, u.deleted_at,
+              a.kind AS attachment_kind, a.name AS attachment_name
+         FROM messages m
+         JOIN users u ON u.id = m.sender_id
+         LEFT JOIN message_attachments a ON a.message_id = m.id
+        WHERE m.conversation_id = ?
+          AND (m.body LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\')
+        ORDER BY m.id DESC LIMIT 100`,
+    )
+    .all(id, like, like);
+  json(res, 200, {
+    results: rows.map((row) => ({
+      id: row.id,
+      body: row.body || '',
+      createdAt: row.created_at,
+      attachmentKind: row.attachment_kind || null,
+      attachmentName: row.attachment_name || '',
+      sender: {
+        id: row.sender_id,
+        username: row.username,
+        displayName: row.deleted_at ? '' : row.display_name || row.username,
+        deleted: !!row.deleted_at,
+      },
+    })),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Media gallery for one conversation                                  */
+/* ------------------------------------------------------------------ */
+
+function conversationMedia(_req, res, { user, params, url }) {
+  const id = toStringId(params.id);
+  const conv = db.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)').get(id, user.id, user.id);
+  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  const kind = clampText(url.searchParams.get('kind'), 12);
+  const allowed = new Set(['image', 'video', 'audio', 'voice', 'file']);
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.body, m.created_at, a.*
+         FROM messages m
+         JOIN message_attachments a ON a.message_id = m.id
+        WHERE m.conversation_id = ?${allowed.has(kind) ? ' AND a.kind = ?' : ''}
+        ORDER BY m.id DESC LIMIT 300`,
+    )
+    .all(...(allowed.has(kind) ? [id, kind] : [id]));
+  json(res, 200, {
+    items: rows.map((row) => ({
+      messageId: row.id,
+      body: row.body || '',
+      createdAt: row.created_at,
+      attachment: attachmentView(row),
+    })),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Saved Messages (private to the owner)                               */
+/* ------------------------------------------------------------------ */
+
+function savedItemView(row, attachment) {
+  return {
+    id: row.id,
+    body: row.body || '',
+    forwardedFrom: row.forwarded_from || '',
+    originalCreatedAt: row.original_created_at,
+    savedAt: row.created_at,
+    source: row.source_message_id
+      ? {
+        messageId: row.source_message_id,
+        conversationId: row.source_conversation_id || null,
+        senderId: row.source_sender_id || null,
+        senderName: row.source_sender_name || '',
+      }
+      : null,
+    attachment: attachmentView(attachment),
+  };
+}
+
+function listSaved(_req, res, { user }) {
+  const rows = db.prepare('SELECT * FROM saved_items WHERE owner_id = ? ORDER BY id DESC LIMIT 500').all(user.id);
+  const ids = rows.map((row) => row.id);
+  const attachments = new Map();
+  if (ids.length) {
+    const marks = ids.map(() => '?').join(',');
+    for (const row of db.prepare(`SELECT * FROM saved_item_attachments WHERE item_id IN (${marks})`).all(...ids)) {
+      attachments.set(row.item_id, row);
+    }
+  }
+  json(res, 200, { items: rows.map((row) => savedItemView(row, attachments.get(row.id) || null)) });
+}
+
+async function saveMessage(req, res, { user }) {
+  const body = await readJson(req);
+  const messageId = toStringId(body.messageId);
+  if (!messageId) throw new HttpError(400, 'Unknown message.');
+  // The viewer must be a participant of the live conversation (or own the
+  // archived thread) before a message can be saved.
+  const live = db
+    .prepare(
+      `SELECT m.*, u.username, u.display_name FROM messages m
+         JOIN users u ON u.id = m.sender_id
+         JOIN conversations c ON c.id = m.conversation_id
+        WHERE m.id = ? AND (c.user_a = ? OR c.user_b = ?)`,
+    )
+    .get(messageId, user.id, user.id);
+  let source = live;
+  let conversationId = null;
+  if (live) conversationId = live.conversation_id;
+  if (!source) {
+    source = db
+      .prepare(
+        `SELECT sm.*, s.owner_id AS archive_owner FROM saved_messages sm
+           JOIN saved_conversations s ON s.id = sm.conversation_id
+          WHERE sm.id = ? AND s.owner_id = ?`,
+      )
+      .get(messageId, user.id);
+    if (source) conversationId = source.conversation_id;
+  }
+  if (!source) throw new HttpError(404, 'That message is not available to save.');
+
+  const existing = db
+    .prepare('SELECT id FROM saved_items WHERE owner_id = ? AND source_message_id = ? ORDER BY id DESC LIMIT 1')
+    .get(user.id, messageId);
+  if (existing) {
+    const row = db.prepare('SELECT * FROM saved_items WHERE id = ?').get(existing.id);
+    const attachment = db.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?').get(existing.id) || null;
+    return json(res, 200, { item: savedItemView(row, attachment), duplicate: true });
+  }
+
+  const attachment = db.prepare('SELECT * FROM message_attachments WHERE message_id = ?').get(messageId)
+    || db.prepare('SELECT * FROM saved_message_attachments WHERE message_id = ?').get(messageId)
+    || null;
+  const senderName = source.display_name || source.username || '';
+  const result = db
+    .prepare(
+      `INSERT INTO saved_items
+         (owner_id, source_message_id, source_conversation_id, source_sender_id, source_sender_name,
+          body, forwarded_from, original_created_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      user.id, messageId, conversationId, source.sender_id || null, senderName,
+      source.body || '', source.forwarded_from || '', source.created_at || 0, now(),
+    );
+  const itemId = Number(result.lastInsertRowid);
+  if (attachment) {
+    db.prepare(
+      `INSERT INTO saved_item_attachments
+         (item_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      itemId, attachment.kind, attachment.key, attachment.mime, attachment.name, attachment.size,
+      attachment.width, attachment.height, attachment.duration, attachment.thumb, now(),
+    );
+  }
+  const row = db.prepare('SELECT * FROM saved_items WHERE id = ?').get(itemId);
+  const attached = db.prepare('SELECT * FROM saved_item_attachments WHERE item_id = ?').get(itemId) || null;
+  json(res, 201, { item: savedItemView(row, attached) });
+}
+
+function deleteSaved(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT id FROM saved_items WHERE id = ? AND owner_id = ?').get(id, user.id);
+  if (!row) throw new HttpError(404, 'That saved item is gone.');
+  const attachments = db.prepare('SELECT key, thumb FROM saved_item_attachments WHERE item_id = ?').all(id);
+  db.prepare('DELETE FROM saved_items WHERE id = ?').run(id);
+  cleanupUploads(attachments.flatMap((item) => [item.key, item.thumb]));
+  json(res, 200, { ok: true });
+}
+
+/* ------------------------------------------------------------------ */
+/* Mention resolution (public usernames only)                          */
+/* ------------------------------------------------------------------ */
+
+function resolveMentions(_req, res, { url }) {
+  const raw = String(url.searchParams.get('names') || '').toLowerCase();
+  const names = [...new Set(raw.split(',').map((name) => name.trim()).filter((name) => /^[a-z0-9_]{3,20}$/.test(name)))].slice(0, 50);
+  if (!names.length) return json(res, 200, { users: [] });
+  json(res, 200, { users: usersByMentionNames(names) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Link previews (SSRF-guarded, cached)                                */
+/* ------------------------------------------------------------------ */
+
+const PREVIEW_TTL = 7 * 24 * 60 * 60 * 1000;
+const PREVIEW_MAX_BYTES = 200 * 1024;
+const PREVIEW_TIMEOUT = 5000;
+
+function isPrivateIpv4(host) {
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+function safePreviewUrl(raw) {
+  let url;
+  try { url = new URL(String(raw)); } catch { return null; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username || url.password) return null;
+  if (url.port && url.port !== '80' && url.port !== '443') return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host.length > 253) return null;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return null;
+  if (host === 'metadata.google.internal' || host === 'metadata' || host === 'instance-data') return null;
+  // IPv6 literals arrive bracketed; reject loopback/link-local/unique-local.
+  if (host.startsWith('[')) {
+    const inner = host.slice(1, -1);
+    if (inner === '::1' || inner === '::' || /^f[cd]/.test(inner) || /^fe[89ab]/.test(inner)) return null;
+  } else if (/^[0-9.]+$/.test(host)) {
+    if (isPrivateIpv4(host)) return null;
+  } else if (/^0x|^[0-9]+$/.test(host)) {
+    return null; // numeric/hex host forms are ambiguous; refuse.
+  }
+  url.hash = '';
+  return url;
+}
+
+function htmlDecode(text) {
+  return String(text || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&nbsp;/gi, ' ');
+}
+const stripTags = (text) => String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+function metaContent(html, patterns) {
+  for (const pattern of patterns) {
+    const match = pattern.exec(html);
+    if (match) {
+      const value = stripTags(htmlDecode(match[1] || match[2] || '')).slice(0, 300);
+      if (value) return value;
+    }
+  }
+  return '';
+}
+
+function parsePreview(html, baseUrl) {
+  const absolute = (value) => {
+    if (!value) return '';
+    try {
+      const url = new URL(htmlDecode(value), baseUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+      return url.href;
+    } catch { return ''; }
+  };
+  const title = metaContent(html, [
+    /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:title["']/i,
+    /<meta[^>]+name=["']twitter:title["'][^>]+content=["']([^"']*)["']/i,
+    /<title[^>]*>([\s\S]*?)<\/title>/i,
+  ]);
+  const description = metaContent(html, [
+    /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:description["']/i,
+    /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+name=["']twitter:description["'][^>]+content=["']([^"']*)["']/i,
+  ]);
+  const siteName = metaContent(html, [
+    /<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:site_name["']/i,
+  ]);
+  const image = absolute(metaContent(html, [
+    /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']*)["']/i,
+    /<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:image(?::secure_url)?["']/i,
+    /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']*)["']/i,
+  ]));
+  let favicon = absolute(metaContent(html, [
+    /<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]+href=["']([^"']*)["']/i,
+    /<link[^>]+href=["']([^"']*)["'][^>]+rel=["'][^"']*icon[^"']*["']/i,
+  ]));
+  if (!favicon) {
+    try { favicon = `${new URL(baseUrl).origin}/favicon.ico`; } catch { favicon = ''; }
+  }
+  return { title, description, siteName, image, favicon };
+}
+
+async function readCappedText(response, limit) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    return text.slice(0, limit);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (size < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const chunk = value.slice(0, limit - size);
+    chunks.push(chunk);
+    size += chunk.length;
+  }
+  try { await reader.cancel(); } catch { /* already closed */ }
+  const merged = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+  return new TextDecoder('utf-8').decode(merged);
+}
+
+async function fetchPreviewMetadata(startUrl) {
+  let current = startUrl;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PREVIEW_TIMEOUT);
+    let response;
+    try {
+      response = await fetch(current.href, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'user-agent': 'twenty-link-preview (+https://twenty-20.pages.dev)',
+          accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      const next = location ? safePreviewUrl(new URL(location, current).href) : null;
+      if (!next) return null;
+      current = next;
+      continue;
+    }
+    if (!response.ok) return null;
+    const type = (response.headers.get('content-type') || '').toLowerCase();
+    if (!type.includes('text/html') && !type.includes('application/xhtml')) return null;
+    const html = await readCappedText(response, PREVIEW_MAX_BYTES);
+    return { ...parsePreview(html, current.href), finalUrl: current.href };
+  }
+  return null;
+}
+
+async function linkPreview(_req, res, { url }) {
+  const target = safePreviewUrl(url.searchParams.get('url'));
+  if (!target) throw new HttpError(400, 'That link cannot be previewed.');
+  const key = target.href;
+  const cached = db.prepare('SELECT * FROM link_previews WHERE url_key = ?').get(key);
+  if (cached && now() - Number(cached.fetched_at) < PREVIEW_TTL) {
+    return json(res, 200, {
+      url: cached.url,
+      ok: !!Number(cached.ok),
+      title: cached.title || '',
+      description: cached.description || '',
+      siteName: cached.site_name || '',
+      image: cached.image || '',
+      favicon: cached.favicon || '',
+    });
+  }
+  let meta = null;
+  try {
+    meta = await fetchPreviewMetadata(target);
+  } catch {
+    meta = null;
+  }
+  const record = {
+    url: target.href,
+    ok: meta ? 1 : 0,
+    title: meta ? meta.title : '',
+    description: meta ? meta.description : '',
+    siteName: meta ? meta.siteName : '',
+    image: meta ? meta.image : '',
+    favicon: meta ? meta.favicon : '',
+  };
+  db.prepare(
+    `INSERT INTO link_previews (url_key, url, ok, title, description, site_name, image, favicon, fetched_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(url_key) DO UPDATE SET
+       url = excluded.url, ok = excluded.ok, title = excluded.title,
+       description = excluded.description, site_name = excluded.site_name,
+       image = excluded.image, favicon = excluded.favicon, fetched_at = excluded.fetched_at`,
+  ).run(key, record.url, record.ok, record.title, record.description, record.siteName, record.image, record.favicon, now());
+  json(res, 200, { ...record, ok: !!record.ok });
+}
+
 async function setPrivacy(req, res, { user }) {
   const body = await readJson(req);
   const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
   const typingIndicators = typeof body.typingIndicators === 'boolean'
     ? body.typingIndicators : Number(user.typing_indicators) !== 0;
+  const linkPreviews = typeof body.linkPreviews === 'boolean'
+    ? body.linkPreviews : Number(user.link_previews) !== 0;
+  const mentionNotifications = typeof body.mentionNotifications === 'boolean'
+    ? body.mentionNotifications : Number(user.mention_notifications) !== 0;
   db.prepare(
     `UPDATE users
-        SET read_receipts = ?, typing_indicators = ?
+        SET read_receipts = ?, typing_indicators = ?, link_previews = ?, mention_notifications = ?
       WHERE id = ?`,
   ).run(
     readReceipts ? 1 : 0,
     typingIndicators ? 1 : 0,
+    linkPreviews ? 1 : 0,
+    mentionNotifications ? 1 : 0,
     user.id,
   );
   if (!typingIndicators) db.prepare('DELETE FROM typing WHERE user_id = ?').run(user.id);
@@ -2417,6 +2947,11 @@ async function editMessage(req, res, { user, params }) {
   const text = clampText(body.body, 2000);
   if (!text) throw new HttpError(400, 'A message cannot be empty.');
   db.prepare('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?').run(text, now(), id);
+  const conv = db.prepare('SELECT user_a, user_b FROM conversations WHERE id = ?').get(row.conversation_id);
+  syncMentions('message_mentions', 'message_id', id, text, user.id, {
+    messageId: id,
+    onlyUserIds: conv ? [conv.user_a, conv.user_b] : null,
+  });
   const reactions = reactionsForMessages([Number(id)], user.id).get(Number(id)) || emptyReactions();
   const attachment = db.prepare('SELECT * FROM message_attachments WHERE message_id = ?').get(id) || null;
   json(res, 200, {
@@ -2446,6 +2981,7 @@ function uploadReferenced(key) {
   const checks = [
     ['SELECT 1 FROM message_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
     ['SELECT 1 FROM saved_message_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
+    ['SELECT 1 FROM saved_item_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
     ['SELECT 1 FROM posts WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 FROM post_media WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
@@ -2472,6 +3008,7 @@ function deleteMessage(req, res, { user, params }) {
   if (row.sender_id !== user.id) throw new HttpError(403, 'That is not your message.');
   const keys = attachmentKeysForMessages([Number(id)]);
   db.prepare('DELETE FROM messages WHERE id = ?').run(id);
+  db.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id = ?`).run(Number(id));
   cleanupUploads(keys);
   touchConversation(row.conversation_id);
   json(res, 200, { ok: true });
@@ -2490,6 +3027,7 @@ async function deleteMessages(req, res, { user }) {
   const ownIds = mine.map((row) => row.id);
   const keys = attachmentKeysForMessages(ownIds);
   db.prepare(`DELETE FROM messages WHERE id IN (${ownIds.map(() => '?').join(',')})`).run(...ownIds);
+  db.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id IN (${ownIds.map(() => '?').join(',')})`).run(...ownIds);
   cleanupUploads(keys);
   for (const conversationId of new Set(mine.map((row) => row.conversation_id))) touchConversation(conversationId);
   json(res, 200, { deleted: ownIds });
@@ -2526,6 +3064,7 @@ function deleteConversation(req, res, { user, params }) {
        WHERE m.conversation_id = ?`,
     )
     .all(id);
+  db.prepare(`DELETE FROM notifications WHERE type = 'mention' AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`).run(id);
   db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
   cleanupUploads(attachments.flatMap((row) => [row.key, row.thumb]));
   db.prepare('DELETE FROM reads WHERE conversation_id = ?').run(id);
@@ -2591,6 +3130,15 @@ const routes = [
   ['POST', /^\/api\/conversations\/(\d+)\/read$/, true, markRead],
   ['POST', /^\/api\/conversations\/(\d+)\/typing$/, true, setTyping],
   ['POST', /^\/api\/conversations\/(\d+)\/pin$/, true, pinMessage],
+  ['POST', /^\/api\/conversations\/(\d+)\/pin-chat$/, true, pinChat],
+  ['DELETE', /^\/api\/conversations\/(\d+)\/pin-chat$/, true, unpinChat],
+  ['GET', /^\/api\/conversations\/(\d+)\/search$/, true, searchMessages],
+  ['GET', /^\/api\/conversations\/(\d+)\/media$/, true, conversationMedia],
+  ['GET', /^\/api\/saved$/, true, listSaved],
+  ['POST', /^\/api\/saved$/, true, saveMessage],
+  ['DELETE', /^\/api\/saved\/(\d+)$/, true, deleteSaved],
+  ['GET', /^\/api\/mentions$/, false, resolveMentions],
+  ['GET', /^\/api\/link-preview$/, true, linkPreview],
   ['POST', /^\/api\/messages\/delete$/, true, deleteMessages],
   ['POST', /^\/api\/messages\/(\d+)\/reaction$/, true, reactToMessage],
   ['DELETE', /^\/api\/messages\/(\d+)\/pin$/, true, unpinMessage],
@@ -2609,6 +3157,11 @@ const PARAM_KEYS = {
   addFriend: ['username'],
   removeFriend: ['username'],
   removeFriendById: ['id'],
+  pinChat: ['id'],
+  unpinChat: ['id'],
+  searchMessages: ['id'],
+  conversationMedia: ['id'],
+  deleteSaved: ['id'],
   listFriends: ['username'],
   muteUser: ['username'],
   unmuteUser: ['username'],

@@ -48,6 +48,10 @@ export async function renderCreate(mount) {
   });
 
   const caption = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '500', placeholder: t('create.captionPlaceholder') });
+  let previewDisabled = false;
+  const photoPreviewToggle = el('input', { type: 'checkbox', id: 'photo-preview-toggle' });
+  const photoPreviewLabel = el('label', { class: 'hint preview-toggle', for: 'photo-preview-toggle' },
+    photoPreviewToggle, el('span', { text: t('create.disablePreview') }));
   const photoShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button', disabled: true }, icon('send', 'sm'), t('create.share'));
   const photoCancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
   photoCancelBtn.addEventListener('click', () => {
@@ -87,6 +91,17 @@ export async function renderCreate(mount) {
 
   /* ---- note mode ---- */
   const noteInput = el('textarea', { class: 'note-input content-input', dir: 'auto', maxlength: '280', placeholder: t('create.notePlaceholder') });
+  const notePreviewToggle = el('input', { type: 'checkbox', id: 'note-preview-toggle' });
+  const notePreviewLabel = el('label', { class: 'hint preview-toggle', for: 'note-preview-toggle' },
+    notePreviewToggle, el('span', { text: t('create.disablePreview') }));
+  photoPreviewToggle.addEventListener('change', () => {
+    previewDisabled = photoPreviewToggle.checked;
+    notePreviewToggle.checked = previewDisabled;
+  });
+  notePreviewToggle.addEventListener('change', () => {
+    previewDisabled = notePreviewToggle.checked;
+    photoPreviewToggle.checked = previewDisabled;
+  });
   const noteCount = el('span', { class: 'note-count' });
   const noteError = el('div');
   const noteShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button', disabled: true }, icon('send', 'sm'), t('action.post'));
@@ -166,6 +181,7 @@ export async function renderCreate(mount) {
       el('div', { class: 'field mt' },
         el('label', { text: t('create.caption') }),
         caption,
+        photoPreviewLabel,
       ),
       errorBox,
       progressWrap,
@@ -385,6 +401,7 @@ export async function renderCreate(mount) {
       for (const item of selected) form.append('images', item.blob, uploadName(item));
     }
     form.append('caption', caption.value);
+    form.append('previewDisabled', String(previewDisabled));
     form.append('dims', JSON.stringify(selected.map((item) => ({
       width: item.width || null,
       height: item.height || null,
@@ -420,6 +437,7 @@ export async function renderCreate(mount) {
         el('label', { text: t('create.note') }),
         noteInput,
         noteCount,
+        notePreviewLabel,
       ),
       noteError,
       el('div', { class: 'note-foot' },
@@ -442,7 +460,7 @@ export async function renderCreate(mount) {
     clear(noteShareBtn);
     noteShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
     try {
-      await api.createNote(text);
+      await api.createNote(text, previewDisabled);
       toast(t('create.notePosted'), 'success');
       noteInput.value = '';
       syncNote();

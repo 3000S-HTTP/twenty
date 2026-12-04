@@ -33,7 +33,7 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
    "What's new" popup once, on the next visit. "7" was the local label for the
    same release now published as 6.7; treat it as already seen so the relabel
    never re-opens the popup for existing visitors. */
-const APP_VERSION = '6.7';
+const APP_VERSION = '6.8';
 const LEGACY_SEEN_VERSIONS = new Set(['7']);
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
@@ -243,17 +243,15 @@ function maybeShowWhatsNew() {
     box.appendChild(el('div', { class: 'modal-head' },
       el('h2', {}, icon('sparkle', 'sm'), ' ', t('whatsNew.title')),
     ));
-    box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead') }));
+    box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead68') }));
     const items = [
-      ['image', t('whatsNew.media1')],
-      ['mic', t('whatsNew.media2')],
-      ['camera', t('whatsNew.media3')],
-      ['play', t('whatsNew.media4')],
-      ['file', t('whatsNew.media5')],
-      ['sparkle', t('whatsNew.media6')],
-      ['share', t('whatsNew.media7')],
-      ['theme', t('whatsNew.media8')],
-      ['video', t('whatsNew.media9')],
+      ['bookmark', t('whatsNew.v68_1')],
+      ['link', t('whatsNew.v68_2')],
+      ['people', t('whatsNew.v68_3')],
+      ['search', t('whatsNew.v68_4')],
+      ['pin', t('whatsNew.v68_5')],
+      ['select', t('whatsNew.v68_6')],
+      ['music', t('whatsNew.v68_7')],
     ];
     box.appendChild(el('ul', { class: 'whatsnew-list' },
       ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),

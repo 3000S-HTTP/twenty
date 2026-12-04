@@ -6,6 +6,7 @@ import { t, formatNumber } from './i18n.js';
 import { getReaction, reactionIcon, reactionFills } from './reactions.js';
 import { applyCrop, croppedImg } from './crop.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
+import { renderRichText, linkPreviewCard, firstUrl } from './rich.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -790,11 +791,13 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
       ? carouselViewer(post, slides)
       : el('a', { class: 'post-media', href: `#/p/${post.id}`, 'aria-label': t('card.open') }, mediaImg);
 
-  const noteTextEl = isNote ? el('p', { class: 'note-text', text: post.caption }) : null;
+  const noteTextEl = isNote ? el('p', { class: 'note-text' }, renderRichText(post.caption)) : null;
+  const noteUrl = isNote && !post.previewDisabled && state.user?.linkPreviews !== false ? firstUrl(post.caption) : null;
   const note = isNote
     ? el('div', { class: 'post-note' },
         el('div', { class: 'note-label' }, icon('pencil', 'sm'), t('note.label')),
         noteTextEl,
+        noteUrl ? linkPreviewCard(noteUrl) : null,
       )
     : null;
 
@@ -807,8 +810,12 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
       captionSlot.appendChild(el('p', { class: 'post-caption' },
         el('a', { class: 'caption-user', href: `#/u/${encodeURIComponent(post.author.username)}`, text: post.author.username }),
         ' ',
-        el('span', { class: 'caption-text', dir: 'auto', text: post.caption }),
+        el('span', { class: 'caption-text', dir: 'auto' }, renderRichText(post.caption)),
       ));
+      if (!post.previewDisabled && state.user?.linkPreviews !== false) {
+        const url = firstUrl(post.caption);
+        if (url) captionSlot.appendChild(linkPreviewCard(url));
+      }
     }
   }
   paintCaption();

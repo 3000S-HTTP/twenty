@@ -7,6 +7,7 @@ import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
+import { compressAudio, probeMedia, formatBytes, CompressionError } from '../media.js';
 import { applyCrop } from '../crop.js';
 import { t, formatNumber } from '../i18n.js';
 
@@ -552,17 +553,67 @@ function openSongUpload(reload, replacing = false) {
   const audioInput = el('input', { type: 'file', accept: fileAccept, class: 'song-file', id: 'song-audio-input' });
   const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'song-file', id: 'song-cover-input' });
   const audioNote = el('span', { class: 'file-note' });
+  const audioMeta = el('span', { class: 'file-note audio-meta' });
   const coverNote = el('span', { class: 'file-note' });
   const errorBox = el('div');
+
+  // The profile music upload reuses the exact Direct compression engine. The
+  // original file is never touched: compression only decides which blob is
+  // uploaded, and it is always the user's explicit choice.
+  const compress = el('input', { type: 'checkbox', id: 'song-compress' });
+  const compressRow = el('label', { class: 'switch-row', for: 'song-compress' },
+    el('span', { class: 'switch-copy' },
+      el('span', { class: 'switch-title', text: t('songs.compress') }),
+      el('span', { class: 'hint', text: t('songs.compressHint') })),
+    el('span', { class: 'switch' }, compress, el('span', { class: 'switch-track', 'aria-hidden': 'true' })));
+  const progressBar = el('span', { class: 'compress-progress-bar' });
+  const progressStatus = el('span', { class: 'file-note' });
+  const progressWrap = el('div', { class: 'compress-progress', style: { display: 'none' } }, progressBar, progressStatus);
+
   let busy = false;
+  let audioDuration = 0;
+  let controller = null;
+
+  const estimateBytes = () => {
+    const bytes = audioDuration ? Math.round((audioDuration * 64000) / 8) + 4096 : 0;
+    return bytes ? Math.min(MAX_AUDIO_BYTES, bytes) : 0;
+  };
 
   // Keep the file name visible so a slow mobile upload never looks stuck.
   const showPicked = (input, note) => {
     const file = input.files && input.files[0];
     note.textContent = file ? t('songs.selected', { name: file.name }) : '';
   };
-  audioInput.addEventListener('change', () => showPicked(audioInput, audioNote));
   coverInput.addEventListener('change', () => showPicked(coverInput, coverNote));
+
+  audioInput.addEventListener('change', async () => {
+    showPicked(audioInput, audioNote);
+    errorBox.replaceChildren();
+    compress.checked = false;
+    audioDuration = 0;
+    audioMeta.textContent = '';
+    const file = audioInput.files[0];
+    if (!file) return;
+    audioMeta.textContent = t('songs.originalSize', { size: formatBytes(file.size) });
+    try {
+      const info = await probeMedia(file, 'audio');
+      audioDuration = Number(info && info.duration) || 0;
+    } catch {
+      audioDuration = 0;
+    }
+    const estimate = estimateBytes();
+    if (estimate) {
+      audioMeta.textContent = t('songs.sizes', { size: formatBytes(file.size), estimate: formatBytes(estimate) });
+    }
+    // Over the limit? Compression is required, so it is pre-selected (still the
+    // user's choice to proceed; they may cancel or pick another file).
+    if (file.size > MAX_AUDIO_BYTES) {
+      compress.checked = true;
+      audioMeta.textContent = estimate
+        ? t('songs.tooLargeCompress', { size: formatBytes(file.size), estimate: formatBytes(estimate) })
+        : t('songs.tooLargeHint');
+    }
+  });
 
   openModal((box, close) => {
     box.appendChild(el('div', { class: 'modal-head' }, el('h2', { text: t(replacing ? 'songs.replace' : 'songs.upload') })));
@@ -574,13 +625,20 @@ function openSongUpload(reload, replacing = false) {
       el('label', { for: 'song-artist-input', text: t('songs.artistLabel') }),
       artistInput));
     box.appendChild(el('div', { class: 'field' },
-      el('label', { for: 'song-audio-input', text: t('songs.audioLabel') }), audioInput, audioNote));
+      el('label', { for: 'song-audio-input', text: t('songs.audioLabel') }),
+      audioInput, audioNote, audioMeta, compressRow, progressWrap));
     box.appendChild(el('div', { class: 'field' },
       el('label', { for: 'song-cover-input', text: t('songs.coverLabel') }), coverInput, coverNote));
     box.appendChild(errorBox);
 
     const fail = (message) => errorBox.replaceChildren(el('div', { class: 'form-error', text: message }));
-    const save = el('button', { class: 'btn btn-primary', type: 'button' }, t('songs.add'));
+    const save = el('button', { class: 'btn btn-primary', type: 'button' }, t(replacing ? 'songs.replace' : 'songs.add'));
+    const cancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+    cancelBtn.addEventListener('click', () => {
+      // While compressing, the same button cancels the (real-time) encode.
+      if (controller) { controller.abort(); return; }
+      close();
+    });
 
     save.addEventListener('click', async () => {
       if (busy) return;
@@ -589,18 +647,44 @@ function openSongUpload(reload, replacing = false) {
       const coverFile = coverInput.files[0];
       if (!title) { fail(t('songs.needTitle')); return; }
       if (!audioFile) { fail(t('songs.needAudio')); return; }
-      if (audioFile.size > MAX_AUDIO_BYTES) { fail(t('songs.tooLarge')); return; }
+      const useCompress = compress.checked;
+      if (!useCompress && audioFile.size > MAX_AUDIO_BYTES) { fail(t('songs.tooLarge')); return; }
 
       busy = true;
       save.disabled = true;
       const original = save.textContent;
       save.textContent = t('songs.uploading');
       errorBox.replaceChildren();
+
+      let audioBlob = audioFile;
+      let audioName = audioFile.name || 'song';
       try {
+        if (useCompress) {
+          progressWrap.style.display = '';
+          progressBar.style.width = '0%';
+          progressStatus.textContent = t('songs.compressing', { percent: formatNumber(0) });
+          controller = new AbortController();
+          const result = await compressAudio(audioFile, {
+            maxBytes: MAX_AUDIO_BYTES,
+            signal: controller.signal,
+            onProgress: ({ ratio }) => {
+              const percent = Math.round((ratio || 0) * 100);
+              progressBar.style.width = `${percent}%`;
+              progressStatus.textContent = t('songs.compressing', { percent: formatNumber(percent) });
+            },
+          });
+          audioBlob = result.blob;
+          audioName = result.name || `song.${result.ext}`;
+          // Verify the final size before uploading; never bypass the limit.
+          if (!audioBlob || audioBlob.size > MAX_AUDIO_BYTES) throw new CompressionError('failed');
+          progressBar.style.width = '100%';
+          progressStatus.textContent = t('songs.compressed', { size: formatBytes(audioBlob.size) });
+        }
+
         const form = new FormData();
         form.append('title', title);
         form.append('artist', artistInput.value.trim());
-        form.append('audio', audioFile, audioFile.name || 'song');
+        form.append('audio', audioBlob, audioName);
         if (coverFile && coverFile.size) {
           // Some phones (HEIC) can't be re-encoded; fall back to the raw file.
           let coverBlob = coverFile;
@@ -618,17 +702,19 @@ function openSongUpload(reload, replacing = false) {
         close();
         reload();
       } catch (error) {
-        fail(error.message);
+        if (error && error.name === 'AbortError') fail(t('songs.compressionCancelled'));
+        else if (error instanceof CompressionError) fail(t('songs.compressionFailed'));
+        else fail(error.message);
         busy = false;
         save.disabled = false;
         save.textContent = original;
+        progressWrap.style.display = 'none';
+      } finally {
+        controller = null;
       }
     });
 
-    box.appendChild(el('div', { class: 'modal-actions' },
-      el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.cancel')),
-      save,
-    ));
+    box.appendChild(el('div', { class: 'modal-actions' }, cancelBtn, save));
     // Only auto-focus on pointer devices; on phones this pops the keyboard and
     // can push the file pickers off screen.
     if (window.matchMedia('(pointer: fine)').matches) setTimeout(() => titleInput.focus(), 0);

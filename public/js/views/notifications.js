@@ -15,6 +15,7 @@ function sentence(n) {
     case 'comment_like': return t('notif.commentLike', { name });
     case 'friend_request': return t('notif.friendRequest', { name });
     case 'friend_accept': return t('notif.friendAccepted', { name });
+    case 'mention': return t(n.message ? 'notif.mentionMessage' : 'notif.mentionPost', { name, body: n.body });
     default: return name;
   }
 }
@@ -60,6 +61,8 @@ function row(n) {
     accept.addEventListener('click', () => act(api.addFriend));
     decline.addEventListener('click', () => act(api.removeFriend));
     item.appendChild(actions);
+  } else if (n.message && n.message.conversationId) {
+    item.addEventListener('click', () => navigate(`/messages/${n.message.conversationId}`));
   } else if (n.post) {
     item.addEventListener('click', () => navigate(`/p/${n.post.id}`));
   }

@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
+import { renderRichText, linkPreviewCard, firstUrl } from '../rich.js';
 import {
   MAX_ATTACHMENT_BYTES, formatBytes, kindFromFile, kindLabel, prepareAttachment, uploadBlob,
   CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
@@ -64,7 +65,9 @@ const messagePreview = (message) => {
 };
 
 export async function renderMessages(mount, { id } = {}) {
-  const convId = id ? Number(id) : null;
+  const savedMode = id === 'saved';
+  const convId = id && !savedMode ? Number(id) : null;
+  let unreadOnly = false;
 
   const wrap = el('div', { class: 'container wide' });
   mount.appendChild(wrap);
@@ -72,9 +75,9 @@ export async function renderMessages(mount, { id } = {}) {
   // Lock the document while a conversation is open: the chat column fills the
   // viewport and `.bubbles` becomes the only scroll area. The router clears
   // this class on the next navigation.
-  if (convId) document.body.classList.add('chat-open');
+  if (convId || savedMode) document.body.classList.add('chat-open');
 
-  const layout = el('div', { class: `messages-layout${convId ? ' split' : ''}` });
+  const layout = el('div', { class: `messages-layout${convId || savedMode ? ' split' : ''}` });
   const listPanel = el('div', { class: 'conv-panel frame' });
   const chatPanel = el('div', { class: 'chat-panel' });
   layout.append(listPanel, chatPanel);
@@ -110,6 +113,7 @@ export async function renderMessages(mount, { id } = {}) {
       el('div', { class: 'who' },
         el('span', { class: 'name' },
           el('span', { class: 'name-row' },
+            conv.pinned ? el('span', { class: 'conv-pin-mark', title: t('messages.pinnedChat'), 'aria-label': t('messages.pinnedChat') }, icon('pin', 'sm')) : null,
             el('span', { text: name }),
             archived ? null : creatorBadge(conv.other),
             conv.muted ? el('span', {
@@ -131,25 +135,51 @@ export async function renderMessages(mount, { id } = {}) {
     );
   }
 
+  function savedEntry() {
+    return el('button', {
+      class: `conv-item saved-entry${savedMode ? ' active' : ''}`,
+      type: 'button',
+      onClick: () => navigate('/messages/saved'),
+    },
+      el('span', { class: 'avatar is-fallback', style: { '--av-size': '48px' } }, icon('bookmark', 'sm')),
+      el('div', { class: 'who' },
+        el('span', { class: 'name' }, el('span', { class: 'name-row' }, el('span', { text: t('messages.savedMessages') }))),
+        el('span', { class: 'last', text: t('messages.savedHint') }),
+      ),
+    );
+  }
+
   function paintList() {
     clear(listPanel);
     listPanel.appendChild(el('div', { class: 'chat-head' },
       el('h2', { style: { fontSize: '.95rem' } }, icon('chat', 'sm'), ' ', t('messages.title')),
-      el('div', { style: { marginInlineStart: 'auto' } }),
+      el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
+      el('button', {
+        class: `btn sm${unreadOnly ? ' btn-primary' : ''}`, type: 'button',
+        title: t('messages.unreadOnly'), 'aria-pressed': String(unreadOnly),
+        onClick: () => { unreadOnly = !unreadOnly; paintList(); },
+      }, icon('bell', 'sm'), t('messages.unread')),
       el('button', { class: 'btn sm', type: 'button', onClick: newConversation }, icon('messagePlus', 'sm'), t('action.new')),
     ));
 
     const list = el('div', { class: 'conv-list' });
-    if (!state.conversations.length) {
-      list.appendChild(el('p', { class: 'muted', style: { padding: '1rem' }, text: t('messages.empty') }));
+    list.appendChild(savedEntry());
+    const visible = state.conversations.filter((conv) => !unreadOnly || conv.unread > 0);
+    if (!visible.length) {
+      list.appendChild(el('p', { class: 'muted', style: { padding: '1rem' }, text: unreadOnly ? t('messages.noUnread') : t('messages.empty') }));
     } else {
-      for (const conv of state.conversations) list.appendChild(convItem(conv));
+      for (const conv of visible) list.appendChild(convItem(conv));
     }
     listPanel.appendChild(list);
   }
 
   paintList();
   bindRoute('conversations', paintList);
+
+  if (savedMode) {
+    await paintSaved();
+    return;
+  }
 
   if (!convId) {
     chatPanel.appendChild(el('div', { class: 'frame', style: { padding: '2.5rem 1rem', textAlign: 'center' } },
@@ -432,7 +462,11 @@ export async function renderMessages(mount, { id } = {}) {
       if (media) msg.appendChild(media);
 
       const body = String(message.body || '');
-      if (body.trim()) msg.appendChild(el('span', { class: 'msg-text', dir: 'auto', text: body }));
+      if (body.trim()) msg.appendChild(el('span', { class: 'msg-text', dir: 'auto' }, renderRichText(body)));
+      if (body.trim() && !archived && !message.previewDisabled && state.user?.linkPreviews !== false) {
+        const url = firstUrl(body);
+        if (url) msg.appendChild(linkPreviewCard(url));
+      }
       if (message.editedAt) msg.appendChild(el('span', { class: 'msg-edited', text: t('messages.edited') }));
 
       const reactions = reactionBar(message);
@@ -543,6 +577,7 @@ export async function renderMessages(mount, { id } = {}) {
           }));
         }
         sheet.appendChild(item(t('messages.forward'), 'share', false, () => forwardMessage(message)));
+        sheet.appendChild(item(t('messages.saveToSaved'), 'bookmark', false, () => saveToSaved(message)));
         if (message.attachment) {
           sheet.appendChild(item(t('messages.download'), 'download', false, () => downloadAttachment(message.attachment)));
         }
@@ -589,6 +624,17 @@ export async function renderMessages(mount, { id } = {}) {
           save,
         ));
       });
+    }
+
+    async function saveToSaved(message) {
+      try {
+        const { item, duplicate } = await api.saveMessage(message.id);
+        toast(t(duplicate ? 'messages.alreadySaved' : 'messages.savedToSaved'), 'success');
+        return item;
+      } catch (error) {
+        toast(error.message, 'error');
+        return null;
+      }
     }
 
     async function removeOne(message) {
@@ -683,10 +729,34 @@ export async function renderMessages(mount, { id } = {}) {
       }
     }
 
+    async function bulkSave() {
+      if (!selected.size) return;
+      let saved = 0;
+      for (const id of [...selected]) {
+        if (!messagesById.has(id)) continue;
+        try { await api.saveMessage(id); saved += 1; } catch { /* skip unavailable */ }
+      }
+      setSelectMode(false);
+      toast(t('messages.savedMany', { count: formatNumber(saved) }), saved ? 'success' : 'error');
+    }
+
+    async function bulkCopy() {
+      const text = [...selected]
+        .map((id) => (messagesById.get(id) || {}).body || '')
+        .filter(Boolean)
+        .join('\n');
+      if (!text) { toast(t('messages.copyFailed'), 'error'); return; }
+      const ok = await copyText(text);
+      toast(t(ok ? 'messages.copied' : 'messages.copyFailed'), ok ? 'success' : 'error');
+      setSelectMode(false);
+    }
+
     selectBar.append(
       selectCount,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
       el('button', { class: 'btn sm', type: 'button', onClick: () => setSelectMode(false) }, t('action.cancel')),
+      el('button', { class: 'btn sm', type: 'button', onClick: bulkSave }, icon('bookmark', 'sm'), t('messages.saveToSaved')),
+      el('button', { class: 'btn sm', type: 'button', onClick: bulkCopy }, icon('copy', 'sm'), t('messages.copy')),
       el('button', { class: 'btn sm btn-danger', type: 'button', onClick: bulkDelete }, icon('trash', 'sm'), t('action.delete')),
     );
 
@@ -763,6 +833,7 @@ export async function renderMessages(mount, { id } = {}) {
     /* ---- head + composer --------------------------------------------- */
 
     let muted = !!conv.muted;
+    let chatPinned = !!conv.pinned;
 
     const mutedNote = el('span', {
       class: 'muted-note', title: t('messages.mutedBadge'), 'aria-label': t('messages.mutedBadge'),
@@ -795,6 +866,7 @@ export async function renderMessages(mount, { id } = {}) {
       whoEl,
       typingEl,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
+      archived ? null : el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.searchInChat'), title: t('messages.searchInChat'), onClick: () => openChatSearch() }, icon('search')),
       archived ? null : el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
       archived ? null : menuBtn,
     );
@@ -816,6 +888,14 @@ export async function renderMessages(mount, { id } = {}) {
           false,
           () => toggleChatMute(),
         ));
+        sheet.appendChild(item(
+          chatPinned ? t('messages.unpinChat') : t('messages.pinChat'),
+          'pin',
+          false,
+          () => toggleChatPin(),
+        ));
+        sheet.appendChild(item(t('messages.searchInChat'), 'search', false, () => openChatSearch()));
+        sheet.appendChild(item(t('messages.mediaGallery'), 'image', false, () => openMediaGallery()));
         sheet.appendChild(item(
           t('messages.select'),
           'select',
@@ -849,6 +929,158 @@ export async function renderMessages(mount, { id } = {}) {
       }
     }
 
+    async function toggleChatPin() {
+      try {
+        if (chatPinned) await api.unpinChat(targetId);
+        else await api.pinChat(targetId);
+        chatPinned = !chatPinned;
+        conv.pinned = chatPinned;
+        const cached = state.conversations.find((item) => item.id === targetId);
+        if (cached) cached.pinned = chatPinned;
+        await refreshConversations();
+        paintList();
+        toast(t(chatPinned ? 'messages.pinnedChatToast' : 'messages.unpinnedChatToast'), 'success');
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    }
+
+    async function focusMessage(messageId) {
+      if (messagesById.has(messageId)) { jumpTo(messageId); return; }
+      try {
+        const data = await api.messages(targetId, { before: messageId + 1, limit: 50 });
+        clear(bubbles);
+        messagesById.clear();
+        nodesById.clear();
+        selected.clear();
+        lastId = 0;
+        lastDay = '';
+        for (const message of data.messages || []) append(message, false);
+        requestAnimationFrame(() => jumpTo(messageId));
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    }
+
+    function highlight(text, query) {
+      const source = String(text || '');
+      const needle = String(query || '').trim();
+      const fragment = document.createDocumentFragment();
+      if (!needle) { fragment.appendChild(document.createTextNode(source)); return fragment; }
+      const lower = source.toLowerCase();
+      const target = needle.toLowerCase();
+      let index = 0;
+      while (index < source.length) {
+        const at = lower.indexOf(target, index);
+        if (at < 0) { fragment.appendChild(document.createTextNode(source.slice(index))); break; }
+        if (at > index) fragment.appendChild(document.createTextNode(source.slice(index, at)));
+        fragment.appendChild(el('mark', { text: source.slice(at, at + needle.length) }));
+        index = at + needle.length;
+      }
+      return fragment;
+    }
+
+    function openChatSearch() {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', {}, icon('search', 'sm'), ' ', t('messages.searchInChat')),
+          el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close'))));
+        const input = el('input', {
+          type: 'search', placeholder: t('messages.searchPlaceholder'),
+          'aria-label': t('messages.searchInChat'), autocomplete: 'off',
+        });
+        const results = el('div', { class: 'search-results' });
+        box.appendChild(el('div', { class: 'search-panel' },
+          el('div', { class: 'search-field' }, icon('search'), input), results));
+
+        let timer = null;
+        let latest = 0;
+        const hint = () => results.replaceChildren(el('p', { class: 'muted', text: t('messages.searchHint') }));
+        const run = async () => {
+          const q = input.value.trim();
+          const token = ++latest;
+          if (!q) { hint(); return; }
+          results.replaceChildren(spinner());
+          try {
+            const { results: rows } = await api.searchMessages(targetId, q);
+            if (token !== latest) return;
+            results.replaceChildren();
+            if (!rows.length) {
+              results.appendChild(el('p', { class: 'muted', text: t('messages.searchNoResults') }));
+              return;
+            }
+            for (const row of rows) {
+              const label = row.body || (row.attachmentName
+                ? t('messages.attachmentNamed', { name: row.attachmentName })
+                : t('messages.attachment'));
+              results.appendChild(el('button', {
+                class: 'search-result', type: 'button',
+                onClick: () => { close(); focusMessage(row.id); },
+              },
+                el('span', { class: 'meta' },
+                  el('span', { text: row.sender.displayName || row.sender.username }),
+                  el('span', { text: timeAgo(row.createdAt) }),
+                ),
+                el('span', { class: 'msg-text', dir: 'auto' }, highlight(label, q)),
+              ));
+            }
+          } catch (error) {
+            if (token !== latest) return;
+            results.replaceChildren(el('p', { class: 'muted', text: error.message }));
+          }
+        };
+        input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 220); });
+        hint();
+        setTimeout(() => input.focus(), 0);
+      });
+    }
+
+    function openMediaGallery() {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', {}, icon('image', 'sm'), ' ', t('messages.mediaGallery')),
+          el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close'))));
+        const tabs = el('div', { class: 'media-tabs' });
+        const grid = el('div', { class: 'media-grid' });
+        box.appendChild(el('div', { class: 'media-gallery' }, tabs, grid));
+
+        const load = async (kind) => {
+          for (const btn of tabs.children) btn.classList.toggle('btn-primary', btn.dataset.kind === kind);
+          grid.replaceChildren(spinner());
+          try {
+            const { items } = await api.conversationMedia(targetId, kind);
+            grid.replaceChildren();
+            if (!items.length) { grid.appendChild(el('p', { class: 'muted', text: t('messages.noMedia') })); return; }
+            for (const item of items) {
+              const attachment = item.attachment;
+              const cell = el('button', {
+                class: 'media-cell', type: 'button', title: attachment.name || '',
+                onClick: () => { close(); focusMessage(item.messageId); },
+              });
+              if (attachment.kind === 'image') {
+                cell.appendChild(el('img', { src: attachment.url, alt: attachment.name || '', loading: 'lazy' }));
+              } else if (attachment.kind === 'video' || attachment.kind === 'videoNote') {
+                cell.appendChild(el('span', { class: 'media-file' }, icon('video', 'sm')));
+              } else if (attachment.kind === 'audio' || attachment.kind === 'voice') {
+                cell.appendChild(el('span', { class: 'media-file' }, icon('music', 'sm')));
+              } else {
+                cell.appendChild(el('span', { class: 'media-file', text: attachment.name || t('messages.attachment') }));
+              }
+              grid.appendChild(cell);
+            }
+          } catch (error) {
+            grid.replaceChildren(el('p', { class: 'muted', text: error.message }));
+          }
+        };
+        for (const [kind, key] of [['image', 'messages.photos'], ['video', 'messages.videos'], ['audio', 'messages.audioTab'], ['file', 'messages.documents']]) {
+          tabs.appendChild(el('button', {
+            class: 'btn sm', type: 'button', 'data-kind': kind, onClick: () => load(kind),
+          }, t(key)));
+        }
+        load('image');
+      });
+    }
+
     // A textarea (not a single-line input) so long messages wrap instead of
     // scrolling sideways, and it grows with the text up to a fixed ceiling.
     const input = el('textarea', {
@@ -860,6 +1092,122 @@ export async function renderMessages(mount, { id } = {}) {
       input.style.height = 'auto';
       input.style.height = `${Math.min(input.scrollHeight, 144)}px`;
     };
+
+    /* ---- drafts, mention autocomplete, preview toggle ----------------- */
+
+    const draftKey = state.user ? `twenty_draft_${state.user.id}_${targetId}` : null;
+    const saveDraft = () => {
+      if (!draftKey) return;
+      try {
+        if (input.value) localStorage.setItem(draftKey, input.value);
+        else localStorage.removeItem(draftKey);
+      } catch { /* storage may be blocked */ }
+    };
+    const clearDraft = () => {
+      if (!draftKey) return;
+      try { localStorage.removeItem(draftKey); } catch { /* ignore */ }
+    };
+    if (!archived && draftKey) {
+      try {
+        const saved = localStorage.getItem(draftKey);
+        if (saved) { input.value = saved; grow(); }
+      } catch { /* ignore */ }
+    }
+
+    const mentionMenu = el('div', { class: 'mention-menu', style: { display: 'none' } });
+    let mention = null;
+    let mentionTimerId = null;
+    const closeMention = () => {
+      mention = null;
+      mentionMenu.style.display = 'none';
+      mentionMenu.replaceChildren();
+    };
+    const paintMention = () => {
+      mentionMenu.replaceChildren();
+      if (!mention || !mention.users.length) { mentionMenu.style.display = 'none'; return; }
+      mentionMenu.style.display = '';
+      mention.users.forEach((candidate, index) => {
+        const option = el('button', {
+          class: `mention-option${index === mention.index ? ' active' : ''}`,
+          type: 'button',
+          onMouseDown: (event) => event.preventDefault(),
+          onClick: () => insertMention(candidate),
+        },
+          avatar(candidate, 26),
+          el('span', { class: 'who' },
+            el('span', { text: authorName(candidate) }),
+            el('span', { class: 'handle', text: `@${candidate.username}` }),
+          ),
+        );
+        mentionMenu.appendChild(option);
+      });
+    };
+    const insertMention = (candidate) => {
+      if (!mention) return;
+      const caret = input.selectionStart ?? input.value.length;
+      const head = input.value.slice(0, mention.start);
+      const tail = input.value.slice(caret);
+      const inserted = `@${candidate.username} `;
+      input.value = head + inserted + tail;
+      const position = (head + inserted).length;
+      input.setSelectionRange(position, position);
+      closeMention();
+      saveDraft();
+      onInputChange();
+      grow();
+      input.focus();
+    };
+    const detectMention = () => {
+      const caret = input.selectionStart ?? input.value.length;
+      const before = input.value.slice(0, caret);
+      const match = /(^|[\s\n])@([A-Za-z0-9_]{0,20})$/.exec(before);
+      if (!match) { closeMention(); return; }
+      const start = match.index + match[1].length;
+      const query = match[2];
+      clearTimeout(mentionTimerId);
+      mentionTimerId = setTimeout(async () => {
+        try {
+          const { users } = await api.searchUsers(query);
+          const list = (users || []).filter((user) => user.id !== state.user?.id).slice(0, 6);
+          if (!list.length) { closeMention(); return; }
+          mention = { start, index: 0, users: list };
+          paintMention();
+        } catch {
+          closeMention();
+        }
+      }, 180);
+    };
+    input.addEventListener('keydown', (event) => {
+      if (!mention) return;
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        mention.index = (mention.index + 1) % mention.users.length;
+        paintMention();
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        mention.index = (mention.index - 1 + mention.users.length) % mention.users.length;
+        paintMention();
+      } else if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        insertMention(mention.users[mention.index]);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMention();
+      }
+    });
+
+    let previewDisabledNext = false;
+    const previewBtn = el('button', {
+      class: 'icon-btn plain composer-tool', type: 'button',
+      'aria-label': t('messages.linkPreviewToggle'), title: t('messages.linkPreviewToggle'),
+    }, icon('eye', 'sm'));
+    previewBtn.addEventListener('click', () => {
+      previewDisabledNext = !previewDisabledNext;
+      previewBtn.classList.toggle('active', previewDisabledNext);
+      previewBtn.replaceChildren(icon(previewDisabledNext ? 'eyeOff' : 'eye', 'sm'));
+      previewBtn.setAttribute('aria-pressed', String(previewDisabledNext));
+    });
 
     /* ---- attachment picker + preview ---------------------------------- */
 
@@ -1445,10 +1793,12 @@ export async function renderMessages(mount, { id } = {}) {
       attachBtn,
       micBtn,
       videoBtn,
+      previewBtn,
       input,
       el('button', { class: 'btn btn-primary send-btn', type: 'submit', 'aria-label': t('messages.send') }, icon('send', 'sm')),
     );
-    input.addEventListener('input', () => { onInputChange(); grow(); });
+    const composer = el('div', { class: 'composer-wrap' }, mentionMenu, form);
+    input.addEventListener('input', () => { onInputChange(); saveDraft(); detectMention(); grow(); });
     input.addEventListener('blur', stopTypingSignal);
     input.addEventListener('keydown', (event) => {
       // Enter sends; Shift+Enter inserts a line break. Never intercept an IME.
@@ -1473,14 +1823,23 @@ export async function renderMessages(mount, { id } = {}) {
         const { message } = await api.sendMessage(targetId, {
           body,
           replyTo: replyTarget ? replyTarget.id : undefined,
+          previewDisabled: previewDisabledNext,
         });
         repliedTo = null;
+        clearDraft();
         paintReplyBar();
         append(message);
         refreshConversations();
+        if (previewDisabledNext) {
+          previewDisabledNext = false;
+          previewBtn.classList.remove('active');
+          previewBtn.replaceChildren(icon('eye', 'sm'));
+          previewBtn.setAttribute('aria-pressed', 'false');
+        }
       } catch (error) {
         toast(error.message, 'error');
         input.value = body;
+        saveDraft();
         grow();
       } finally {
         sending = false;
@@ -1491,7 +1850,7 @@ export async function renderMessages(mount, { id } = {}) {
 
     const readOnlyNote = el('p', { class: 'chat-readonly muted' },
       icon('lock', 'sm'), ' ', t('messages.archivedReadOnly'));
-    const footer = el('div', { class: 'chat-footer' }, recordBar, replyBar, selectBar, archived ? readOnlyNote : form);
+    const footer = el('div', { class: 'chat-footer' }, recordBar, replyBar, selectBar, archived ? readOnlyNote : composer);
     const chatBox = el('div', { class: 'chat frame' });
     chatBox.append(head, pinnedBox, bubbles, footer);
     chatPanel.appendChild(chatBox);
@@ -1570,5 +1929,99 @@ export async function renderMessages(mount, { id } = {}) {
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
+  }
+
+  /* ---- private Saved Messages -------------------------------------- */
+
+  async function paintSaved() {
+    clear(chatPanel);
+    const frame = el('div', { class: 'chat frame' });
+    const head = el('div', { class: 'chat-head' },
+      el('button', { class: 'icon-btn plain chat-back', type: 'button', 'aria-label': t('messages.back'), onClick: () => navigate('/messages') }, icon('back')),
+      el('span', { class: 'avatar is-fallback', style: { '--av-size': '40px' } }, icon('bookmark', 'sm')),
+      el('span', { class: 'who' },
+        el('span', { class: 'name name-row' }, el('span', { text: t('messages.savedMessages') })),
+        el('span', { class: 'handle', text: t('messages.savedHint') }),
+      ),
+    );
+    const body = el('div', { class: 'bubbles' });
+    frame.append(head, body);
+    chatPanel.appendChild(frame);
+    body.appendChild(spinner());
+
+    let items = [];
+    try {
+      items = (await api.savedMessages()).items || [];
+    } catch (error) {
+      body.replaceChildren(el('p', { class: 'muted', text: error.message }));
+      return;
+    }
+
+    const savedAttachment = (attachment) => {
+      if (!attachment) return null;
+      switch (attachment.kind) {
+        case 'image': return imageThumb(attachment);
+        case 'video':
+        case 'videoNote': return videoPlayer(attachment, { note: attachment.kind === 'videoNote' });
+        case 'audio':
+        case 'voice': return audioPlayer(attachment);
+        default: return fileCard(attachment);
+      }
+    };
+
+    const paint = () => {
+      clear(body);
+      if (!items.length) {
+        body.appendChild(el('p', { class: 'muted', style: { padding: '1rem' }, text: t('messages.savedEmpty') }));
+        return;
+      }
+      for (const item of items) {
+        const card = el('div', { class: 'saved-card' });
+        const meta = el('div', { class: 'saved-meta' });
+        if (item.source && item.source.senderName) {
+          meta.appendChild(el('span', { text: t('messages.savedFrom', { name: item.source.senderName }) }));
+        }
+        meta.appendChild(el('span', { text: timeAgo(item.originalCreatedAt || item.savedAt) }));
+        if (item.source && item.source.conversationId) {
+          meta.appendChild(el('button', {
+            class: 'btn sm btn-ghost', type: 'button',
+            onClick: () => navigate(`/messages/${item.source.conversationId}`),
+          }, icon('chat', 'sm'), t('messages.openSource')));
+        }
+        card.appendChild(meta);
+        if (item.forwardedFrom) {
+          card.appendChild(el('span', { class: 'msg-forwarded' }, icon('share', 'sm'),
+            el('span', { text: t('messages.forwardedFrom', { name: item.forwardedFrom }) })));
+        }
+        if (item.body) card.appendChild(el('span', { class: 'msg-text', dir: 'auto' }, renderRichText(item.body)));
+        const media = savedAttachment(item.attachment);
+        if (media) card.appendChild(media);
+        card.appendChild(el('div', { class: 'saved-actions' },
+          el('button', {
+            class: 'btn sm btn-ghost', type: 'button',
+            onClick: async () => {
+              const ok = await confirmDialog({
+                title: t('messages.removeSavedTitle'),
+                message: t('messages.removeSavedMessage'),
+                confirmLabel: t('messages.removeSaved'),
+                cancelLabel: t('action.cancel'),
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                await api.deleteSaved(item.id);
+                items = items.filter((entry) => entry.id !== item.id);
+                paint();
+                toast(t('messages.removedSaved'), 'success');
+              } catch (error) {
+                toast(error.message, 'error');
+              }
+            },
+          }, icon('trash', 'sm'), t('messages.removeSaved')),
+        ));
+        body.appendChild(card);
+      }
+    };
+    paint();
   }
 }

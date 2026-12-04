@@ -126,6 +126,8 @@ export function renderSettings(mount) {
     const privacy = {
       readReceipts: state.user.readReceipts !== false,
       typingIndicators: state.user.typingIndicators !== false,
+      linkPreviews: state.user.linkPreviews !== false,
+      mentionNotifications: state.user.mentionNotifications !== false,
     };
     const privacyToggle = (key, titleKey, hintKey) => {
       const input = el('input', { type: 'checkbox', class: 'switch-input', id: `settings-${key}` });
@@ -158,6 +160,8 @@ export function renderSettings(mount) {
       el('p', { class: 'hint', text: t('settings.privacyHint') }),
       privacyToggle('readReceipts', 'settings.readReceipts', 'settings.readReceiptsHint'),
       privacyToggle('typingIndicators', 'settings.typingIndicators', 'settings.typingIndicatorsHint'),
+      privacyToggle('linkPreviews', 'settings.linkPreviews', 'settings.linkPreviewsHint'),
+      privacyToggle('mentionNotifications', 'settings.mentionNotifications', 'settings.mentionNotificationsHint'),
     ]));
 
     /* ---- account ---- */

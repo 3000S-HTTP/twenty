@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { state, navigate } from '../store.js';
 import { postCard } from '../postcard.js';
 import { t, formatNumber } from '../i18n.js';
+import { renderRichText } from '../rich.js';
 
 export async function renderPost(mount, { id }) {
   const wrap = el('div', { class: 'container' });
@@ -185,7 +186,7 @@ export async function renderPost(mount, { id }) {
       && (state.user.id === comment.author.id || state.user.id === post.author.id);
     const target = comment.parentId ? byId.get(comment.parentId) : null;
 
-    const body = el('div', { class: 'comment-body', dir: 'auto', text: comment.body });
+    const body = el('div', { class: 'comment-body', dir: 'auto' }, renderRichText(comment.body));
     const bubble = el('div', { class: 'bubble' });
 
     if (isReply && target) {

@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS users (
   reset_token   TEXT,
   reset_expires INTEGER,
   deleted_at    INTEGER,
+  link_previews INTEGER NOT NULL DEFAULT 1,
+  mention_notifications INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL
 );
 
@@ -64,6 +66,7 @@ CREATE TABLE IF NOT EXISTS posts (
   cover_crop       TEXT NOT NULL DEFAULT '',
   caption          TEXT NOT NULL DEFAULT '',
   comments_enabled INTEGER NOT NULL DEFAULT 1,
+  preview_disabled INTEGER NOT NULL DEFAULT 0,
   created_at       INTEGER NOT NULL
 );
 
@@ -165,6 +168,7 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to_id     INTEGER,
   edited_at       INTEGER,
   forwarded_from  TEXT NOT NULL DEFAULT '',
+  preview_disabled INTEGER NOT NULL DEFAULT 0,
   created_at      INTEGER NOT NULL
 );
 
@@ -319,6 +323,79 @@ CREATE INDEX IF NOT EXISTS idx_saved_conv_owner ON saved_conversations(owner_id,
 CREATE INDEX IF NOT EXISTS idx_saved_msg_conv   ON saved_messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS idx_saved_attach_key ON saved_message_attachments(key);
 
+-- Telegram-inspired additive tables.
+CREATE TABLE IF NOT EXISTS conversation_pins (
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  created_at      INTEGER NOT NULL,
+  PRIMARY KEY (user_id, conversation_id)
+);
+
+CREATE TABLE IF NOT EXISTS saved_items (
+  id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id               INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_message_id      INTEGER,
+  source_conversation_id INTEGER,
+  source_sender_id       INTEGER,
+  source_sender_name     TEXT NOT NULL DEFAULT '',
+  body                   TEXT NOT NULL DEFAULT '',
+  forwarded_from         TEXT NOT NULL DEFAULT '',
+  original_created_at    INTEGER NOT NULL DEFAULT 0,
+  created_at             INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_item_attachments (
+  item_id    INTEGER PRIMARY KEY REFERENCES saved_items(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'file',
+  key        TEXT NOT NULL,
+  mime       TEXT NOT NULL DEFAULT 'application/octet-stream',
+  name       TEXT NOT NULL DEFAULT '',
+  size       INTEGER NOT NULL DEFAULT 0,
+  width      INTEGER,
+  height     INTEGER,
+  duration   INTEGER,
+  thumb      TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS link_previews (
+  url_key     TEXT PRIMARY KEY,
+  url         TEXT NOT NULL,
+  ok          INTEGER NOT NULL DEFAULT 0,
+  title       TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  site_name   TEXT NOT NULL DEFAULT '',
+  image       TEXT NOT NULL DEFAULT '',
+  favicon     TEXT NOT NULL DEFAULT '',
+  fetched_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS post_mentions (
+  post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (post_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS comment_mentions (
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (comment_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS message_mentions (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (message_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_conv_pins_user    ON conversation_pins(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_saved_items_owner ON saved_items(owner_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_saved_item_attach_key ON saved_item_attachments(key);
+CREATE INDEX IF NOT EXISTS idx_link_previews_time ON link_previews(fetched_at);
+CREATE INDEX IF NOT EXISTS idx_post_mentions_user    ON post_mentions(user_id);
+CREATE INDEX IF NOT EXISTS idx_comment_mentions_user ON comment_mentions(user_id);
+CREATE INDEX IF NOT EXISTS idx_message_mentions_user ON message_mentions(user_id);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -366,6 +443,14 @@ if (!userColumns.some((column) => column.name === 'notifications_enabled')) {
 if (!userColumns.some((column) => column.name === 'notification_preview')) {
   db.exec('ALTER TABLE users ADD COLUMN notification_preview INTEGER NOT NULL DEFAULT 1');
 }
+// Link previews and mention alerts are opt-out and default ON, so existing
+// accounts get the new features without changing their settings.
+if (!userColumns.some((column) => column.name === 'link_previews')) {
+  db.exec('ALTER TABLE users ADD COLUMN link_previews INTEGER NOT NULL DEFAULT 1');
+}
+if (!userColumns.some((column) => column.name === 'mention_notifications')) {
+  db.exec('ALTER TABLE users ADD COLUMN mention_notifications INTEGER NOT NULL DEFAULT 1');
+}
 
 // Older databases predate message replies and edits.
 const messageColumns = db.prepare('PRAGMA table_info(messages)').all();
@@ -380,11 +465,25 @@ if (!messageColumns.some((column) => column.name === 'edited_at')) {
 if (!messageColumns.some((column) => column.name === 'forwarded_from')) {
   db.exec("ALTER TABLE messages ADD COLUMN forwarded_from TEXT NOT NULL DEFAULT ''");
 }
+// Per-message suppression of the automatic link preview.
+if (!messageColumns.some((column) => column.name === 'preview_disabled')) {
+  db.exec('ALTER TABLE messages ADD COLUMN preview_disabled INTEGER NOT NULL DEFAULT 0');
+}
+
+// Mention notifications can point at a Direct message.
+const notifColumns = db.prepare('PRAGMA table_info(notifications)').all();
+if (!notifColumns.some((column) => column.name === 'message_id')) {
+  db.exec('ALTER TABLE notifications ADD COLUMN message_id INTEGER');
+}
 
 // Older databases predate per-post comment controls and threaded replies.
 const postColumns = db.prepare('PRAGMA table_info(posts)').all();
 if (!postColumns.some((column) => column.name === 'comments_enabled')) {
   db.exec('ALTER TABLE posts ADD COLUMN comments_enabled INTEGER NOT NULL DEFAULT 1');
+}
+// Per-post suppression of the automatic link preview.
+if (!postColumns.some((column) => column.name === 'preview_disabled')) {
+  db.exec('ALTER TABLE posts ADD COLUMN preview_disabled INTEGER NOT NULL DEFAULT 0');
 }
 // Image crops and cover selection are presentation-only additions.
 if (!postColumns.some((column) => column.name === 'image_crop')) {
