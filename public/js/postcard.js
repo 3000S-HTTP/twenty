@@ -6,7 +6,7 @@ import { t, formatNumber } from './i18n.js';
 import { getReaction, reactionIcon, reactionFills } from './reactions.js';
 import { applyCrop, croppedImg } from './crop.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
-import { renderRichText } from './rich.js';
+import { renderRichText, firstUrl, getLinkPreview } from './rich.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -530,7 +530,7 @@ function editPostDialog(post) {
 }
 
 /** A single post card used by the feed, profiles and post pages. */
-export function postCard(post, { onDeleted, onCommentsChange } = {}) {
+export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange } = {}) {
   const card = el('article', { class: 'post frame' });
   const isNote = !post.image;
   const slides = postSlides(post);
@@ -707,7 +707,74 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     }
   };
 
-  const ownerActions = () => el('div', { class: 'owner-actions' }, commentsToggle(), editButton(), deleteButton());
+  const ownerActions = () => el('div', { class: 'owner-actions' }, commentsToggle(), editButton(), deleteButton(), ownerMenu());
+
+  /* Owner-only visibility/pin menu. "Remove from Posts" is reversible and
+     completely separate from the permanent Delete action above. */
+  const ownerMenu = () => {
+    const btn = el('button', {
+      class: 'icon-btn plain', type: 'button',
+      'aria-label': t('card.options'), title: t('card.options'),
+    }, icon('dots'));
+    btn.addEventListener('click', () => {
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', {}, icon('dots', 'sm'), ' ', t('card.options'))));
+        const sheet = el('div', { class: 'sheet' });
+        const item = (label, iconName, onClick) => el('button', {
+          class: 'sheet-item', type: 'button',
+          onClick: () => { close(); onClick(); },
+        }, icon(iconName, 'sm'), el('span', { text: label }));
+
+        sheet.appendChild(item(
+          post.hiddenFromProfile ? t('post.showInPosts') : t('post.removeFromPosts'),
+          post.hiddenFromProfile ? 'eye' : 'eyeOff',
+          () => setHidden(!post.hiddenFromProfile),
+        ));
+        if (state.user?.canPinHome) {
+          sheet.appendChild(item(
+            post.pinnedHome ? t('post.unpinHome') : t('post.pinHome'),
+            'pin',
+            () => setPinned(!post.pinnedHome),
+          ));
+        }
+        box.appendChild(sheet);
+      });
+    });
+    return btn;
+  };
+
+  async function setHidden(hidden) {
+    try {
+      await api.setPostVisibility(post.id, hidden);
+      post.hiddenFromProfile = hidden;
+      toast(t(hidden ? 'post.removedFromPosts' : 'post.shownInPosts'), 'success');
+      onHiddenChange?.(post, hidden);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  async function setPinned(pinned) {
+    try {
+      if (pinned) await api.pinHome(post.id);
+      else await api.unpinHome(post.id);
+      post.pinnedHome = pinned;
+      paintPinned();
+      toast(t(pinned ? 'post.pinnedToast' : 'post.unpinnedToast'), 'success');
+      onPinnedChange?.(post, pinned);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }
+
+  const pinnedBadge = el('div', { class: 'post-pinned' },
+    icon('pin', 'sm'), el('span', { text: t('post.pinnedHome') }));
+  function paintPinned() {
+    pinnedBadge.style.display = post.pinnedHome ? '' : 'none';
+    card.classList.toggle('is-pinned', !!post.pinnedHome);
+  }
+  paintPinned();
 
   /* A three-dot menu for other people's posts. Muting hides their posts from
      the viewer's feed; it is private and never blocks them. */
@@ -840,16 +907,20 @@ export function postCard(post, { onDeleted, onCommentsChange } = {}) {
     el('p', { class: 'post-time', text: fullDate(post.createdAt) }),
   );
 
-  if (isNote) card.append(head, note, actions, body);
-  else card.append(head, media, actions, body);
+  if (isNote) card.append(pinnedBadge, head, note, actions, body);
+  else card.append(pinnedBadge, head, media, actions, body);
   return card;
 }
 
 /** A square thumbnail for grids. `reposted` adds only the small repost mark
- *  used on profiles, so a repost stays visually identical to an original. */
+ *  used on profiles, so a repost stays visually identical to an original.
+ *  A text note that contains a URL becomes a square link preview instead of
+ *  showing the raw URL. */
 export function gridItem(post, { reposted = false, onClick } = {}) {
   const isNote = !post.image;
   const slides = postSlides(post);
+  const linkUrl = isNote ? firstUrl(post.caption) : null;
+  if (linkUrl) return linkGridItem(post, linkUrl, { reposted });
   return el('button', {
     class: `grid-item${isNote ? ' grid-note' : ''}`,
     type: 'button',
@@ -872,6 +943,56 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );
+}
+
+function domainOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return url; }
+}
+
+/** Square link tile for the profile grid. The whole tile opens the original
+ *  URL; the raw URL is never shown as the tile's content. */
+function linkGridItem(post, url, { reposted = false } = {}) {
+  const domain = domainOf(url);
+  const title = el('span', { class: 'grid-link-title', dir: 'auto', text: domain });
+  const site = el('span', { class: 'grid-link-site', dir: 'auto', text: domain });
+  const fallback = el('span', { class: 'grid-link-fallback' },
+    el('span', { class: 'grid-link-icon' }, icon('link', 'sm')),
+    title,
+    site,
+  );
+  const media = el('span', { class: 'grid-link-media' });
+  const tile = el('a', {
+    class: 'grid-item grid-link',
+    href: url,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    'aria-label': post.caption || domain,
+    title: url,
+  },
+    media,
+    fallback,
+    el('span', { class: 'grid-link-domain', dir: 'ltr', text: domain }),
+    reposted
+      ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
+      : null,
+    el('span', { class: 'grid-overlay' },
+      el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
+      el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
+    ),
+  );
+
+  getLinkPreview(url).then((data) => {
+    if (!data || !data.ok || !tile.isConnected) return;
+    if (data.siteName) site.textContent = data.siteName;
+    if (data.title) title.textContent = data.title;
+    if (data.image) {
+      const img = el('img', { src: data.image, alt: '', loading: 'lazy', decoding: 'async' });
+      img.addEventListener('load', () => { img.classList.add('ready'); tile.classList.add('has-image'); });
+      img.addEventListener('error', () => { img.remove(); tile.classList.remove('has-image'); });
+      media.appendChild(img);
+    }
+  }).catch(() => { /* keep the clean text fallback */ });
+  return tile;
 }
 
 /**

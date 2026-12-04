@@ -2387,3 +2387,85 @@ Object.assign(fr, {
   'history.v681.p1': 'Correction des liens et mentions invisibles sur les bulles envoyées (couleur identique) ; nouveaux jetons de lien par thème et vérification du contraste sur les huit thèmes.',
   'history.v681.p2': "L'aperçu remplace l'URL sur place une fois chargé, garde l'URL cliquable en secours en cas d'échec, gère plusieurs URL par message et préserve le texte autour.",
 });
+
+/* ---- 6.8.2 profile visibility + Home pin + square link tiles -------- */
+Object.assign(en, {
+  'card.options': 'Post options',
+  'post.pinnedHome': 'Pinned',
+  'post.pinHome': 'Pin to Home',
+  'post.unpinHome': 'Unpin from Home',
+  'post.pinnedToast': 'Post pinned to Home.',
+  'post.unpinnedToast': 'Post unpinned from Home.',
+  'post.removeFromPosts': 'Remove from Posts',
+  'post.showInPosts': 'Show in Posts',
+  'post.removedFromPosts': 'Removed from Posts. The post is still visible in feeds.',
+  'post.shownInPosts': 'Shown in Posts again.',
+  'post.noCaption': 'No caption',
+  'profile.hiddenPosts': 'Hidden posts',
+  'profile.noHiddenPosts': 'No hidden posts.',
+  'profile.hiddenPostsHint': 'Hidden from your profile grid only. The post, its likes, comments and feed presence are unchanged.',
+});
+Object.assign(fa, {
+  'card.options': 'گزینه‌های پست',
+  'post.pinnedHome': 'سنجاق‌شده',
+  'post.pinHome': 'سنجاق به خانه',
+  'post.unpinHome': 'برداشتن سنجاق از خانه',
+  'post.pinnedToast': 'پست به خانه سنجاق شد.',
+  'post.unpinnedToast': 'سنجاق پست از خانه برداشته شد.',
+  'post.removeFromPosts': 'حذف از پست‌ها',
+  'post.showInPosts': 'نمایش در پست‌ها',
+  'post.removedFromPosts': 'از پست‌های پروفایل حذف شد؛ پست همچنان در فیدها دیده می‌شود.',
+  'post.shownInPosts': 'دوباره در پست‌ها نمایش داده می‌شود.',
+  'post.noCaption': 'بدون متن',
+  'profile.hiddenPosts': 'پست‌های پنهان',
+  'profile.noHiddenPosts': 'پست پنهانی نیست.',
+  'profile.hiddenPostsHint': 'فقط از شبکه‌ی پروفایل تو پنهان شده‌اند. خود پست، لایک‌ها، نظرها و نمایش در فید تغییری نمی‌کند.',
+});
+Object.assign(fr, {
+  'card.options': 'Options de la publication',
+  'post.pinnedHome': 'Épinglé',
+  'post.pinHome': 'Épingler à l’accueil',
+  'post.unpinHome': 'Détacher de l’accueil',
+  'post.pinnedToast': 'Publication épinglée à l’accueil.',
+  'post.unpinnedToast': 'Publication détachée de l’accueil.',
+  'post.removeFromPosts': 'Retirer des publications',
+  'post.showInPosts': 'Afficher dans les publications',
+  'post.removedFromPosts': 'Retirée des publications. Elle reste visible dans les fils.',
+  'post.shownInPosts': 'De nouveau affichée dans les publications.',
+  'post.noCaption': 'Sans légende',
+  'profile.hiddenPosts': 'Publications masquées',
+  'profile.noHiddenPosts': 'Aucune publication masquée.',
+  'profile.hiddenPostsHint': 'Masquées de votre grille de profil uniquement. La publication, ses likes, commentaires et sa présence dans le fil restent inchangés.',
+});
+
+/* ---- 6.8.2 profile link tiles, visibility and Home pin --------------- */
+Object.assign(en, {
+  'settings.version': 'Version 6.8.2',
+  'settings.versionHistoryHint': 'Every release, from the first build to 6.8.2.',
+  'history.subtitle': 'From the first build to 6.8.2',
+  'history.v682.title': 'Square link previews, reversible profile hiding, Home pin',
+  'history.v682.summary': 'Link notes now show square previews in the profile grid, posts can be removed from Posts without being deleted, and the Saber account can pin one post to Home.',
+  'history.v682.p1': 'A link note in the profile Posts grid renders as a square 1:1 preview (image or a clean title/domain fallback) that opens the destination; the raw URL is never the tile text.',
+  'history.v682.p2': '“Remove from Posts” hides a post from its author’s profile grid while keeping the post, its likes, comments, reposts and feed presence intact. “Show in Posts” restores it without a duplicate.',
+  'history.v682.p3': 'The Saber creator account can pin one of its own posts to the top of Home, with a pinned marker and an unpin action; the restriction is enforced on the server.',
+});
+Object.assign(fa, {
+  'settings.version': 'نسخه ۶.۸.۲',
+  'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۸.۲.',
+  'history.subtitle': 'از اولین ساخت تا ۶.۸.۲',
+  'history.v682.title': 'پیش‌نمایش مربعی پیوند، پنهان‌سازی برگشت‌پذیر و سنجاق خانه',
+  'history.v682.summary': 'یادداشت‌های پیوند حالا در شبکه‌ی پروفایل پیش‌نمایش مربعی دارند، پست‌ها بدون حذف از «پست‌ها» کنار می‌روند و حساب Saber می‌تواند یک پست را به خانه سنجاق کند.',
+  'history.v682.p1': 'یادداشت پیوند در شبکه‌ی پست‌ها به‌صورت پیش‌نمایش مربعی ۱:۱ (تصویر یا جایگزینِ تمیزِ عنوان/دامنه) نمایش داده می‌شود و مقصد را باز می‌کند؛ نشانی خام هرگز متن کاشی نیست.',
+  'history.v682.p2': '«حذف از پست‌ها» پست را فقط از شبکه‌ی پروفایل نویسنده پنهان می‌کند و پست، لایک‌ها، نظرها، بازفرست‌ها و نمایش در فید را دست‌نخورده نگه می‌دارد. «نمایش در پست‌ها» آن را بدون تکرار برمی‌گرداند.',
+  'history.v682.p3': 'حساب سازنده‌ی Saber می‌تواند یکی از پست‌های خودش را به بالای خانه سنجاق کند، با نشان سنجاق و امکان برداشتن آن؛ این محدودیت در سرور اعمال می‌شود.',
+});
+Object.assign(fr, {
+  'settings.version': 'Version 6.8.2',
+  'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.8.2.',
+  'history.subtitle': 'Du premier build à la 6.8.2',
+  'history.v682.title': 'Aperçus carrés, masquage réversible et épinglage d’accueil',
+  'history.v682.summary': 'Les notes-liens affichent un aperçu carré dans la grille du profil, les publications peuvent être retirées des publications sans être supprimées, et le compte Saber peut épingler une publication à l’accueil.',
+  'history.v682.p1': 'Une note-liens de la grille du profil devient un aperçu carré 1:1 (image ou repli propre titre/domaine) qui ouvre la destination ; l’URL brute n’est jamais le texte de la tuile.',
+  'history.v682.p2': '« Retirer des publications » masque la publication de la grille de son auteur tout en conservant la publication, ses likes, commentaires, reposts et sa présence dans le fil. « Afficher dans les publications » la restaure sans doublon.',
+  'history.v682.p3': 'Le compte créateur Saber peut épingler une de ses propres publications en haut de l’accueil, avec un marqueur et une action de détachement ; la restriction est appliquée côté serveur.',
+});

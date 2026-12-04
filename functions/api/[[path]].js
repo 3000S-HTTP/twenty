@@ -223,6 +223,7 @@ function publicUser(row, viewerId) {
         ? true : !!Number(row.link_previews),
       mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
         ? true : !!Number(row.mention_notifications),
+      canPinHome: Number(row.is_creator) === 1,
     } : {}),
   };
 }
@@ -331,7 +332,36 @@ function postMedia(row) {
     }));
 }
 
-function postView(row) {
+/* Home pin ---------------------------------------------------------- */
+
+const HOME_PIN_KEY = 'home_pin';
+
+async function homePinId(env) {
+  const row = await env.DB.prepare('SELECT value FROM meta WHERE key = ?').bind(HOME_PIN_KEY).first();
+  const id = row ? Number(row.value) : 0;
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+async function setHomePin(env, id) {
+  await env.DB.prepare(
+    `INSERT INTO meta (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).bind(HOME_PIN_KEY, String(id)).run();
+}
+
+async function clearHomePin(env, id) {
+  if (id === undefined || id === null) {
+    await env.DB.prepare('DELETE FROM meta WHERE key = ?').bind(HOME_PIN_KEY).run();
+    return;
+  }
+  if ((await homePinId(env)) === Number(id)) {
+    await env.DB.prepare('DELETE FROM meta WHERE key = ?').bind(HOME_PIN_KEY).run();
+  }
+}
+
+const canPinHome = (user) => !!user && Number(user.is_creator) === 1;
+
+function postView(row, pinnedId = null) {
   const media = postMedia(row);
   // The cover is a presentation choice only. NULL means the first slide, so
   // every existing post keeps exactly the image it showed before.
@@ -356,6 +386,8 @@ function postView(row) {
       ? true
       : !!Number(row.comments_enabled),
     previewDisabled: !!Number(row.preview_disabled || 0),
+    hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
+    pinnedHome: pinnedId !== null && Number(row.id) === Number(pinnedId),
     author: {
       id: row.user_id,
       username: row.username,
@@ -1286,7 +1318,7 @@ async function getProfile(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
   if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
-  const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC`)
+  const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 0 ORDER BY p.id DESC`)
     .bind(viewer, viewer, target.id)
     .all();
   const posts = (rows.results || []).map(postView);
@@ -1764,6 +1796,7 @@ async function unmuteConversation(_request, env, { user, params }) {
 async function listPosts(_request, env, { user, url }) {
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
+  const pinnedId = await homePinId(env);
 
   // Cursor is opaque: "<created_at>:<row id>"; a bare number keeps older
   // clients working.
@@ -1788,6 +1821,10 @@ async function listPosts(_request, env, { user, url }) {
   if (viewer) {
     postClauses.push('p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
     postParams.push(viewer);
+  }
+  if (pinnedId) {
+    postClauses.push('p.id <> ?');
+    postParams.push(pinnedId);
   }
   const postCursor = cursorSql('p');
   if (postCursor) { postClauses.push(postCursor); postParams.push(...cursorParams); }
@@ -1819,7 +1856,17 @@ async function listPosts(_request, env, { user, url }) {
 
   const last = items[items.length - 1];
   const nextBefore = items.length === limit && last ? `${last.at}:${last.sortId}` : null;
-  return json(200, { posts: items.map((item) => item.view), nextBefore });
+  let pinnedView = null;
+  if (!rawBefore && pinnedId) {
+    const pinnedRow = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
+      .bind(viewer, viewer, pinnedId)
+      .first();
+    if (pinnedRow) pinnedView = postView(pinnedRow, pinnedId);
+  }
+  return json(200, {
+    posts: pinnedView ? [pinnedView, ...items.map((item) => item.view)] : items.map((item) => item.view),
+    nextBefore,
+  });
 }
 
 async function getPost(_request, env, { user, params }) {
@@ -1828,7 +1875,7 @@ async function getPost(_request, env, { user, params }) {
     .bind(user ? user.id : null, user ? user.id : null, id)
     .first();
   if (!row) throw new HttpError(404, 'That post is gone.');
-  return json(200, { post: postView(row) });
+  return json(200, { post: postView(row, await homePinId(env)) });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1998,9 +2045,51 @@ async function deletePost(_request, env, { user, params }) {
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const media = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ?').bind(id).all();
   await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
+  await clearHomePin(env, id);
   const keys = new Set([row.image, ...(media.results || []).map((item) => item.image)].filter(Boolean));
   for (const key of keys) await removeUpload(env, key);
   return json(200, { ok: true });
+}
+
+/** Reversible profile visibility (owner only). */
+async function setPostVisibility(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+  const body = await readJson(request);
+  const hidden = !!body.hidden;
+  await env.DB.prepare('UPDATE posts SET hidden_from_profile = ? WHERE id = ?')
+    .bind(hidden ? 1 : 0, id)
+    .run();
+  return json(200, { id, hidden });
+}
+
+async function listHiddenPosts(_request, env, { user }) {
+  const pinnedId = await homePinId(env);
+  const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 1 ORDER BY p.id DESC`)
+    .bind(user.id, user.id, user.id)
+    .all();
+  return json(200, { posts: (rows.results || []).map((row) => postView(row, pinnedId)) });
+}
+
+/** Saber-only Home pin. Creator flag is verified server-side; the client's
+ *  username or submitted ids are never trusted. */
+async function pinPostHome(_request, env, { user, params }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can pin a post to Home.');
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'You can only pin your own post.');
+  await setHomePin(env, id);
+  return json(200, { pinned: true, id });
+}
+
+async function unpinPostHome(_request, env, { user, params }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can unpin a Home post.');
+  const id = toStringId(params.id);
+  await clearHomePin(env, id);
+  return json(200, { pinned: false });
 }
 
 async function updatePost(request, env, { user, params }) {
@@ -3374,6 +3463,9 @@ const routes = [
   ['DELETE', /^\/api\/posts\/(\d+)\/repost$/, true, unrepostPost],
   ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
   ['PATCH', /^\/api\/posts\/(\d+)\/comments$/, true, setPostComments],
+  ['PATCH', /^\/api\/posts\/(\d+)\/visibility$/, true, setPostVisibility],
+  ['POST', /^\/api\/posts\/(\d+)\/pin-home$/, true, pinPostHome],
+  ['DELETE', /^\/api\/posts\/(\d+)\/pin-home$/, true, unpinPostHome],
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
   ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
   ['POST', /^\/api\/comments\/(\d+)\/like$/, true, toggleCommentLike],
@@ -3404,6 +3496,7 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['GET', /^\/api\/me\/hidden-posts$/, true, listHiddenPosts],
   ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
@@ -3431,6 +3524,9 @@ const PARAM_KEYS = {
   unrepostPost: ['id'],
   toggleLike: ['id'],
   setPostComments: ['id'],
+  setPostVisibility: ['id'],
+  pinPostHome: ['id'],
+  unpinPostHome: ['id'],
   listComments: ['id'],
   addComment: ['id'],
   toggleCommentLike: ['id'],

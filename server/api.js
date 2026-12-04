@@ -87,6 +87,8 @@ function publicUser(row, viewerId) {
         ? true : !!Number(row.link_previews),
       mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
         ? true : !!Number(row.mention_notifications),
+      // The stable creator identity (the Saber account) may pin Home posts.
+      canPinHome: Number(row.is_creator) === 1,
     } : {}),
   };
 }
@@ -194,7 +196,38 @@ function postMedia(row) {
     }));
 }
 
-function postView(row) {
+/* Home pin ---------------------------------------------------------- */
+
+/** The one active Home pin, stored as a small `meta` key (no new table). */
+const HOME_PIN_KEY = 'home_pin';
+
+function homePinId() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(HOME_PIN_KEY);
+  const id = row ? Number(row.value) : 0;
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+function setHomePin(id) {
+  db.prepare(
+    `INSERT INTO meta (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(HOME_PIN_KEY, String(id));
+}
+
+/** Clear the pin only when it points at `id` (or unconditionally without one). */
+function clearHomePin(id) {
+  if (id === undefined || id === null) {
+    db.prepare('DELETE FROM meta WHERE key = ?').run(HOME_PIN_KEY);
+    return;
+  }
+  if (homePinId() === Number(id)) db.prepare('DELETE FROM meta WHERE key = ?').run(HOME_PIN_KEY);
+}
+
+/** The stable identity of the Saber account is its creator flag, not a
+ *  display name or a client-supplied username. */
+const canPinHome = (user) => !!user && Number(user.is_creator) === 1;
+
+function postView(row, pinnedId = null) {
   const media = postMedia(row);
   // The cover is a presentation choice only. NULL means the first slide, so
   // every existing post keeps exactly the image it showed before.
@@ -219,6 +252,8 @@ function postView(row) {
       ? true
       : !!Number(row.comments_enabled),
     previewDisabled: !!Number(row.preview_disabled || 0),
+    hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
+    pinnedHome: pinnedId !== null && Number(row.id) === Number(pinnedId),
     author: {
       id: row.user_id,
       username: row.username,
@@ -1174,7 +1209,7 @@ function getProfile(req, res, { user, params }) {
   if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
   const posts = db
-    .prepare(`${POST_SELECT} WHERE p.user_id = ? ORDER BY p.id DESC`)
+    .prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 0 ORDER BY p.id DESC`)
     .all(viewer, viewer, target.id);
   const reposts = db
     .prepare(`${REPOST_SELECT} WHERE r.user_id = ? ORDER BY r.id DESC LIMIT 60`)
@@ -1609,6 +1644,7 @@ function unmuteConversation(_req, res, { user, params }) {
 function listPosts(req, res, { user, url }) {
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
+  const pinnedId = homePinId();
 
   // Cursor is opaque to the client: "<created_at>:<row id>" for the merged
   // stream. A bare number (an older client) still means "row id below this".
@@ -1633,6 +1669,12 @@ function listPosts(req, res, { user, url }) {
   if (viewer) {
     postClauses.push('p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
     postParams.push(viewer);
+  }
+  if (pinnedId) {
+    // The pin is returned once at the top of the first page, so keep it out of
+    // its chronological slot (and out of every later page) to avoid a duplicate.
+    postClauses.push('p.id <> ?');
+    postParams.push(pinnedId);
   }
   const postCursor = cursorSql('p');
   if (postCursor) { postClauses.push(postCursor); postParams.push(...cursorParams); }
@@ -1664,7 +1706,15 @@ function listPosts(req, res, { user, url }) {
 
   const last = items[items.length - 1];
   const nextBefore = items.length === limit && last ? `${last.at}:${last.sortId}` : null;
-  json(res, 200, { posts: items.map((item) => item.view), nextBefore });
+  let pinnedView = null;
+  if (!rawBefore && pinnedId) {
+    const pinnedRow = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(viewer, viewer, pinnedId);
+    if (pinnedRow) pinnedView = postView(pinnedRow, pinnedId);
+  }
+  json(res, 200, {
+    posts: pinnedView ? [pinnedView, ...items.map((item) => item.view)] : items.map((item) => item.view),
+    nextBefore,
+  });
 }
 
 function getPost(req, res, { user, params }) {
@@ -1672,7 +1722,7 @@ function getPost(req, res, { user, params }) {
   const viewer = user ? user.id : null;
   const row = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(viewer, viewer, id);
   if (!row) throw new HttpError(404, 'That post is gone.');
-  json(res, 200, { post: postView(row) });
+  json(res, 200, { post: postView(row, homePinId()) });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1827,9 +1877,52 @@ function deletePost(req, res, { user, params }) {
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const media = db.prepare('SELECT image FROM post_media WHERE post_id = ?').all(id);
   db.prepare('DELETE FROM posts WHERE id = ?').run(id);
+  clearHomePin(id);
   const keys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
   for (const key of keys) removeUpload(key);
   json(res, 200, { ok: true });
+}
+
+/** Reversible profile visibility: hide/show one of the owner's posts from their
+ *  profile Posts grid. The post itself, its feed presence and all engagement are
+ *  untouched. */
+async function setPostVisibility(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT user_id FROM posts WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+  const body = await readJson(req);
+  const hidden = !!body.hidden;
+  db.prepare('UPDATE posts SET hidden_from_profile = ? WHERE id = ?').run(hidden ? 1 : 0, id);
+  json(res, 200, { id, hidden });
+}
+
+/** The signed-in owner's posts currently hidden from their profile Posts grid. */
+function listHiddenPosts(_req, res, { user }) {
+  const pinnedId = homePinId();
+  const rows = db
+    .prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 1 ORDER BY p.id DESC`)
+    .all(user.id, user.id, user.id);
+  json(res, 200, { posts: rows.map((row) => postView(row, pinnedId)) });
+}
+
+/** Pin one of the Saber account's own posts to the top of Home. The creator
+ *  flag is the stable server-side identity; client usernames are never trusted. */
+function pinPostHome(_req, res, { user, params }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can pin a post to Home.');
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT user_id FROM posts WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'You can only pin your own post.');
+  setHomePin(id);
+  json(res, 200, { pinned: true, id });
+}
+
+function unpinPostHome(_req, res, { user, params }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can unpin a Home post.');
+  const id = toStringId(params.id);
+  clearHomePin(id);
+  json(res, 200, { pinned: false });
 }
 
 async function updatePost(req, res, { user, params }) {
@@ -3127,6 +3220,9 @@ const routes = [
   ['DELETE', /^\/api\/posts\/(\d+)\/repost$/, true, unrepostPost],
   ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
   ['PATCH', /^\/api\/posts\/(\d+)\/comments$/, true, setPostComments],
+  ['PATCH', /^\/api\/posts\/(\d+)\/visibility$/, true, setPostVisibility],
+  ['POST', /^\/api\/posts\/(\d+)\/pin-home$/, true, pinPostHome],
+  ['DELETE', /^\/api\/posts\/(\d+)\/pin-home$/, true, unpinPostHome],
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
   ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
   ['POST', /^\/api\/comments\/(\d+)\/like$/, true, toggleCommentLike],
@@ -3157,6 +3253,7 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['GET', /^\/api\/me\/hidden-posts$/, true, listHiddenPosts],
   ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
@@ -3184,6 +3281,9 @@ const PARAM_KEYS = {
   unrepostPost: ['id'],
   toggleLike: ['id'],
   setPostComments: ['id'],
+  setPostVisibility: ['id'],
+  pinPostHome: ['id'],
+  unpinPostHome: ['id'],
   listComments: ['id'],
   addComment: ['id'],
   toggleCommentLike: ['id'],

@@ -180,6 +180,11 @@ function fetchPreview(url) {
   return previewCache.get(url);
 }
 
+/** Shared, cached preview metadata lookup (used by the profile grid). */
+export function getLinkPreview(url) {
+  return fetchPreview(url);
+}
+
 function hostOf(url) {
   try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return url; }
 }

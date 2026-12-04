@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS posts (
   caption          TEXT NOT NULL DEFAULT '',
   comments_enabled INTEGER NOT NULL DEFAULT 1,
   preview_disabled INTEGER NOT NULL DEFAULT 0,
+  hidden_from_profile INTEGER NOT NULL DEFAULT 0,
   created_at       INTEGER NOT NULL
 );
 
@@ -484,6 +485,11 @@ if (!postColumns.some((column) => column.name === 'comments_enabled')) {
 // Per-post suppression of the automatic link preview.
 if (!postColumns.some((column) => column.name === 'preview_disabled')) {
   db.exec('ALTER TABLE posts ADD COLUMN preview_disabled INTEGER NOT NULL DEFAULT 0');
+}
+// Reversible "removed from the profile Posts section" flag. The post, its
+// likes/comments/reposts and its feed presence are all untouched.
+if (!postColumns.some((column) => column.name === 'hidden_from_profile')) {
+  db.exec('ALTER TABLE posts ADD COLUMN hidden_from_profile INTEGER NOT NULL DEFAULT 0');
 }
 // Image crops and cover selection are presentation-only additions.
 if (!postColumns.some((column) => column.name === 'image_crop')) {

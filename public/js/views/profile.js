@@ -1,6 +1,6 @@
 import {
   el, icon, clear, spinner, avatar, emptyState, toast, creatorBadge,
-  confirmDialog, openModal,
+  confirmDialog, openModal, fullDate,
 } from '../ui.js';
 import { api } from '../api.js';
 import { navigate } from '../store.js';
@@ -87,6 +87,10 @@ export async function renderProfile(mount, { username }) {
           ? el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
               icon('plus', 'sm'), t('feed.sharePhoto'))
           : null));
+      if (profile.user.isMe) {
+        section.appendChild(el('div', { class: 'grid-head', style: { justifyContent: 'center', marginTop: '.8rem' } },
+          hiddenPostsButton()));
+      }
       return section;
     }
 
@@ -99,7 +103,10 @@ export async function renderProfile(mount, { username }) {
         startArrange(entries.map((entry) => entry.key));
       });
     }
-    section.append(el('div', { class: 'grid-head' }, title, arrangeBtn), gridView(entries));
+    const headActions = el('div', { class: 'grid-head-actions' },
+      profile.user.isMe ? hiddenPostsButton() : null,
+      arrangeBtn);
+    section.append(el('div', { class: 'grid-head' }, title, headActions), gridView(entries));
     return section;
 
     /** Owner-only drag/touch arrangement; only presentation order is saved. */
@@ -237,6 +244,63 @@ export async function renderProfile(mount, { username }) {
       grid.appendChild(tile);
     });
     return grid;
+  }
+
+  /* ---- hidden from Posts (owner-only, reversible) ------------------- */
+
+  function hiddenPostsButton() {
+    const btn = el('button', { class: 'btn sm btn-ghost', type: 'button' },
+      icon('eyeOff', 'sm'), t('profile.hiddenPosts'));
+    btn.addEventListener('click', () => openHiddenPosts());
+    return btn;
+  }
+
+  async function openHiddenPosts() {
+    let posts = [];
+    try {
+      posts = (await api.hiddenPosts()).posts || [];
+    } catch (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    openModal((box, close) => {
+      box.appendChild(el('div', { class: 'modal-head' },
+        el('h2', {}, icon('eyeOff', 'sm'), ' ', t('profile.hiddenPosts'))));
+      if (!posts.length) {
+        box.appendChild(el('p', { class: 'muted', text: t('profile.noHiddenPosts') }));
+        return;
+      }
+      box.appendChild(el('p', { class: 'hint', text: t('profile.hiddenPostsHint') }));
+      const list = el('div', { class: 'hidden-list' });
+      for (const post of posts) {
+        const thumb = el('span', { class: 'hidden-thumb' });
+        if (post.image) thumb.appendChild(el('img', { src: post.image, alt: '', loading: 'lazy' }));
+        else thumb.appendChild(icon('pencil', 'sm'));
+        const text = String(post.caption || '').replace(/\s+/g, ' ').trim();
+        const body = el('div', { class: 'hidden-body' },
+          el('span', { class: 'hidden-text', dir: 'auto', text: text ? (text.length > 90 ? `${text.slice(0, 89)}…` : text) : t('post.noCaption') }),
+          el('span', { class: 'hidden-meta', text: fullDate(post.createdAt) }),
+        );
+        const show = el('button', { class: 'btn sm btn-primary', type: 'button' },
+          icon('eye', 'sm'), t('post.showInPosts'));
+        const row = el('div', { class: 'hidden-row' }, thumb, body, show);
+        show.addEventListener('click', async () => {
+          show.disabled = true;
+          try {
+            await api.setPostVisibility(post.id, false);
+            toast(t('post.shownInPosts'), 'success');
+            row.remove();
+            load();
+            if (!list.children.length) close();
+          } catch (error) {
+            toast(error.message, 'error');
+            show.disabled = false;
+          }
+        });
+        list.appendChild(row);
+      }
+      box.appendChild(list);
+    });
   }
 
   /** A stat that reads "N label" with the number in the pixel font. */

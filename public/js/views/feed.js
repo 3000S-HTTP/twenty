@@ -69,7 +69,10 @@ export async function renderFeed(mount) {
     list.querySelector('.empty-state')?.remove();
     const card = postCard(post);
     card.dataset.postId = String(post.id);
-    list.prepend(card);
+    // Keep a Home pin first; otherwise prepend the new post as usual.
+    const pinned = list.querySelector('.post.is-pinned');
+    if (pinned) pinned.after(card);
+    else list.prepend(card);
   });
 
   await load();
