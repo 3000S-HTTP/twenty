@@ -94,18 +94,24 @@ export async function renderMessages(mount, { id } = {}) {
     });
   }
 
+  function archivedAvatar(size) {
+    return el('span', { class: 'avatar is-fallback', style: { '--av-size': `${size}px` } }, icon('chat', 'sm'));
+  }
+
   function convItem(conv) {
+    const archived = !!conv.archived;
+    const name = archived ? t('messages.savedChat') : authorName(conv.other);
     return el('button', {
-      class: `conv-item${conv.id === convId ? ' active' : ''}`,
+      class: `conv-item${conv.id === convId ? ' active' : ''}${archived ? ' archived' : ''}`,
       type: 'button',
       onClick: () => navigate(`/messages/${conv.id}`),
     },
-      avatar(conv.other, 48),
+      archived ? archivedAvatar(48) : avatar(conv.other, 48),
       el('div', { class: 'who' },
         el('span', { class: 'name' },
           el('span', { class: 'name-row' },
-            el('span', { text: authorName(conv.other) }),
-            creatorBadge(conv.other),
+            el('span', { text: name }),
+            archived ? null : creatorBadge(conv.other),
             conv.muted ? el('span', {
               class: 'muted-mark',
               title: t('messages.mutedBadge'),
@@ -118,7 +124,7 @@ export async function renderMessages(mount, { id } = {}) {
           class: 'last',
           text: conv.lastMessage
             ? previewText(conv.lastMessage)
-            : t('messages.sayHello'),
+            : (archived ? t('messages.archivedNote') : t('messages.sayHello')),
         }),
       ),
       el('span', { class: 'when', text: conv.lastMessage ? timeAgo(conv.lastMessage.createdAt) : '' }),
@@ -169,6 +175,7 @@ export async function renderMessages(mount, { id } = {}) {
     }
 
     const conv = data.conversation;
+    const archived = !!conv.archived;
     clear(chatPanel);
 
     let lastId = 0;
@@ -183,7 +190,7 @@ export async function renderMessages(mount, { id } = {}) {
     let selectMode = false;
     let repliedTo = null;
 
-    const otherName = authorName(conv.other);
+    const otherName = archived ? t('messages.savedChat') : authorName(conv.other);
 
     /* ---- attachment helpers ------------------------------------------- */
 
@@ -433,16 +440,19 @@ export async function renderMessages(mount, { id } = {}) {
 
       msg.appendChild(el('span', { class: 'stamp' },
         el('span', { class: 'stamp-time', text: clockTime(message.createdAt) }),
-        message.mine ? el('span', { class: 'msg-status' }) : null,
+        message.mine && !archived ? el('span', { class: 'msg-status' }) : null,
       ));
 
-      const menu = el('button', { class: 'msg-menu', type: 'button', 'aria-label': t('messages.actions') }, icon('dots', 'sm'));
-      menu.addEventListener('click', (event) => {
-        event.stopPropagation();
-        if (!selectMode) openSheet(message);
-      });
-
-      row.append(msg, menu);
+      if (!archived) {
+        const menu = el('button', { class: 'msg-menu', type: 'button', 'aria-label': t('messages.actions') }, icon('dots', 'sm'));
+        menu.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (!selectMode) openSheet(message);
+        });
+        row.append(msg, menu);
+      } else {
+        row.append(msg);
+      }
       row.addEventListener('click', () => {
         if (selectMode) toggleSelect(message.id);
       });
@@ -765,21 +775,28 @@ export async function renderMessages(mount, { id } = {}) {
     }, icon('dots'));
     menuBtn.addEventListener('click', () => openChatMenu());
 
+    const whoEl = archived
+      ? el('span', { class: 'who' },
+          el('span', { class: 'name name-row' }, el('span', { text: t('messages.savedChat') })),
+          el('span', { class: 'handle', text: t('messages.archivedNote') }),
+        )
+      : el('a', { class: 'who', href: `#/u/${encodeURIComponent(conv.other.username)}` },
+          el('span', { class: 'name name-row' },
+            el('span', { text: otherName }),
+            creatorBadge(conv.other),
+            mutedNote,
+          ),
+          el('span', { class: 'handle', text: `@${conv.other.username}` }),
+        );
+
     const head = el('div', { class: 'chat-head' },
       el('button', { class: 'icon-btn plain chat-back', type: 'button', 'aria-label': t('messages.back'), onClick: () => navigate('/messages') }, icon('back')),
-      avatar(conv.other, 40),
-      el('a', { class: 'who', href: `#/u/${encodeURIComponent(conv.other.username)}` },
-        el('span', { class: 'name name-row' },
-          el('span', { text: otherName }),
-          creatorBadge(conv.other),
-          mutedNote,
-        ),
-        el('span', { class: 'handle', text: `@${conv.other.username}` }),
-      ),
+      archived ? archivedAvatar(40) : avatar(conv.other, 40),
+      whoEl,
       typingEl,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
-      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
-      menuBtn,
+      archived ? null : el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('messages.select'), title: t('messages.select'), onClick: () => setSelectMode(!selectMode) }, icon('select')),
+      archived ? null : menuBtn,
     );
 
     /* ---- chat options menu -------------------------------------------- */
@@ -1472,7 +1489,9 @@ export async function renderMessages(mount, { id } = {}) {
       }
     });
 
-    const footer = el('div', { class: 'chat-footer' }, recordBar, replyBar, selectBar, form);
+    const readOnlyNote = el('p', { class: 'chat-readonly muted' },
+      icon('lock', 'sm'), ' ', t('messages.archivedReadOnly'));
+    const footer = el('div', { class: 'chat-footer' }, recordBar, replyBar, selectBar, archived ? readOnlyNote : form);
     const chatBox = el('div', { class: 'chat frame' });
     chatBox.append(head, pinnedBox, bubbles, footer);
     chatPanel.appendChild(chatBox);
@@ -1481,9 +1500,14 @@ export async function renderMessages(mount, { id } = {}) {
     for (const message of data.messages) append(message, false);
     paintStatus();
     requestAnimationFrame(() => { bubbles.scrollTop = bubbles.scrollHeight; });
-    input.focus();
+    if (!archived) input.focus();
 
     /* ---- live updates ------------------------------------------------- */
+
+    if (archived) {
+      // A saved thread is frozen: no polling, typing, receipts or reactions.
+      return;
+    }
 
     bindRoute('tick', async () => {
       if (!document.body.contains(chatPanel)) return;

@@ -380,6 +380,19 @@ const CONV_SELECT = `
 
 const CONV_PARAMS = (viewerId) => [viewerId, viewerId, viewerId, viewerId, viewerId];
 
+/* Saved (archived) DM threads have no live counterpart. They only ever hold the
+   surviving participant's own messages, so the view exposes no identity at all
+   for the removed person. */
+const SAVED_CONV_SELECT = `
+  SELECT s.id, s.last_message_at,
+    (SELECT body FROM saved_messages m WHERE m.conversation_id = s.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+    (SELECT a.kind FROM saved_message_attachments a WHERE a.message_id =
+       (SELECT m.id FROM saved_messages m WHERE m.conversation_id = s.id ORDER BY m.id DESC LIMIT 1)) AS last_kind,
+    (SELECT sender_id FROM saved_messages m WHERE m.conversation_id = s.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
+    (SELECT created_at FROM saved_messages m WHERE m.conversation_id = s.id ORDER BY m.id DESC LIMIT 1) AS last_at
+  FROM saved_conversations s
+`;
+
 /* ------------------------------------------------------------------ */
 /* Direct-message attachments                                          */
 /* ------------------------------------------------------------------ */
@@ -541,6 +554,41 @@ function conversationById(id, viewerId) {
     .prepare(`${CONV_SELECT} WHERE c.id = ? AND (c.user_a = ? OR c.user_b = ?)`)
     .get(...CONV_PARAMS(viewerId), id, viewerId, viewerId);
   return row ? conversationView(row, viewerId) : null;
+}
+
+/** A read-only archived thread. `other` is null: the removed participant has no
+ *  identity to show and must never appear as a "[deleted]" placeholder. */
+function savedConversationView(row, viewerId) {
+  return {
+    id: row.id,
+    archived: true,
+    other: null,
+    lastMessage: row.last_body || row.last_kind
+      ? { body: row.last_body || '', kind: row.last_kind || null, createdAt: row.last_at, mine: row.last_sender === viewerId }
+      : null,
+    unread: 0,
+    otherLastReadAt: 0,
+    otherTyping: false,
+    muted: false,
+    updatedAt: row.last_message_at,
+  };
+}
+
+function savedConversationById(id, viewerId) {
+  const row = db.prepare(`${SAVED_CONV_SELECT} WHERE s.id = ? AND s.owner_id = ?`).get(id, viewerId);
+  return row ? savedConversationView(row, viewerId) : null;
+}
+
+/** One query for a page of saved-thread messages, keyed by message id. */
+function savedAttachmentsForMessages(ids) {
+  const map = new Map();
+  if (!ids.length) return map;
+  const marks = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare(`SELECT * FROM saved_message_attachments WHERE message_id IN (${marks})`)
+    .all(...ids);
+  for (const row of rows) map.set(row.message_id, row);
+  return map;
 }
 
 const messageView = (row, viewerId, reactions = emptyReactions(), attachment = null) => ({
@@ -866,17 +914,63 @@ async function changeUsername(req, res, { user }) {
   json(res, 200, { user: publicUser(userRow(user.id), user.id), previous: user.username });
 }
 
-/** Close the signed-in account without destroying its history. Sign-in stops
- *  immediately, the password is cleared and the username/email are rewritten to
- *  free them for reuse, while every post, comment and message stays and shows
- *  the author as "[deleted]". The account row is kept, so it can be restored by
- *  an administrator. */
+/** Every upload key owned by this account: avatar, post media, songs, the
+ *  attachments of its live messages, and the attachments of saved threads it
+ *  owns (its own messages kept from someone else's earlier deletion). Keys are
+ *  captured before any rows are removed so nothing is missed. */
+function collectUserUploadKeys(userId) {
+  const keys = new Set();
+  const add = (value) => { if (value) keys.add(value); };
+  const user = db.prepare('SELECT avatar FROM users WHERE id = ?').get(userId);
+  if (user) add(user.avatar);
+  for (const row of db.prepare('SELECT image FROM posts WHERE user_id = ?').all(userId)) add(row.image);
+  for (const row of db
+    .prepare('SELECT image FROM post_media WHERE post_id IN (SELECT id FROM posts WHERE user_id = ?)')
+    .all(userId)) add(row.image);
+  for (const row of db.prepare('SELECT audio, cover FROM songs WHERE user_id = ?').all(userId)) {
+    add(row.audio);
+    add(row.cover);
+  }
+  for (const row of db
+    .prepare(
+      `SELECT a.key, a.thumb FROM message_attachments a
+        JOIN messages m ON m.id = a.message_id
+       WHERE m.sender_id = ?`,
+    )
+    .all(userId)) {
+    add(row.key);
+    add(row.thumb);
+  }
+  for (const row of db
+    .prepare(
+      `SELECT a.key, a.thumb FROM saved_message_attachments a
+        JOIN saved_messages m ON m.id = a.message_id
+        JOIN saved_conversations s ON s.id = m.conversation_id
+       WHERE s.owner_id = ?`,
+    )
+    .all(userId)) {
+    add(row.key);
+    add(row.thumb);
+  }
+  return [...keys];
+}
+
+/** Permanently delete the signed-in account and everything it owns.
+ *
+ *  The account row itself is removed, so no profile, search result, post,
+ *  comment, reaction, friendship or "[deleted]" placeholder survives. Before
+ *  the row goes, the other participant's messages in every shared 1:1
+ *  conversation are copied into the saved_conversations tables (a conversation
+ *  cannot reference a deleted user row under D1's always-on foreign keys), then
+ *  every live conversation involving this account is dropped in one step.
+ *  Surviving upload bytes are kept; the deleted account's owned uploads are
+ *  removed once no record still references them. Requires the current password
+ *  and the exact username as confirmation. */
 async function deleteAccount(req, res, { user }) {
   const body = await readJson(req);
   const password = String(body.password ?? '');
   const typed = clampText(body.username, 40);
   if (user.is_creator) throw new HttpError(403, 'The creator account cannot be deleted.');
-  if (user.deleted_at) throw new HttpError(400, 'This account is already closed.');
   if (!verifyPassword(password, user.password_salt, user.password_hash)) {
     throw new HttpError(403, 'Your current password is not correct.');
   }
@@ -884,24 +978,87 @@ async function deleteAccount(req, res, { user }) {
     throw new HttpError(400, 'Type your username to confirm.');
   }
 
-  // A hyphen is not allowed in usernames, so these tombstones can never be
-  // claimed by a real account while still freeing the original values.
-  const tombstone = `deleted-${user.id}`;
+  const uploadKeys = collectUserUploadKeys(user.id);
+  const at = now();
+
   db.exec('BEGIN IMMEDIATE');
   try {
+    // 1. Keep the other participant's messages from every shared conversation,
+    //    then 2. drop those conversations (which removes this account's messages
+    //    and all their reactions, pins, receipts and typing rows by cascade).
     db.prepare(
-      `UPDATE users
-          SET deleted_at = ?, username = ?, email = ?,
-              password_hash = '', password_salt = '',
-              reset_token = NULL, reset_expires = NULL
-        WHERE id = ?`,
-    ).run(now(), tombstone, `${tombstone}@deleted.invalid`, user.id);
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+      `INSERT OR IGNORE INTO saved_conversations
+         (id, owner_id, removed_id, created_at, last_message_at, saved_at)
+       SELECT c.id,
+              CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END,
+              ?, c.created_at,
+              (SELECT MAX(m.created_at) FROM messages m
+                WHERE m.conversation_id = c.id AND m.sender_id <> ?),
+              ?
+         FROM conversations c
+        WHERE (c.user_a = ? OR c.user_b = ?)
+          AND EXISTS (SELECT 1 FROM messages m
+                       WHERE m.conversation_id = c.id AND m.sender_id <> ?)`,
+    ).run(user.id, user.id, user.id, at, user.id, user.id, user.id);
+    db.prepare(
+      `INSERT OR IGNORE INTO saved_messages
+         (id, conversation_id, sender_id, body, reply_to_id, edited_at, forwarded_from, created_at)
+       SELECT m.id, m.conversation_id, m.sender_id, m.body, m.reply_to_id,
+              m.edited_at, m.forwarded_from, m.created_at
+         FROM messages m
+         JOIN saved_conversations s ON s.id = m.conversation_id
+        WHERE m.sender_id <> ?`,
+    ).run(user.id);
+    db.prepare(
+      `INSERT OR IGNORE INTO saved_message_attachments
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
+       SELECT a.message_id, a.kind, a.key, a.mime, a.name, a.size,
+              a.width, a.height, a.duration, a.thumb, a.created_at
+         FROM message_attachments a
+         JOIN saved_messages sm ON sm.id = a.message_id`,
+    ).run();
+
+    // 3. Drop notifications that still point at this account's posts/comments,
+    //    including ones whose recipient is someone else.
+    db.prepare(
+      `DELETE FROM notifications
+        WHERE post_id IN (SELECT id FROM posts WHERE user_id = ?)
+           OR comment_id IN (SELECT id FROM comments WHERE user_id = ?)`,
+    ).run(user.id, user.id);
+
+    // 4. Drop every live conversation involving this account.
+    db.prepare('DELETE FROM conversations WHERE user_a = ? OR user_b = ?').run(user.id, user.id);
+
+    // 4b. Keep other people's replies to this account's comments. The comment
+    //     tree cascades on delete, so re-point replies that sit under one of the
+    //     removed comments: deeper replies keep their surviving parent (and use
+    //     it as their thread root), direct children detach to top level. Nobody
+    //     else's words are removed.
+    db.prepare(
+      `UPDATE comments SET root_id = parent_id
+        WHERE user_id <> ? AND parent_id IS NOT NULL
+          AND parent_id NOT IN (SELECT id FROM comments WHERE user_id = ?)
+          AND root_id IN (SELECT id FROM comments WHERE user_id = ?)`,
+    ).run(user.id, user.id, user.id);
+    db.prepare(
+      `UPDATE comments SET parent_id = NULL, root_id = NULL
+        WHERE user_id <> ? AND parent_id IN (SELECT id FROM comments WHERE user_id = ?)`,
+    ).run(user.id, user.id);
+
+    // 5. Delete the account row. Foreign-key cascades remove the rest of its
+    //    content: posts and their media/likes/comments/reposts, songs, sessions,
+    //    friendships, mutes, remaining notifications, profile order, push
+    //    subscriptions and any saved threads it owns.
+    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     db.exec('COMMIT');
   } catch (error) {
-    db.exec('ROLLBACK');
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
     throw error;
   }
+
+  // Only now are the owned uploads unreferenced; survivors' bytes are still in
+  // use by their saved threads, so cleanupUploads keeps them.
+  cleanupUploads(uploadKeys);
 
   res.setHeader('set-cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
   json(res, 200, { ok: true, deleted: true });
@@ -1842,7 +1999,14 @@ function listConversations(_req, res, { user }) {
   const rows = db
     .prepare(`${CONV_SELECT} WHERE c.user_a = ? OR c.user_b = ? ORDER BY c.last_message_at DESC`)
     .all(...CONV_PARAMS(user.id), user.id, user.id);
-  json(res, 200, { conversations: rows.map((r) => conversationView(r, user.id)) });
+  const savedRows = db
+    .prepare(`${SAVED_CONV_SELECT} WHERE s.owner_id = ? ORDER BY s.last_message_at DESC`)
+    .all(user.id);
+  const conversations = [
+    ...rows.map((r) => conversationView(r, user.id)),
+    ...savedRows.map((r) => savedConversationView(r, user.id)),
+  ].sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  json(res, 200, { conversations });
 }
 
 async function openConversation(req, res, { user }) {
@@ -1865,35 +2029,37 @@ async function openConversation(req, res, { user }) {
 
 function listMessages(req, res, { user, params, url }) {
   const id = toStringId(params.id);
-  const conv = conversationById(id, user.id);
+  let conv = conversationById(id, user.id);
+  const archived = !conv;
+  if (archived) conv = savedConversationById(id, user.id);
   if (!conv) throw new HttpError(404, 'Conversation not found.');
   const before = toStringId(url.searchParams.get('before'));
   const since = toStringId(url.searchParams.get('since'));
   const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
   let nextBefore = null;
   let rows;
+  const table = archived ? 'saved_messages' : 'messages';
   if (since) {
     // Polling for anything newer than the last message we already have.
     rows = db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+      .prepare(`SELECT * FROM ${table} WHERE conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?`)
       .all(id, since, limit);
   } else if (before) {
     rows = db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?')
+      .prepare(`SELECT * FROM ${table} WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?`)
       .all(id, before, limit);
     rows.reverse();
     nextBefore = rows.length === limit ? rows[0].id : null;
   } else {
     rows = db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?')
+      .prepare(`SELECT * FROM ${table} WHERE conversation_id = ? ORDER BY id DESC LIMIT ?`)
       .all(id, limit);
     rows.reverse();
     nextBefore = rows.length === limit ? rows[0].id : null;
   }
 
-  // Opening the conversation (an explicit fetch, not background polling) marks
-  // it read and, if the viewer shares read receipts, tells the other person.
-  if (!since) {
+  // A live conversation is marked read; a saved thread has no one to read for.
+  if (!since && !archived) {
     const readAt = now();
     db.prepare(
       `INSERT INTO reads (conversation_id, user_id, last_read_at) VALUES (?, ?, ?)
@@ -1904,8 +2070,9 @@ function listMessages(req, res, { user, params, url }) {
     }
   }
 
-  const reactions = reactionsForMessages(rows.map((r) => r.id), user.id);
-  const attachments = attachmentsForMessages(rows.map((r) => r.id));
+  const ids = rows.map((r) => r.id);
+  const reactions = archived ? new Map() : reactionsForMessages(ids, user.id);
+  const attachments = archived ? savedAttachmentsForMessages(ids) : attachmentsForMessages(ids);
   json(res, 200, {
     conversation: conv,
     messages: rows.map((r) => messageView(
@@ -1914,7 +2081,7 @@ function listMessages(req, res, { user, params, url }) {
       reactions.get(r.id) || emptyReactions(),
       attachments.get(r.id) || null,
     )),
-    pinned: listPinned(id),
+    pinned: archived ? [] : listPinned(id),
     nextBefore,
   });
 }
@@ -2225,17 +2392,34 @@ function attachmentKeysForMessages(ids) {
   if (!ids.length) return [];
   const marks = ids.map(() => '?').join(',');
   return db
-    .prepare(`SELECT key FROM message_attachments WHERE message_id IN (${marks})`)
+    .prepare(`SELECT key, thumb FROM message_attachments WHERE message_id IN (${marks})`)
     .all(...ids)
-    .map((row) => row.key);
+    .flatMap((row) => [row.key, row.thumb]);
 }
 
-/** Delete each upload only when no remaining message still references it, so
+/** True when any live or saved record still points at this upload key, so a
+ *  forwarded copy keeps working after the original is removed. */
+function uploadReferenced(key) {
+  if (!key) return true;
+  const checks = [
+    ['SELECT 1 FROM message_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
+    ['SELECT 1 FROM saved_message_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
+    ['SELECT 1 FROM posts WHERE image = ? LIMIT 1', [key]],
+    ['SELECT 1 FROM post_media WHERE image = ? LIMIT 1', [key]],
+    ['SELECT 1 FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
+    ['SELECT 1 FROM users WHERE avatar = ? LIMIT 1', [key]],
+  ];
+  for (const [sql, args] of checks) {
+    if (db.prepare(sql).get(...args)) return true;
+  }
+  return false;
+}
+
+/** Delete each upload only when no remaining record still references it, so
  *  a forwarded copy keeps working after the original is removed. */
 function cleanupUploads(keys) {
   for (const key of new Set(keys)) {
-    const used = db.prepare('SELECT 1 FROM message_attachments WHERE key = ? LIMIT 1').get(key);
-    if (!used) removeUpload(key);
+    if (!uploadReferenced(key)) removeUpload(key);
   }
 }
 
@@ -2274,16 +2458,34 @@ function deleteConversation(req, res, { user, params }) {
   const conv = db
     .prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
     .get(id, user.id, user.id);
-  if (!conv) throw new HttpError(404, 'Conversation not found.');
+  if (!conv) {
+    // An archived thread belongs entirely to its surviving owner.
+    const saved = db
+      .prepare('SELECT id FROM saved_conversations WHERE id = ? AND owner_id = ?')
+      .get(id, user.id);
+    if (!saved) throw new HttpError(404, 'Conversation not found.');
+    const keys = db
+      .prepare(
+        `SELECT a.key, a.thumb FROM saved_message_attachments a
+          JOIN saved_messages m ON m.id = a.message_id
+         WHERE m.conversation_id = ?`,
+      )
+      .all(id)
+      .flatMap((row) => [row.key, row.thumb]);
+    db.prepare('DELETE FROM saved_conversations WHERE id = ?').run(id);
+    cleanupUploads(keys);
+    json(res, 200, { ok: true });
+    return;
+  }
   const attachments = db
     .prepare(
-      `SELECT a.key FROM message_attachments a
+      `SELECT a.key, a.thumb FROM message_attachments a
        JOIN messages m ON m.id = a.message_id
        WHERE m.conversation_id = ?`,
     )
     .all(id);
   db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(id);
-  cleanupUploads(attachments.map((row) => row.key));
+  cleanupUploads(attachments.flatMap((row) => [row.key, row.thumb]));
   db.prepare('DELETE FROM reads WHERE conversation_id = ?').run(id);
   db.prepare('DELETE FROM conversations WHERE id = ?').run(id);
   json(res, 200, { ok: true });
