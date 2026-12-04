@@ -2353,3 +2353,8 @@ Object.assign(fr, {
 Object.assign(en, { 'history.subtitle': 'From the first build to 6.8' });
 Object.assign(fa, { 'history.subtitle': 'از اولین ساخت تا ۶.۸' });
 Object.assign(fr, { 'history.subtitle': 'Du premier build à la 6.8' });
+
+/* ---- 6.8 gallery links tab ------------------------------------------ */
+Object.assign(en, { 'messages.links': 'Links' });
+Object.assign(fa, { 'messages.links': 'پیوندها' });
+Object.assign(fr, { 'messages.links': 'Liens' });

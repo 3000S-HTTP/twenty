@@ -2744,6 +2744,16 @@ async function conversationMedia(_request, env, { user, params, url }) {
     .first();
   if (!conv) throw new HttpError(404, 'Conversation not found.');
   const kind = clampText(url.searchParams.get('kind'), 12);
+  if (kind === 'link') {
+    const rows = await env.DB.prepare(
+      `SELECT id, body, created_at FROM messages
+        WHERE conversation_id = ? AND (body LIKE '%http://%' OR body LIKE '%https://%')
+        ORDER BY id DESC LIMIT 300`,
+    ).bind(id).all();
+    return json(200, {
+      items: (rows.results || []).map((row) => ({ messageId: row.id, body: row.body || '', createdAt: row.created_at, attachment: null })),
+    });
+  }
   const allowed = new Set(['image', 'video', 'audio', 'voice', 'file']);
   const rows = await env.DB.prepare(
     `SELECT m.id, m.body, m.created_at, a.*

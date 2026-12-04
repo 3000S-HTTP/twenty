@@ -751,10 +751,46 @@ export async function renderMessages(mount, { id } = {}) {
       setSelectMode(false);
     }
 
+    async function bulkForward() {
+      if (!selected.size) return;
+      const chosen = [...selected].map((id) => messagesById.get(id)).filter(Boolean);
+      if (!chosen.length) return;
+      openUserPicker(async (user) => {
+        try {
+          const { conversation } = await api.openConversation(user.username);
+          for (const message of chosen) {
+            const attachment = message.attachment
+              ? {
+                key: String(message.attachment.url || '').replace(/^.*\/img\//, ''),
+                kind: message.attachment.kind,
+                name: message.attachment.name,
+                mime: message.attachment.mime,
+                size: message.attachment.size,
+                width: message.attachment.width,
+                height: message.attachment.height,
+                duration: message.attachment.duration,
+              }
+              : undefined;
+            await api.sendMessage(conversation.id, {
+              body: message.body || '',
+              attachment,
+              forwardedFrom: senderLabel(message),
+            });
+          }
+          setSelectMode(false);
+          refreshConversations();
+          toast(t('messages.forwarded'), 'success');
+        } catch (error) {
+          toast(error.message || t('messages.forwardFailed'), 'error');
+        }
+      });
+    }
+
     selectBar.append(
       selectCount,
       el('div', { class: 'spacer', style: { marginInlineStart: 'auto' } }),
       el('button', { class: 'btn sm', type: 'button', onClick: () => setSelectMode(false) }, t('action.cancel')),
+      el('button', { class: 'btn sm', type: 'button', onClick: bulkForward }, icon('share', 'sm'), t('messages.forward')),
       el('button', { class: 'btn sm', type: 'button', onClick: bulkSave }, icon('bookmark', 'sm'), t('messages.saveToSaved')),
       el('button', { class: 'btn sm', type: 'button', onClick: bulkCopy }, icon('copy', 'sm'), t('messages.copy')),
       el('button', { class: 'btn sm btn-danger', type: 'button', onClick: bulkDelete }, icon('trash', 'sm'), t('action.delete')),
@@ -1054,17 +1090,19 @@ export async function renderMessages(mount, { id } = {}) {
             for (const item of items) {
               const attachment = item.attachment;
               const cell = el('button', {
-                class: 'media-cell', type: 'button', title: attachment.name || '',
+                class: 'media-cell', type: 'button', title: attachment ? (attachment.name || '') : excerpt(item.body),
                 onClick: () => { close(); focusMessage(item.messageId); },
               });
-              if (attachment.kind === 'image') {
+              if (kind === 'link') {
+                cell.appendChild(el('span', { class: 'media-file' }, icon('link', 'sm'), ' ', excerpt(item.body, 60)));
+              } else if (attachment && attachment.kind === 'image') {
                 cell.appendChild(el('img', { src: attachment.url, alt: attachment.name || '', loading: 'lazy' }));
-              } else if (attachment.kind === 'video' || attachment.kind === 'videoNote') {
+              } else if (attachment && (attachment.kind === 'video' || attachment.kind === 'videoNote')) {
                 cell.appendChild(el('span', { class: 'media-file' }, icon('video', 'sm')));
-              } else if (attachment.kind === 'audio' || attachment.kind === 'voice') {
+              } else if (attachment && (attachment.kind === 'audio' || attachment.kind === 'voice')) {
                 cell.appendChild(el('span', { class: 'media-file' }, icon('music', 'sm')));
               } else {
-                cell.appendChild(el('span', { class: 'media-file', text: attachment.name || t('messages.attachment') }));
+                cell.appendChild(el('span', { class: 'media-file', text: attachment ? (attachment.name || t('messages.attachment')) : t('messages.attachment') }));
               }
               grid.appendChild(cell);
             }
@@ -1072,7 +1110,7 @@ export async function renderMessages(mount, { id } = {}) {
             grid.replaceChildren(el('p', { class: 'muted', text: error.message }));
           }
         };
-        for (const [kind, key] of [['image', 'messages.photos'], ['video', 'messages.videos'], ['audio', 'messages.audioTab'], ['file', 'messages.documents']]) {
+        for (const [kind, key] of [['image', 'messages.photos'], ['video', 'messages.videos'], ['audio', 'messages.audioTab'], ['file', 'messages.documents'], ['link', 'messages.links']]) {
           tabs.appendChild(el('button', {
             class: 'btn sm', type: 'button', 'data-kind': kind, onClick: () => load(kind),
           }, t(key)));

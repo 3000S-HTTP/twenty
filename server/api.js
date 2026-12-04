@@ -2564,6 +2564,18 @@ function conversationMedia(_req, res, { user, params, url }) {
   const conv = db.prepare('SELECT id FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)').get(id, user.id, user.id);
   if (!conv) throw new HttpError(404, 'Conversation not found.');
   const kind = clampText(url.searchParams.get('kind'), 12);
+  if (kind === 'link') {
+    const rows = db
+      .prepare(
+        `SELECT id, body, created_at FROM messages
+          WHERE conversation_id = ? AND (body LIKE '%http://%' OR body LIKE '%https://%')
+          ORDER BY id DESC LIMIT 300`,
+      )
+      .all(id);
+    return json(res, 200, {
+      items: rows.map((row) => ({ messageId: row.id, body: row.body || '', createdAt: row.created_at, attachment: null })),
+    });
+  }
   const allowed = new Set(['image', 'video', 'audio', 'voice', 'file']);
   const rows = db
     .prepare(
