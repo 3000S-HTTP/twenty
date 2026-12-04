@@ -1,4 +1,4 @@
-import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge, authorName } from './ui.js';
+import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge, authorName, confirmDialog } from './ui.js';
 import { api } from './api.js';
 import { state, setUser } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
@@ -71,12 +71,51 @@ export function openUserPicker(onPick) {
 /**
  * A friend control that reflects every relationship state: add, requested
  * (click to cancel), accept an incoming request, or unfriend.
+ *
+ * A deleted / unavailable account is never treated as a normal user — it has no
+ * profile link — but the viewer can still remove a stale relationship left over
+ * from it. That fallback removes by account id, so it works even after the
+ * account row is gone, and asks for confirmation first.
  */
 export function friendButton(user, { size = 'sm', onChange } = {}) {
-  // A closed account can't be friended, so show no action at all.
-  if (user.deleted) return null;
+  const unavailable = !!user.deleted || !!user.unavailable;
   let relation = user.relation || 'none';
   const btn = el('button', { class: `btn friend-btn${size === 'sm' ? ' sm' : ''}`, type: 'button' });
+
+  if (unavailable) {
+    // Fallback only: the counterpart is gone, so the only useful action is to
+    // drop a relationship the viewer still has. If there is no such
+    // relationship, offer no action at all, exactly as before.
+    if (relation !== 'friends' && relation !== 'outgoing') return null;
+    btn.classList.add('btn-ghost');
+    btn.dataset.relation = 'unavailable';
+    btn.setAttribute('aria-pressed', 'false');
+    btn.replaceChildren(icon('userX', 'sm'), el('span', { text: t('friends.removeUnavailable') }));
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      const ok = await confirmDialog({
+        title: t('friends.removeTitle'),
+        message: t('friends.removeMessage'),
+        confirmLabel: t('friends.removeUnavailable'),
+        cancelLabel: t('action.cancel'),
+        danger: true,
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        const result = await api.removeFriendById(user.id);
+        relation = result.relation || 'none';
+        user.relation = relation;
+        toast(t('friends.removedToast'), 'success');
+        onChange?.(result);
+      } catch (error) {
+        toast(error.message, 'error');
+        btn.disabled = false;
+      }
+    });
+    return btn;
+  }
+
   const paint = () => {
     const friends = relation === 'friends';
     const outgoing = relation === 'outgoing';
@@ -130,7 +169,7 @@ export function openFriendsList(username) {
       if (event.target.closest('a')) close();
     });
 
-    (async () => {
+    async function load() {
       try {
         const data = await api.friends(username);
         clear(results);
@@ -139,12 +178,13 @@ export function openFriendsList(username) {
           results.appendChild(el('p', { class: 'muted', style: { padding: '.5rem' }, text: t('profile.noFriends') }));
           return;
         }
-        for (const user of users) results.appendChild(userRow(user, { action: friendButton(user) }));
+        for (const user of users) results.appendChild(userRow(user, { action: friendButton(user, { onChange: load }) }));
       } catch (error) {
         clear(results);
         results.appendChild(el('p', { class: 'muted', text: error.message }));
       }
-    })();
+    }
+    load();
   });
 }
 

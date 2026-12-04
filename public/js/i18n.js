@@ -265,6 +265,10 @@ const en = {
   'friends.friends': 'Friends',
   'friends.incoming': 'Wants to be friends',
   'friends.acceptedToast': 'You are now friends.',
+  'friends.removeUnavailable': 'Remove',
+  'friends.removeTitle': 'Remove this friend?',
+  'friends.removeMessage': 'This account is no longer available. Removing it clears the leftover friendship from your list.',
+  'friends.removedToast': 'Friend removed.',
 
   'notif.title': 'Notifications',
   'notif.empty': 'No notifications yet.',
@@ -926,6 +930,10 @@ const fa = {
   'friends.friends': 'دوستان',
   'friends.incoming': 'می‌خواهد دوستت شود',
   'friends.acceptedToast': 'حالا دوست هستید.',
+  'friends.removeUnavailable': 'حذف دوستی',
+  'friends.removeTitle': 'این دوستی حذف شود؟',
+  'friends.removeMessage': 'این حساب دیگر در دسترس نیست. با حذف آن، دوستیِ باقی‌مانده از فهرستت پاک می‌شود.',
+  'friends.removedToast': 'دوست حذف شد.',
 
   'notif.title': 'اعلان‌ها',
   'notif.empty': 'هنوز اعلانی نداری.',
@@ -1499,6 +1507,10 @@ const fr = {
   'friends.friends': 'Amis',
   'friends.incoming': 'Souhaite devenir ami',
   'friends.acceptedToast': 'Vous êtes maintenant amis.',
+  'friends.removeUnavailable': 'Retirer',
+  'friends.removeTitle': 'Retirer cet ami ?',
+  'friends.removeMessage': "Ce compte n'est plus disponible. Le retirer efface cette amitié restante de votre liste.",
+  'friends.removedToast': 'Ami retiré.',
 
   'notif.title': 'Notifications',
   'notif.empty': 'Aucune notification.',

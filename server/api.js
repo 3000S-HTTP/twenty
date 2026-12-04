@@ -1026,6 +1026,18 @@ async function deleteAccount(req, res, { user }) {
            OR comment_id IN (SELECT id FROM comments WHERE user_id = ?)`,
     ).run(user.id, user.id);
 
+    // 3b. Remove every friendship and pending friend request involving this
+    //     account, in one direction only. The users cascade below also covers
+    //     this, but the explicit, id-scoped delete guarantees the relationships
+    //     are gone even if foreign keys were ever disabled, and it can never
+    //     touch a friendship between two other people.
+    db.prepare('DELETE FROM friendships WHERE requester_id = ? OR addressee_id = ?').run(user.id, user.id);
+    db.prepare(
+      `DELETE FROM notifications
+        WHERE type IN ('friend_request', 'friend_accept')
+          AND (user_id = ? OR actor_id = ?)`,
+    ).run(user.id, user.id);
+
     // 4. Drop every live conversation involving this account.
     db.prepare('DELETE FROM conversations WHERE user_a = ? OR user_b = ?').run(user.id, user.id);
 
@@ -1292,7 +1304,7 @@ function isMuted(viewerId, targetId) {
  */
 async function addFriend(_req, res, { user, params }) {
   const target = userByName(params.username);
-  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot add yourself.');
 
   const existing = db
@@ -1340,6 +1352,36 @@ function removeFriend(_req, res, { user, params }) {
   json(res, 200, { relation: 'none', friends: friendCount(target.id) });
 }
 
+/**
+ * Remove a friendship by account id, without needing that account to still
+ * exist. This is the safety net for a stale entry whose counterpart was
+ * deleted or is otherwise unavailable: the deleted account's profile is gone,
+ * but the viewer can still drop the relationship. Scoped to the viewer, so it
+ * can only ever touch a friendship the viewer is part of, and idempotent —
+ * removing an already-absent relationship succeeds with no effect.
+ */
+function removeFriendById(_req, res, { user, params }) {
+  const targetId = toStringId(params.id);
+  if (!targetId) throw new HttpError(400, 'Unknown account.');
+  if (targetId === user.id) throw new HttpError(400, 'You cannot unfriend yourself.');
+  db.prepare(
+    `DELETE FROM friendships
+     WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+  ).run(user.id, targetId, targetId, user.id);
+  db.prepare(
+    `DELETE FROM notifications
+     WHERE type IN ('friend_request', 'friend_accept')
+       AND ((user_id = ? AND actor_id = ?) OR (user_id = ? AND actor_id = ?))`,
+  ).run(user.id, targetId, targetId, user.id);
+  json(res, 200, {
+    ok: true,
+    relation: 'none',
+    removedId: targetId,
+    friends: friendCount(targetId),
+    mine: friendCount(user.id),
+  });
+}
+
 function listFriends(_req, res, { user, params }) {
   const target = userByName(params.username);
   if (!target) throw new HttpError(404, 'That profile does not exist.');
@@ -1359,7 +1401,7 @@ function listFriendRequests(_req, res, { user }) {
   const rows = db
     .prepare(
       `SELECT u.* FROM friendships f JOIN users u ON u.id = f.requester_id
-       WHERE f.addressee_id = ? AND f.status = 'pending'
+       WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL
        ORDER BY f.created_at DESC LIMIT 200`,
     )
     .all(user.id);
@@ -2519,6 +2561,7 @@ const routes = [
   ['GET', /^\/api\/users$/, false, searchUsers],
   ['POST', /^\/api\/users\/([^/]+)\/friend$/, true, addFriend],
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],
+  ['DELETE', /^\/api\/friends\/(\d+)$/, true, removeFriendById],
   ['GET', /^\/api\/users\/([^/]+)\/friends$/, false, listFriends],
   ['GET', /^\/api\/users\/([^/]+)$/, false, getProfile],
   ['POST', /^\/api\/users\/([^/]+)\/mute$/, true, muteUser],
@@ -2565,6 +2608,7 @@ const PARAM_KEYS = {
   getProfile: ['username'],
   addFriend: ['username'],
   removeFriend: ['username'],
+  removeFriendById: ['id'],
   listFriends: ['username'],
   muteUser: ['username'],
   unmuteUser: ['username'],

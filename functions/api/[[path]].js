@@ -1162,6 +1162,16 @@ async function deleteAccount(request, env, { user }) {
         WHERE post_id IN (SELECT id FROM posts WHERE user_id = ?)
            OR comment_id IN (SELECT id FROM comments WHERE user_id = ?)`,
     ).bind(user.id, user.id),
+    // Every friendship and pending friend request involving this account, one
+    // direction only. The users cascade also covers this, but the explicit,
+    // id-scoped delete guarantees it even if foreign keys were ever off, and
+    // never touches a friendship between two other people.
+    env.DB.prepare('DELETE FROM friendships WHERE requester_id = ? OR addressee_id = ?').bind(user.id, user.id),
+    env.DB.prepare(
+      `DELETE FROM notifications
+        WHERE type IN ('friend_request', 'friend_accept')
+          AND (user_id = ? OR actor_id = ?)`,
+    ).bind(user.id, user.id),
     env.DB.prepare('DELETE FROM conversations WHERE user_a = ? OR user_b = ?').bind(user.id, user.id),
     // Keep other people's replies to this account's comments: deeper replies
     // keep their surviving parent (and use it as their thread root), direct
@@ -1438,7 +1448,7 @@ async function isMuted(env, viewerId, targetId) {
  */
 async function addFriend(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
-  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot add yourself.');
 
   const existing = await env.DB.prepare(
@@ -1491,6 +1501,38 @@ async function removeFriend(_request, env, { user, params }) {
   return json(200, { relation: 'none', friends: await friendCount(env, target.id) });
 }
 
+/**
+ * Remove a friendship by account id, without needing that account to still
+ * exist. Safety net for a stale entry whose counterpart was deleted or is
+ * otherwise unavailable: the profile may be gone, but the viewer can still
+ * drop the relationship. Scoped to the viewer, and idempotent.
+ */
+async function removeFriendById(_request, env, { user, params }) {
+  const targetId = toStringId(params.id);
+  if (!targetId) throw new HttpError(400, 'Unknown account.');
+  if (targetId === user.id) throw new HttpError(400, 'You cannot unfriend yourself.');
+  await env.DB.prepare(
+    `DELETE FROM friendships
+     WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+  )
+    .bind(user.id, targetId, targetId, user.id)
+    .run();
+  await env.DB.prepare(
+    `DELETE FROM notifications
+     WHERE type IN ('friend_request', 'friend_accept')
+       AND ((user_id = ? AND actor_id = ?) OR (user_id = ? AND actor_id = ?))`,
+  )
+    .bind(user.id, targetId, targetId, user.id)
+    .run();
+  return json(200, {
+    ok: true,
+    relation: 'none',
+    removedId: targetId,
+    friends: await friendCount(env, targetId),
+    mine: await friendCount(env, user.id),
+  });
+}
+
 async function listFriends(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
   if (!target) throw new HttpError(404, 'That profile does not exist.');
@@ -1509,7 +1551,7 @@ async function listFriends(_request, env, { user, params }) {
 async function listFriendRequests(_request, env, { user }) {
   const rows = await env.DB.prepare(
     `SELECT u.* FROM friendships f JOIN users u ON u.id = f.requester_id
-     WHERE f.addressee_id = ? AND f.status = 'pending'
+     WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL
      ORDER BY f.created_at DESC LIMIT 200`,
   )
     .bind(user.id)
@@ -2786,6 +2828,7 @@ const routes = [
   ['GET', /^\/api\/users$/, false, searchUsers],
   ['POST', /^\/api\/users\/([^/]+)\/friend$/, true, addFriend],
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],
+  ['DELETE', /^\/api\/friends\/(\d+)$/, true, removeFriendById],
   ['GET', /^\/api\/users\/([^/]+)\/friends$/, false, listFriends],
   ['GET', /^\/api\/users\/([^/]+)$/, false, getProfile],
   ['POST', /^\/api\/users\/([^/]+)\/mute$/, true, muteUser],
@@ -2832,6 +2875,7 @@ const PARAM_KEYS = {
   getProfile: ['username'],
   addFriend: ['username'],
   removeFriend: ['username'],
+  removeFriendById: ['id'],
   listFriends: ['username'],
   muteUser: ['username'],
   unmuteUser: ['username'],
