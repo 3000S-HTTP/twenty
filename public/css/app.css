@@ -3219,3 +3219,74 @@ body.chat-open .messages-layout .bubbles {
 .audio-meta { display: block; margin-top: .25rem; }
 .preview-toggle { display: flex; align-items: center; gap: .45rem; margin-top: .35rem; }
 .composer-tool.active { color: var(--accent); }
+
+/* ==========================================================================
+   6.8.1 — chat link & link-preview contrast across all eight themes
+   --------------------------------------------------------------------------
+   Links and mentions previously used --accent, which is exactly the sent
+   bubble's background, so they vanished in every theme. They now use two
+   design tokens: --link on ordinary surfaces and --link-on-accent inside a
+   sent (accent-filled) bubble. The preview card is its own surface, so it
+   always paints ink on card-2 regardless of which bubble holds it.
+   ========================================================================== */
+
+:root,
+[data-theme='light'] { --link: var(--accent); --link-on-accent: var(--yellow); }
+[data-theme='dark'] { --link: var(--accent); --link-on-accent: #0a3a55; }
+[data-theme='mono'] { --link: var(--accent); --link-on-accent: var(--yellow); }
+[data-theme='mono-dark'] { --link: var(--accent); --link-on-accent: var(--blue); }
+[data-theme='amber'] { --link: var(--accent); --link-on-accent: #073b57; }
+[data-theme='christmas'] { --link: var(--yellow); --link-on-accent: var(--yellow); }
+[data-theme='iron'] { --link: var(--accent); --link-on-accent: var(--cherry); }
+[data-theme='persian'] { --link: var(--accent); --link-on-accent: var(--glow); }
+
+.rich-link, .mention { color: var(--link); }
+.mention { font-weight: 700; }
+.rich-link { font-weight: 600; }
+.bubble-row.mine .rich-link,
+.bubble-row.mine .mention { color: var(--link-on-accent); }
+.rich-link:hover, .mention:hover { text-decoration: underline; }
+
+/* Inline slot: the URL keeps its place until a usable preview replaces it. */
+.link-preview-slot { display: inline-block; vertical-align: top; max-width: 100%; }
+
+.link-preview {
+  display: inline-flex; gap: .55rem; margin-top: .4rem; padding: .5rem;
+  border: 2px solid var(--line); border-radius: 6px;
+  background: var(--card-2); color: var(--ink);
+  text-decoration: none; max-width: min(34rem, 100%); overflow: hidden;
+  word-break: break-word; white-space: normal; text-align: start;
+}
+.link-preview:hover { border-color: var(--link); }
+.bubble-row.mine .link-preview { color: var(--ink); }
+.bubble-row.mine .link-preview:hover { border-color: var(--link-on-accent); }
+.link-preview-media { flex: none; width: 72px; height: 72px; overflow: hidden; border-radius: 4px; background: var(--card); }
+.link-preview-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.link-preview-body { display: flex; flex-direction: column; gap: .16rem; min-width: 0; flex: 1; }
+.link-preview-site { display: flex; align-items: center; gap: .35rem; font-size: .7rem; color: var(--ink); opacity: .72; }
+.link-preview-site img { width: 15px; height: 15px; border-radius: 3px; flex: none; }
+.link-preview-title { font-weight: 700; font-size: .84rem; line-height: 1.3; color: var(--ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.link-preview-desc { font-size: .76rem; line-height: 1.35; color: var(--ink); opacity: .85; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* A reaction the sender already used stays readable on the accent bubble. */
+.bubble-row.mine .msg-reaction.mine { color: var(--link-on-accent); border-color: currentColor; }
+
+@media (max-width: 560px) {
+  .link-preview { max-width: 100%; }
+  .link-preview-media { width: 60px; height: 60px; }
+}
+
+/* 6.8.1 refinement: raise sent-bubble link contrast to AA and guarantee
+   distinguishability with an underline inside sent bubbles. */
+[data-theme='light'] { --link-on-accent: #ffe8bd; }
+[data-theme='mono-dark'] { --link-on-accent: #555555; }
+[data-theme='christmas'] { --link-on-accent: #ffe8bd; }
+[data-theme='persian'] { --link-on-accent: #f4d78f; }
+
+.bubble-row.mine .mention,
+.bubble-row.mine .rich-link { text-decoration: underline; text-underline-offset: 2px; }
+
+/* Iron "sent" bubbles sit on a light chrome gradient; use the deep cherry so
+   links clear AA across every chrome band. */
+[data-theme='iron'] { --link-on-accent: var(--cherry-deep); }
+.link-preview-site { opacity: .82; }

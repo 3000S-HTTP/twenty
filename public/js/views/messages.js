@@ -3,7 +3,7 @@ import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
-import { renderRichText, linkPreviewCard, firstUrl } from '../rich.js';
+import { renderRichText } from '../rich.js';
 import {
   MAX_ATTACHMENT_BYTES, formatBytes, kindFromFile, kindLabel, prepareAttachment, uploadBlob,
   CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
@@ -462,10 +462,9 @@ export async function renderMessages(mount, { id } = {}) {
       if (media) msg.appendChild(media);
 
       const body = String(message.body || '');
-      if (body.trim()) msg.appendChild(el('span', { class: 'msg-text', dir: 'auto' }, renderRichText(body)));
-      if (body.trim() && !archived && !message.previewDisabled && state.user?.linkPreviews !== false) {
-        const url = firstUrl(body);
-        if (url) msg.appendChild(linkPreviewCard(url));
+      if (body.trim()) {
+        const previews = !archived && !message.previewDisabled && state.user?.linkPreviews !== false;
+        msg.appendChild(el('span', { class: 'msg-text', dir: 'auto' }, renderRichText(body, { previews })));
       }
       if (message.editedAt) msg.appendChild(el('span', { class: 'msg-edited', text: t('messages.edited') }));
 
@@ -2031,7 +2030,7 @@ export async function renderMessages(mount, { id } = {}) {
           card.appendChild(el('span', { class: 'msg-forwarded' }, icon('share', 'sm'),
             el('span', { text: t('messages.forwardedFrom', { name: item.forwardedFrom }) })));
         }
-        if (item.body) card.appendChild(el('span', { class: 'msg-text', dir: 'auto' }, renderRichText(item.body)));
+        if (item.body) card.appendChild(el('span', { class: 'msg-text', dir: 'auto' }, renderRichText(item.body, { previews: state.user?.linkPreviews !== false })));
         const media = savedAttachment(item.attachment);
         if (media) card.appendChild(media);
         card.appendChild(el('div', { class: 'saved-actions' },

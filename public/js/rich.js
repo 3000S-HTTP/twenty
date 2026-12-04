@@ -71,8 +71,13 @@ function externalLink(url) {
   });
 }
 
-/** Build a document fragment of text, mentions and external links. */
-export function renderRichText(text) {
+/** Build a document fragment of text, mentions and external links.
+ *
+ *  When `previews` is true each URL gets its own slot: the URL stays visible
+ *  (and clickable) while the preview loads, then is replaced in place by a
+ *  compact card. If metadata is missing or the fetch fails, the URL link is
+ *  left exactly where it was. Surrounding text is always preserved. */
+export function renderRichText(text, { previews = false } = {}) {
   const source = String(text || '');
   const fragment = document.createDocumentFragment();
   const tokens = [];
@@ -83,7 +88,6 @@ export function renderRichText(text) {
   }
   URL_RE.lastIndex = 0;
   while ((m = URL_RE.exec(source))) {
-    // Skip URLs that overlap an email-like mention token.
     tokens.push({ type: 'url', start: m.index, end: m.index + m[0].length, url: m[0] });
   }
   tokens.sort((a, b) => a.start - b.start);
@@ -91,12 +95,73 @@ export function renderRichText(text) {
   for (const token of tokens) {
     if (token.start < cursor) continue;
     if (token.start > cursor) fragment.appendChild(document.createTextNode(source.slice(cursor, token.start)));
-    if (token.type === 'mention') fragment.appendChild(mentionLink(token.name));
-    else fragment.appendChild(externalLink(token.url));
+    if (token.type === 'mention') {
+      fragment.appendChild(mentionLink(token.name));
+    } else {
+      fragment.appendChild(urlSlot(token.url, previews));
+    }
     cursor = token.end;
   }
   if (cursor < source.length) fragment.appendChild(document.createTextNode(source.slice(cursor)));
   return fragment;
+}
+
+/** The URL's original position. Holds the live link until a preview replaces it. */
+function urlSlot(url, previews) {
+  const slot = el('span', { class: 'link-preview-slot', dir: 'ltr' });
+  slot.appendChild(externalLink(url));
+  if (previews) mountInlinePreview(slot, url);
+  return slot;
+}
+
+function buildPreviewCard(data, url) {
+  if (!data) return null;
+  const card = el('a', {
+    class: 'link-preview', href: url, target: '_blank', rel: 'noopener noreferrer',
+  });
+  if (data.image) {
+    const media = el('span', { class: 'link-preview-media' });
+    const img = el('img', { src: data.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    img.addEventListener('error', () => media.remove());
+    media.appendChild(img);
+    card.appendChild(media);
+  }
+  const body = el('span', { class: 'link-preview-body' });
+  const site = el('span', { class: 'link-preview-site' });
+  // Favicons are intentionally not loaded: many sites block hotlinking, which
+  // only produces broken requests and console noise. The domain text is the
+  // reliable "site name" indicator.
+  site.appendChild(el('span', { dir: 'ltr', text: data.siteName || hostOf(url) }));
+  body.appendChild(site);
+  if (data.title) body.appendChild(el('span', { class: 'link-preview-title', dir: 'auto', text: data.title }));
+  if (data.description) body.appendChild(el('span', { class: 'link-preview-desc', dir: 'auto', text: data.description }));
+  card.appendChild(body);
+  return card;
+}
+
+/** True only when the metadata is actually usable as a card. */
+function usablePreview(data) {
+  return !!data && data.ok === true && !!(data.title || data.description || data.siteName || data.image);
+}
+
+function mountInlinePreview(slot, url) {
+  if (slot.dataset.preview === 'mounted') return;
+  slot.dataset.preview = 'pending';
+  fetchPreview(url).then((data) => {
+    // The message may have been re-rendered while loading; only touch a slot
+    // that is still in the document, and never mount twice.
+    if (!slot.isConnected || slot.dataset.preview === 'mounted') return;
+    if (!usablePreview(data)) {
+      slot.dataset.preview = 'fallback';
+      return;
+    }
+    const card = buildPreviewCard(data, url);
+    if (!card) { slot.dataset.preview = 'fallback'; return; }
+    slot.dataset.preview = 'mounted';
+    slot.replaceChildren(card);
+  }).catch(() => {
+    slot.dataset.preview = 'fallback';
+  });
 }
 
 /** The first safe http(s) URL in a piece of text, or null. */
@@ -124,31 +189,10 @@ export function linkPreviewCard(url, { enabled = true } = {}) {
   const box = el('div', { class: 'link-preview-wrap' });
   if (!enabled || !url) return box;
   fetchPreview(url).then((data) => {
-    if (!data || !data.ok || !box.isConnected) return;
-    const card = el('a', {
-      class: 'link-preview', href: url, target: '_blank', rel: 'noopener noreferrer',
-    });
-    if (data.image) {
-      const media = el('span', { class: 'link-preview-media' });
-      const img = el('img', { src: data.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-      img.addEventListener('error', () => media.remove());
-      media.appendChild(img);
-      card.appendChild(media);
-    }
-    const body = el('span', { class: 'link-preview-body' });
-    const site = el('span', { class: 'link-preview-site' });
-    if (data.favicon) {
-      const fav = el('img', { src: data.favicon, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-      fav.addEventListener('error', () => fav.remove());
-      site.appendChild(fav);
-    }
-    site.appendChild(el('span', { text: data.siteName || hostOf(url) }));
-    body.appendChild(site);
-    if (data.title) body.appendChild(el('span', { class: 'link-preview-title', text: data.title }));
-    if (data.description) body.appendChild(el('span', { class: 'link-preview-desc', text: data.description }));
-    card.appendChild(body);
-    box.replaceChildren(card);
-  });
+    if (!box.isConnected || !usablePreview(data)) return;
+    const card = buildPreviewCard(data, url);
+    if (card) box.replaceChildren(card);
+  }).catch(() => { /* keep the surrounding URL/fallback */ });
   return box;
 }
 

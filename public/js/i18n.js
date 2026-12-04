@@ -2358,3 +2358,32 @@ Object.assign(fr, { 'history.subtitle': 'Du premier build à la 6.8' });
 Object.assign(en, { 'messages.links': 'Links' });
 Object.assign(fa, { 'messages.links': 'پیوندها' });
 Object.assign(fr, { 'messages.links': 'Liens' });
+
+/* ---- 6.8.1 chat color / link-preview consistency fix ----------------- */
+Object.assign(en, {
+  'settings.version': 'Version 6.8.1',
+  'settings.versionHistoryHint': 'Every release, from the first build to 6.8.1.',
+  'history.subtitle': 'From the first build to 6.8.1',
+  'history.v681.title': 'Chat link and preview consistency',
+  'history.v681.summary': 'Links, mentions and link previews are now readable in every theme, and a loaded preview replaces its URL inside the message.',
+  'history.v681.p1': 'Fixed links and mentions that were invisible on sent bubbles because they shared the bubble colour; added per-theme link tokens and a tested contrast pass across Light, Dark, Monochrome, Monochrome Dark, Amber, IRON SILVER, Christmas and Persian Vintage.',
+  'history.v681.p2': 'A link preview now replaces the URL in place once it loads, keeps the URL as a clickable fallback when it cannot load, handles several URLs per message, and preserves the surrounding text.',
+});
+Object.assign(fa, {
+  'settings.version': 'نسخه ۶.۸.۱',
+  'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۸.۱.',
+  'history.subtitle': 'از اولین ساخت تا ۶.۸.۱',
+  'history.v681.title': 'یکدستی پیوندها و پیش‌نمایش در گفت‌وگو',
+  'history.v681.summary': 'پیوندها، اشاره‌ها و پیش‌نمایش‌ها حالا در هر تم خوانا هستند و پیش‌نمایشِ بارگذاری‌شده جای نشانی را در پیام می‌گیرد.',
+  'history.v681.p1': 'پیوندها و اشاره‌هایی که روی حباب فرستاده‌شده ناپدید می‌شدند اصلاح شدند؛ توکن‌های پیوند برای هر تم و یک بررسی کنتراست در همه هشت تم انجام شد.',
+  'history.v681.p2': 'پیش‌نمایش پیوند پس از بارگذاری جای نشانی را می‌گیرد، در صورت شکست نشانی کلیک‌پذیر می‌ماند، چند نشانی در یک پیام مدیریت می‌شود و متن اطراف حفظ می‌شود.',
+});
+Object.assign(fr, {
+  'settings.version': 'Version 6.8.1',
+  'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.8.1.',
+  'history.subtitle': 'Du premier build à la 6.8.1',
+  'history.v681.title': 'Cohérence des liens et aperçus dans le chat',
+  'history.v681.summary': 'Les liens, mentions et aperçus sont désormais lisibles dans chaque thème, et un aperçu chargé remplace son URL dans le message.',
+  'history.v681.p1': 'Correction des liens et mentions invisibles sur les bulles envoyées (couleur identique) ; nouveaux jetons de lien par thème et vérification du contraste sur les huit thèmes.',
+  'history.v681.p2': "L'aperçu remplace l'URL sur place une fois chargé, garde l'URL cliquable en secours en cas d'échec, gère plusieurs URL par message et préserve le texte autour.",
+});
