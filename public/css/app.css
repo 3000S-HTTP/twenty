@@ -3749,3 +3749,26 @@ button.status-pill { cursor: pointer; }
 .notif-dismiss { margin-inline-start: auto; }
 .notif-reply { display: flex; flex-direction: column; gap: .3rem; width: 100%; margin-top: .4rem; }
 .notif-reply .content-input { min-height: 2.6rem; }
+
+/* ============================================================ */
+/* Profile Snapshot — a client-side shareable profile card.      */
+/* ============================================================ */
+
+.snapshot-modal { width: min(1040px, 100%); }
+.snapshot-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 330px); gap: 1rem; align-items: start; }
+.snapshot-preview { display: flex; justify-content: center; background: var(--card-2); border: 2px solid var(--line); border-radius: var(--radius); padding: .6rem; overflow: auto; max-height: 70vh; }
+.snapshot-canvas { display: block; height: auto; image-rendering: pixelated; }
+.snapshot-controls { display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+.snapshot-fields { display: flex; flex-direction: column; gap: .3rem; max-height: 34vh; overflow-y: auto; }
+.snapshot-field .switch-title { font-size: .9rem; }
+.segmented { display: inline-flex; border: var(--bw) solid var(--line); border-radius: var(--radius); overflow: hidden; width: fit-content; }
+.segment { background: var(--card); color: var(--ink); border: 0; padding: .35rem .7rem; cursor: pointer; font-family: var(--font-pixel); }
+.segment.active { background: var(--accent); color: var(--accent-ink); }
+.segment + .segment { border-inline-start: var(--bw) solid var(--line); }
+.snapshot-modal .modal-actions { justify-content: flex-start; }
+.snapshot-modal .modal-actions .spacer { flex: 1; }
+
+@media (max-width: 720px) {
+  .snapshot-editor { grid-template-columns: 1fr; }
+  .snapshot-preview { max-height: 46vh; }
+}

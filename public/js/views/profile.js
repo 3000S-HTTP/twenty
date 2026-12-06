@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton, statusPill, openStatusEditor } from '../components.js';
+import { openSnapshot } from '../snapshot.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { compressAudio, probeMedia, formatBytes, CompressionError } from '../media.js';
 import { applyCrop } from '../crop.js';
@@ -454,6 +455,8 @@ export async function renderProfile(mount, { username }) {
           icon('pencil', 'sm'), t('profile.edit')),
         el('button', { class: 'btn btn-ghost', type: 'button', onClick: () => navigate('/create') },
           icon('plus', 'sm'), t('profile.newPost')),
+        el('button', { class: 'btn btn-ghost', type: 'button', onClick: () => openSnapshot(profile) },
+          icon('imagePlus', 'sm'), t('snapshot.create')),
       );
     } else {
       actions.append(
