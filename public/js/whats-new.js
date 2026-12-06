@@ -72,7 +72,7 @@ export function openWhatsNew(version = APP_VERSION, { onClose } = {}) {
 
     box.appendChild(el('div', { class: 'modal-head whatsnew-head' },
       el('h2', { class: 'whatsnew-title', id: 'whatsnew-title' },
-        el('span', { class: 'whatsnew-badge', text: `v${release.version}` }),
+        el('span', { class: 'whatsnew-badge', 'aria-hidden': 'true', text: `v${release.version}` }),
         el('span', { text: t(release.headingKey) }),
       ),
       el('button', {
