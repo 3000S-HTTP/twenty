@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { navigate, bindRoute, state } from '../store.js';
 import { postCard, repostCard } from '../postcard.js';
 import { t } from '../i18n.js';
+import { segmentedNav } from '../components.js';
 
 const PAGE_SIZE = 8;
 
@@ -49,17 +50,17 @@ export async function renderFeed(mount) {
     }
   }
 
-  const chipRow = el('div', { class: 'chip-row', role: 'tablist', 'aria-label': t('feed.controls') });
-  const chips = new Map();
-  for (const mode of MODES) {
-    const chip = el('button', {
-      class: 'chip', type: 'button', role: 'tab',
-      onClick: () => selectMode(mode.id),
-    }, icon(mode.icon, 'sm'), el('span', { text: t(mode.label) }));
-    chips.set(mode.id, chip);
-    chipRow.appendChild(chip);
-  }
-  wrap.appendChild(chipRow);
+  const nav = segmentedNav({
+    items: MODES.map((mode) => ({ id: mode.id, icon: mode.icon, label: t(mode.label) })),
+    selected: prefs.mode,
+    ariaLabel: t('feed.controls'),
+    onSelect: (id) => {
+      prefs.mode = id;
+      persist();
+      reload();
+    },
+  });
+  wrap.appendChild(nav.node);
 
   const list = el('div');
   const footer = el('div', { style: { marginTop: '.4rem' } });
@@ -71,14 +72,6 @@ export async function renderFeed(mount) {
   let before = null;
   let done = false;
   let loading = false;
-
-  function paintChips() {
-    for (const [id, chip] of chips) {
-      const active = id === prefs.mode;
-      chip.classList.toggle('active', active);
-      chip.setAttribute('aria-selected', active ? 'true' : 'false');
-    }
-  }
 
   async function persist() {
     if (!state.user) return;
@@ -156,15 +149,6 @@ export async function renderFeed(mount) {
     await load();
   }
 
-  async function selectMode(id) {
-    if (prefs.mode === id) return;
-    prefs.mode = id;
-    paintChips();
-    await persist();
-    await reload();
-  }
-
-  paintChips();
   moreBtn.addEventListener('click', load);
 
   /* ---- feed controls (settings) ---------------------------------------- */
@@ -280,7 +264,7 @@ export async function renderFeed(mount) {
         } catch {
           /* keep local defaults regardless */
         }
-        paintChips();
+        nav.set('latest');
         close();
         await reload();
         toast(t('feed.resetDone'), 'success');

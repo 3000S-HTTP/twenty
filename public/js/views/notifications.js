@@ -2,16 +2,16 @@ import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName } from '..
 import { api } from '../api.js';
 import { navigate, refreshNotifications } from '../store.js';
 import { t } from '../i18n.js';
-import { openLikesModal } from '../components.js';
+import { openLikesModal, segmentedNav } from '../components.js';
 
 const actorName = (n) => authorName(n.actor);
 
 const FILTERS = [
-  { id: 'all', label: 'notif.tabAll' },
-  { id: 'unread', label: 'notif.tabUnread' },
-  { id: 'mentions', label: 'notif.tabMentions' },
-  { id: 'interactions', label: 'notif.tabInteractions' },
-  { id: 'requests', label: 'notif.tabRequests' },
+  { id: 'all', label: 'notif.tabAll', icon: 'bell' },
+  { id: 'unread', label: 'notif.tabUnread', icon: 'eye' },
+  { id: 'mentions', label: 'notif.tabMentions', icon: 'atSign' },
+  { id: 'interactions', label: 'notif.tabInteractions', icon: 'heart' },
+  { id: 'requests', label: 'notif.tabRequests', icon: 'userPlus' },
 ];
 
 const PAGE = 30;
@@ -69,15 +69,13 @@ export async function renderNotifications(mount) {
     markAllBtn,
   ));
 
-  const tabs = el('div', { class: 'chip-row', role: 'tablist', 'aria-label': t('notif.filterAria') });
-  const tabEls = new Map();
-  for (const f of FILTERS) {
-    const tab = el('button', { class: 'chip', type: 'button', role: 'tab', onClick: () => selectFilter(f.id) },
-      t(f.label));
-    tabEls.set(f.id, tab);
-    tabs.appendChild(tab);
-  }
-  wrap.appendChild(tabs);
+  const nav = segmentedNav({
+    items: FILTERS.map((f) => ({ id: f.id, icon: f.icon, label: t(f.label) })),
+    selected: 'all',
+    ariaLabel: t('notif.filterAria'),
+    onSelect: (id) => selectFilter(id),
+  });
+  wrap.appendChild(nav.node);
 
   const list = el('div', { class: 'notif-list' });
   const footer = el('div', { style: { marginTop: '.4rem' } });
@@ -90,14 +88,6 @@ export async function renderNotifications(mount) {
   let done = false;
   let loading = false;
   let items = [];
-
-  function paintTabs() {
-    for (const [id, tab] of tabEls) {
-      const active = id === filter;
-      tab.classList.toggle('active', active);
-      tab.setAttribute('aria-selected', active ? 'true' : 'false');
-    }
-  }
 
   function emptyKey() {
     if (filter === 'unread') return 'notif.noneUnread';
@@ -382,7 +372,6 @@ export async function renderNotifications(mount) {
     filter = id;
     before = null;
     done = false;
-    paintTabs();
     clear(list);
     list.appendChild(spinner());
     await load(true);
@@ -405,7 +394,6 @@ export async function renderNotifications(mount) {
 
   moreBtn.addEventListener('click', () => load(false));
 
-  paintTabs();
   list.appendChild(spinner());
   await load(true);
 }

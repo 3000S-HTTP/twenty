@@ -148,6 +148,85 @@ export function openMultiUserPicker(initial, onSave) {
 }
 
 /**
+ * A compact, expandable segmented navigation used by the Home feed filters and
+ * the Notifications filters. Exactly one tab is expanded at a time: the
+ * selected tab shows its icon and label, every other tab shows only its icon
+ * and stays compact. The behaviour and animation live in CSS; selecting a tab
+ * calls onSelect(id) so each caller keeps its own filtering logic and state.
+ *
+ * Returns { node, select, set, selected }. `select` changes the selection and
+ * fires onSelect; `set` only repaints (used when the caller changes state).
+ */
+export function segmentedNav({ items, selected, ariaLabel, onSelect }) {
+  const nav = el('div', { class: 'seg-nav', role: 'tablist', 'aria-label': ariaLabel });
+  const tabs = new Map();
+  let current = selected;
+
+  for (const item of items) {
+    const label = el('span', { class: 'seg-label', text: item.label });
+    const tab = el('button', {
+      class: 'seg-tab', type: 'button', role: 'tab',
+      title: item.label, 'aria-label': item.label,
+      dataset: { id: item.id },
+    }, icon(item.icon, 'sm'), label);
+    tab.addEventListener('click', () => select(item.id));
+    tabs.set(item.id, tab);
+    nav.appendChild(tab);
+  }
+
+  function paint() {
+    for (const [id, tab] of tabs) {
+      const active = id === current;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.tabIndex = active ? 0 : -1;
+    }
+  }
+
+  function scrollIntoView(tab) {
+    try {
+      tab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    } catch {
+      /* older engines: the nav still scrolls manually */
+    }
+  }
+
+  function select(id, { focus = false } = {}) {
+    if (!tabs.has(id)) return;
+    const changed = id !== current;
+    current = id;
+    paint();
+    const tab = tabs.get(id);
+    if (focus) tab.focus();
+    scrollIntoView(tab);
+    if (changed) onSelect?.(id);
+  }
+
+  nav.addEventListener('keydown', (event) => {
+    const ids = items.map((i) => i.id);
+    let index = ids.indexOf(current);
+    if (index < 0) index = 0;
+    const rtl = getComputedStyle(nav).direction === 'rtl';
+    if (event.key === 'ArrowRight') index += rtl ? -1 : 1;
+    else if (event.key === 'ArrowLeft') index += rtl ? 1 : -1;
+    else if (event.key === 'Home') index = 0;
+    else if (event.key === 'End') index = ids.length - 1;
+    else return;
+    event.preventDefault();
+    index = (index + ids.length) % ids.length;
+    select(ids[index], { focus: true });
+  });
+
+  paint();
+  return {
+    node: nav,
+    select: (id) => select(id),
+    set: (id) => { if (tabs.has(id)) { current = id; paint(); } },
+    get selected() { return current; },
+  };
+}
+
+/**
  * A friend control that reflects every relationship state: add, requested
  * (click to cancel), accept an incoming request, or unfriend.
  *
