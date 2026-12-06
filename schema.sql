@@ -560,6 +560,17 @@ CREATE INDEX IF NOT EXISTS idx_post_collab_user ON post_collaborators(user_id, s
 CREATE INDEX IF NOT EXISTS idx_post_collab_post ON post_collaborators(post_id, status);
 CREATE INDEX IF NOT EXISTS idx_notifs_user_unread ON notifications(user_id, read_at, id DESC);
 
+-- Per-account record of which release announcements ("What's new") a user has
+-- acknowledged. One row per (user, version). This only remembers which release
+-- notes were shown; it never stores or changes any user content, and it is
+-- additive and idempotent.
+CREATE TABLE IF NOT EXISTS release_views (
+  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  version   TEXT NOT NULL,
+  viewed_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, version)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

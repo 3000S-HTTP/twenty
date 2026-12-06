@@ -1155,7 +1155,7 @@ async function signup(request, env) {
 
   const id = result.meta.last_row_id;
   const token = await startSession(env, id);
-  return json(201, { user: publicUser(await userRow(env, id), id) }, { 'set-cookie': sessionCookie(token) });
+  return json(201, { user: publicUser(await userRow(env, id), id), releaseSeen: await listReleaseSeen(env, id) }, { 'set-cookie': sessionCookie(token) });
 }
 
 async function login(request, env) {
@@ -1171,7 +1171,7 @@ async function login(request, env) {
     throw new HttpError(401, 'Wrong username or password.');
   }
   const token = await startSession(env, row.id);
-  return json(200, { user: publicUser(row, row.id) }, { 'set-cookie': sessionCookie(token) });
+  return json(200, { user: publicUser(row, row.id), releaseSeen: await listReleaseSeen(env, row.id) }, { 'set-cookie': sessionCookie(token) });
 }
 
 async function logout(request, env) {
@@ -1184,7 +1184,33 @@ async function me(_request, env, { user }) {
   // Cloudflare Pages Functions cannot hold an SSE stream open, so the client
   // polls here instead of probing /api/events and logging a 501.
   if (!user) return json(200, { user: null, realtime: false });
-  return json(200, { user: publicUser(user, user.id), realtime: false });
+  return json(200, { user: publicUser(user, user.id), realtime: false, releaseSeen: await listReleaseSeen(env, user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Release announcements ("What's new")                                */
+/* ------------------------------------------------------------------ */
+
+const RELEASE_VERSION_MAX = 16;
+
+async function listReleaseSeen(env, userId) {
+  const rows = await env.DB.prepare(
+    'SELECT version FROM release_views WHERE user_id = ? ORDER BY viewed_at DESC LIMIT 50',
+  ).bind(userId).all();
+  return (rows.results || []).map((row) => row.version);
+}
+
+/** Remember that an account has seen a release announcement. Idempotent. */
+async function markReleaseSeen(request, env, { user }) {
+  const body = await readJson(request);
+  const version = clampText(body.version, RELEASE_VERSION_MAX);
+  if (!version) throw new HttpError(400, 'A version is required.');
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO release_views (user_id, version, viewed_at) VALUES (?, ?, ?)',
+  )
+    .bind(user.id, version, Date.now())
+    .run();
+  return json(200, { ok: true, releaseSeen: await listReleaseSeen(env, user.id) });
 }
 
 async function forgot(request, env) {
@@ -1217,7 +1243,7 @@ async function reset(request, env) {
     .run();
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.id).run();
   const session = await startSession(env, row.id);
-  return json(200, { user: publicUser(await userRow(env, row.id), row.id) }, { 'set-cookie': sessionCookie(session) });
+  return json(200, { user: publicUser(await userRow(env, row.id), row.id), releaseSeen: await listReleaseSeen(env, row.id) }, { 'set-cookie': sessionCookie(session) });
 }
 
 async function changePassword(request, env, { user }) {
@@ -4822,6 +4848,7 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
   ['PUT', /^\/api\/me\/status$/, true, setStatus],
   ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
   ['GET', /^\/api\/me\/hidden-posts$/, true, listHiddenPosts],

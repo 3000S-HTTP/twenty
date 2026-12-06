@@ -33,7 +33,10 @@ export function renderAuth(mount, options = {}) {
   wrap.appendChild(card);
   mount.appendChild(wrap);
 
-  const done = (user) => {
+  const done = (user, releaseSeen) => {
+    // Carry the account's acknowledged releases into the session so the
+    // "What's new" popup stays quiet on a device that has not seen it yet.
+    if (user && Array.isArray(releaseSeen)) user.releaseSeen = releaseSeen;
     setUser(user);
     emit('authed');
     navigate('/');
@@ -78,8 +81,8 @@ export function renderAuth(mount, options = {}) {
         btn.disabled = true;
         btn.textContent = t('auth.loggingIn');
         try {
-          const { user } = await api.login({ identifier: identifier.value.trim(), password: password.value });
-          done(user);
+          const { user, releaseSeen } = await api.login({ identifier: identifier.value.trim(), password: password.value });
+          done(user, releaseSeen);
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
           btn.disabled = false;
@@ -116,13 +119,13 @@ export function renderAuth(mount, options = {}) {
         btn.disabled = true;
         btn.textContent = t('auth.creating');
         try {
-          const { user } = await api.signup({
+          const { user, releaseSeen } = await api.signup({
             username: username.value.trim(),
             email: email.value.trim(),
             password: password.value,
             displayName: displayName.value.trim(),
           });
-          done(user);
+          done(user, releaseSeen);
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
           btn.disabled = false;
@@ -202,8 +205,8 @@ export function renderAuth(mount, options = {}) {
         }
         btn.disabled = true;
         try {
-          const { user } = await api.reset({ token: resetToken, password: password.value });
-          done(user);
+          const { user, releaseSeen } = await api.reset({ token: resetToken, password: password.value });
+          done(user, releaseSeen);
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
           btn.disabled = false;

@@ -1023,7 +1023,7 @@ async function signup(req, res, ctx) {
 
   const id = Number(result.lastInsertRowid);
   startSession(res, id);
-  json(res, 201, { user: publicUser(userRow(id), id) });
+  json(res, 201, { user: publicUser(userRow(id), id), releaseSeen: listReleaseSeen(id) });
 }
 
 async function login(req, res) {
@@ -1038,7 +1038,7 @@ async function login(req, res) {
     throw new HttpError(401, 'Wrong username or password.');
   }
   startSession(res, row.id);
-  json(res, 200, { user: publicUser(row, row.id) });
+  json(res, 200, { user: publicUser(row, row.id), releaseSeen: listReleaseSeen(row.id) });
 }
 
 async function logout(req, res) {
@@ -1048,7 +1048,35 @@ async function logout(req, res) {
 
 function me(_req, res, { user }) {
   if (!user) return json(res, 200, { user: null, realtime: true });
-  json(res, 200, { user: publicUser(user, user.id), realtime: true });
+  json(res, 200, { user: publicUser(user, user.id), realtime: true, releaseSeen: listReleaseSeen(user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Release announcements ("What's new")                                */
+/* ------------------------------------------------------------------ */
+
+const RELEASE_VERSION_MAX = 16;
+
+/** Versions whose release announcement this account already acknowledged. */
+function listReleaseSeen(userId) {
+  return db
+    .prepare('SELECT version FROM release_views WHERE user_id = ? ORDER BY viewed_at DESC LIMIT 50')
+    .all(userId)
+    .map((row) => row.version);
+}
+
+/** Remember that an account has seen a release announcement. Idempotent: the
+ *  (user_id, version) primary key means a repeat changes nothing. */
+async function markReleaseSeen(req, res, { user }) {
+  const body = await readJson(req);
+  const version = clampText(body.version, RELEASE_VERSION_MAX);
+  if (!version) throw new HttpError(400, 'A version is required.');
+  db.prepare('INSERT OR IGNORE INTO release_views (user_id, version, viewed_at) VALUES (?, ?, ?)').run(
+    user.id,
+    version,
+    now(),
+  );
+  json(res, 200, { ok: true, releaseSeen: listReleaseSeen(user.id) });
 }
 
 async function forgot(req, res) {
@@ -1090,7 +1118,7 @@ async function reset(req, res) {
   );
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
   startSession(res, row.id);
-  json(res, 200, { user: publicUser(userRow(row.id), row.id) });
+  json(res, 200, { user: publicUser(userRow(row.id), row.id), releaseSeen: listReleaseSeen(row.id) });
 }
 
 async function changePassword(req, res, { user }) {
@@ -4588,6 +4616,7 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
   ['PUT', /^\/api\/me\/status$/, true, setStatus],
   ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
   ['GET', /^\/api\/me\/hidden-posts$/, true, listHiddenPosts],

@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, icon, clear, brandIcon, openModal } from './ui.js';
+import { el, icon, clear, brandIcon } from './ui.js';
 import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
@@ -16,6 +16,7 @@ import { renderSettings } from './views/settings.js';
 import { renderFriends } from './views/friends.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
+import { APP_VERSION, openWhatsNew } from './whats-new.js';
 
 const app = document.getElementById('app');
 
@@ -29,12 +30,9 @@ const NAV = [
 
 const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 
-/* Bump this when shipping user-visible changes: each version shows the
-   "What's new" popup once, on the next visit. "7" was the local label for the
-   same release now published as 6.7; treat it as already seen so the relabel
-   never re-opens the popup for existing visitors. */
-const APP_VERSION = '6.9';
-const LEGACY_SEEN_VERSIONS = new Set(['7']);
+/* "What's new" is shown once per release. The acknowledged version is kept in
+   localStorage for this device and, for signed-in accounts, in the account's
+   release_views rows so other devices and sessions stay quiet too. */
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
@@ -228,46 +226,30 @@ async function route() {
   }
 }
 
+function releaseSeenRemotely() {
+  const seen = state.user && state.user.releaseSeen;
+  return Array.isArray(seen) && seen.includes(APP_VERSION);
+}
+
+/** Remember that the current release has been seen: on this device, and on the
+ *  account (for signed-in users) so other devices and sessions stay quiet. */
+function markReleaseSeen() {
+  try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION); } catch { /* storage may be blocked */ }
+  if (state.user) api.markReleaseSeen(APP_VERSION).catch(() => { /* best effort */ });
+}
+
 function maybeShowWhatsNew() {
   let seen = null;
   try { seen = localStorage.getItem(WHATS_NEW_KEY); } catch { /* storage may be blocked */ }
-  if (seen === APP_VERSION || LEGACY_SEEN_VERSIONS.has(seen) || whatsNewShowing) return;
+  if (seen === APP_VERSION || releaseSeenRemotely() || whatsNewShowing) return;
   whatsNewShowing = true;
-
-  const markSeen = () => {
-    whatsNewShowing = false;
-    try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION); } catch { /* ignore */ }
-  };
-
-  openModal((box, close) => {
-    box.appendChild(el('div', { class: 'modal-head' },
-      el('h2', {}, icon('sparkle', 'sm'), ' ', t('whatsNew.title')),
-    ));
-    box.appendChild(el('p', { class: 'hint', text: t('whatsNew.lead69') }));
-    const items = [
-      ['poll', t('whatsNew.v69_1')],
-      ['select', t('whatsNew.v69_2')],
-      ['eyeOff', t('whatsNew.v69_3')],
-      ['target', t('whatsNew.v69_4')],
-      ['bookmark', t('whatsNew.v69_5')],
-      ['chat', t('whatsNew.v69_6')],
-    ];
-    box.appendChild(el('ul', { class: 'whatsnew-list' },
-      ...items.map(([iconName, text]) => el('li', {}, icon(iconName, 'sm'), el('span', { text }))),
-    ));
-    box.appendChild(el('div', { class: 'modal-actions' },
-      el('button', {
-        class: 'btn btn-primary', type: 'button',
-        onClick: () => { markSeen(); close(); },
-      }, t('whatsNew.ok')),
-    ));
-  }, { onClose: markSeen });
 
   /* Treat the announcement as seen the moment it is shown, so a refresh, a new
    * tab or a later login never repeats it — even if the visitor just navigates
-   * away without pressing the button. `whatsNewShowing` still guards this
-   * session in case localStorage is unavailable. */
-  try { localStorage.setItem(WHATS_NEW_KEY, APP_VERSION); } catch { /* ignore */ }
+   * away without pressing the button. */
+  markReleaseSeen();
+
+  openWhatsNew(APP_VERSION, { onClose: () => { whatsNewShowing = false; } });
 }
 
 async function boot() {
@@ -283,11 +265,12 @@ async function boot() {
   }
 
   try {
-    const { user, realtime } = await Promise.race([
+    const { user, realtime, releaseSeen } = await Promise.race([
       api.me(),
       new Promise((_, reject) => setTimeout(() => reject(new Error('auth timeout')), 6000)),
     ]);
     state.streaming = realtime !== false;
+    if (user && Array.isArray(releaseSeen)) user.releaseSeen = releaseSeen;
     setUser(user);
   } catch {
     /* Offline or slow — show the sign-in screen rather than a blank page. */

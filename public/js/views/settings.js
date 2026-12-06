@@ -6,6 +6,7 @@ import { THEMES, getTheme, setTheme } from '../theme.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { openEditProfile } from '../components.js';
 import { openVersionHistory } from '../release-history.js';
+import { APP_VERSION, openWhatsNew } from '../whats-new.js';
 
 function card(iconName, title, children) {
   return el('section', { class: 'frame settings-card' },
@@ -538,8 +539,14 @@ export function renderSettings(mount) {
       el('p', { text: t('settings.aboutText') }),
       el('p', { class: 'hint', text: t('settings.aboutHint') }),
       el('div', { class: 'settings-row about-actions' },
-        el('span', { class: 'settings-label', text: t('settings.version') }),
+        el('span', { class: 'settings-label', text: t('settings.versionLabel', { version: APP_VERSION }) }),
         el('div', { class: 'spacer' }),
+        el('button', {
+          class: 'btn whats-new-btn',
+          type: 'button',
+          'aria-haspopup': 'dialog',
+          onClick: () => openWhatsNew(APP_VERSION),
+        }, icon('sparkle', 'sm'), t('settings.whatsNew')),
         el('button', {
           class: 'btn btn-primary version-history-btn',
           type: 'button',
@@ -547,7 +554,7 @@ export function renderSettings(mount) {
           onClick: openVersionHistory,
         }, icon('history', 'sm'), t('settings.versionHistory')),
       ),
-      el('p', { class: 'hint about-hint', text: t('settings.versionHistoryHint') }),
+      el('p', { class: 'hint about-hint', text: t('settings.versionHistoryHint', { version: APP_VERSION }) }),
       el('p', { class: 'muted about-copyright', text: `twenty © ${new Date().getFullYear()}` }),
     ]));
   }

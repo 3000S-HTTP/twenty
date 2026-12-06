@@ -3815,3 +3815,48 @@ button.status-bubble { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .seg-tab, .seg-label { transition: none; }
 }
+
+/* ============================================================ */
+/* What's new — release announcement ("Version 7.0" and later).  */
+/* ============================================================ */
+
+.whatsnew-modal { width: min(660px, 100%); }
+.whatsnew-head { align-items: center; }
+.whatsnew-title { display: flex; align-items: center; gap: .5rem; font-size: 1.08rem; min-width: 0; }
+.whatsnew-badge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  padding: .15rem .45rem; font-family: var(--font-pixel); font-size: .8rem; font-weight: 700;
+  color: var(--accent-ink); background: var(--accent); border-radius: 6px;
+}
+.whatsnew-lead { margin: 0 0 .8rem; }
+
+.whatsnew-body { max-height: min(58vh, 30rem); overflow-y: auto; padding-inline-end: .3rem; }
+.whatsnew-group { margin-bottom: .9rem; }
+.whatsnew-group:last-child { margin-bottom: 0; }
+.whatsnew-group-title {
+  font-family: var(--font-pixel); font-size: .82rem; font-weight: 700;
+  letter-spacing: var(--track); text-transform: uppercase; color: var(--accent);
+  margin: 0 0 .4rem;
+}
+.whatsnew-features { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .45rem; }
+.whatsnew-feature {
+  display: flex; align-items: flex-start; gap: .6rem;
+  padding: .55rem .65rem; background: var(--card-2);
+  border: 2px solid var(--line); border-radius: var(--radius);
+}
+.whatsnew-feature-icon {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 1.7rem; height: 1.7rem; color: var(--accent);
+  background: var(--card); border: 2px solid var(--line); border-radius: 6px;
+}
+.whatsnew-feature-icon .pixel-icon { width: 1rem; height: 1rem; }
+.whatsnew-feature-text { display: flex; flex-direction: column; gap: .1rem; min-width: 0; }
+.whatsnew-feature-title { font-family: var(--font-pixel); font-size: .92rem; font-weight: 700; }
+.whatsnew-feature-body { font-size: .86rem; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+
+.whatsnew-actions { margin-top: .9rem; }
+
+@media (max-width: 560px) {
+  .whatsnew-body { max-height: 52vh; }
+  .whatsnew-title { font-size: 1rem; }
+}

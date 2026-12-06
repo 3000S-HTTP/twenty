@@ -83,6 +83,7 @@ export const api = {
   changePassword: (data) => request('POST', '/api/auth/password', data),
   updateProfile: (form) => request('PATCH', '/api/me', form),
   setPrivacy: (data) => request('PATCH', '/api/me/privacy', data),
+  markReleaseSeen: (version) => request('POST', '/api/me/release-seen', { version }),
   checkUsername: (username) => request('GET', `/api/username/check${qs({ username })}`),
   changeUsername: (username) => request('PATCH', '/api/me/username', { username }),
   reorderProfile: (order) => request('POST', '/api/me/profile-order', { order }),
