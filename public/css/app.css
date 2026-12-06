@@ -1777,11 +1777,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 .notif-item { display: flex; align-items: center; gap: .8rem; padding: .7rem .8rem; cursor: pointer; }
 .notif-item.unread { border-color: var(--accent); background: var(--card-2); }
 .notif-avatar { flex: none; }
-.notif-body { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
-.notif-text { margin: 0; line-height: 1.5; word-break: break-word; overflow-wrap: anywhere; }
-.notif-time { color: var(--muted); font-size: .82rem; }
+.notif-body { display: flex; flex-direction: column; gap: .15rem; min-width: 0; flex: 1; }
+.notif-text { margin: 0; line-height: 1.7; overflow-wrap: anywhere; word-break: normal; text-align: start; }
+.notif-time { color: var(--muted); font-size: .82rem; text-align: start; }
 .notif-thumb {
-  flex: none; width: 46px; height: 46px; margin-inline-start: auto;
+  flex: none; width: 46px; height: 46px;
   border: var(--bw) solid var(--line); overflow: hidden;
 }
 .notif-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -3577,31 +3577,55 @@ body.chat-open .messages-layout .bubbles {
 
 /* ---------- Profile status, insights and who-liked ----------------------- */
 
-/* Status pill under the profile header. Tap to edit for the owner. */
-.profile-status-row { padding: 0 1.2rem 1rem; }
-.status-pill {
+/* The status as a compact speech bubble attached to the profile identity. The
+   tail is positioned with logical properties, so it points toward the avatar in
+   both LTR and RTL. */
+.status-bubble-wrap { position: relative; margin-top: .55rem; max-width: 100%; align-self: flex-start; }
+.status-bubble {
   display: inline-flex; align-items: center; gap: .4rem;
-  max-width: 100%; padding: .3rem .6rem;
-  font-family: var(--font-pixel); font-size: .86rem; font-weight: 600;
+  max-width: min(100%, 34rem);
+  padding: .4rem .75rem;
+  font-family: var(--font-pixel); font-size: .88rem; font-weight: 600; line-height: 1.5;
   color: var(--ink); background: var(--card-2);
-  border: 2px solid var(--line); border-radius: 4px; text-align: start;
+  border: var(--bw) solid var(--line); border-radius: 14px; text-align: start;
 }
-button.status-pill { cursor: pointer; }
-.status-pill:hover { border-color: var(--accent); }
-.status-pill .pixel-icon { width: .95rem; height: .95rem; flex: none; }
-.status-pill .status-text {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  unicode-bidi: plaintext;
+button.status-bubble { cursor: pointer; }
+.status-bubble:hover { border-color: var(--accent); }
+.status-bubble .pixel-icon { width: .95rem; height: .95rem; flex: none; }
+.status-bubble .status-bubble-edit { display: inline-flex; color: var(--muted); flex: none; }
+.status-bubble .status-bubble-edit .pixel-icon { width: .85rem; height: .85rem; }
+.status-bubble .status-bubble-text { overflow-wrap: anywhere; word-break: normal; unicode-bidi: plaintext; }
+.status-bubble-empty { background: transparent; border-style: dashed; color: var(--muted); font-weight: 500; }
+.status-bubble-empty:hover { color: var(--ink); border-color: var(--accent); }
+
+/* The bubble tail, pointing up toward the name / avatar. */
+.status-bubble-wrap::before,
+.status-bubble-wrap::after {
+  content: ''; position: absolute; inset-inline-start: 16px;
+  width: 0; height: 0; border-style: solid; pointer-events: none;
 }
-.status-add {
-  display: inline-flex; align-items: center; gap: .35rem;
-  padding: .3rem .6rem; font-family: var(--font-pixel); font-size: .84rem;
-  color: var(--muted); background: transparent;
-  border: 2px dashed var(--line); border-radius: 4px; cursor: pointer;
+.status-bubble-wrap::before {
+  top: calc(-1 * (var(--bw) + 5px));
+  border-width: 0 7px 9px 7px;
+  border-color: transparent transparent var(--line) transparent;
 }
-.status-add:hover { color: var(--ink); border-color: var(--accent); }
-.status-add .pixel-icon { width: .9rem; height: .9rem; }
+.status-bubble-wrap::after {
+  top: calc(-1 * (var(--bw) + 3px));
+  border-width: 0 5px 7px 5px;
+  border-color: transparent transparent var(--card-2) transparent;
+}
+.status-bubble-wrap-empty::before,
+.status-bubble-wrap-empty::after { display: none; }
+
 .status-count { font-variant-numeric: tabular-nums; }
+
+/* On narrow profiles the header stacks; center the bubble and its tail. This
+   lives after the bubble rules so it wins the cascade inside the media query. */
+@media (max-width: 560px) {
+  .status-bubble-wrap { align-self: center; }
+  .status-bubble-wrap::before { inset-inline-start: 50%; margin-inline-start: -7px; }
+  .status-bubble-wrap::after { inset-inline-start: 50%; margin-inline-start: -5px; }
+}
 
 /* Icon picker inside the status editor. */
 .status-icons { display: flex; flex-wrap: wrap; gap: .35rem; }
@@ -3751,29 +3775,6 @@ button.status-pill { cursor: pointer; }
 .notif-reply .content-input { min-height: 2.6rem; }
 
 /* ============================================================ */
-/* Profile Snapshot — a client-side shareable profile card.      */
-/* ============================================================ */
-
-.snapshot-modal { width: min(1040px, 100%); }
-.snapshot-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 330px); gap: 1rem; align-items: start; }
-.snapshot-preview { display: flex; justify-content: center; background: var(--card-2); border: 2px solid var(--line); border-radius: var(--radius); padding: .6rem; overflow: auto; max-height: 70vh; }
-.snapshot-canvas { display: block; height: auto; image-rendering: pixelated; }
-.snapshot-controls { display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
-.snapshot-fields { display: flex; flex-direction: column; gap: .3rem; max-height: 34vh; overflow-y: auto; }
-.snapshot-field .switch-title { font-size: .9rem; }
-.segmented { display: inline-flex; border: var(--bw) solid var(--line); border-radius: var(--radius); overflow: hidden; width: fit-content; }
-.segment { background: var(--card); color: var(--ink); border: 0; padding: .35rem .7rem; cursor: pointer; font-family: var(--font-pixel); }
-.segment.active { background: var(--accent); color: var(--accent-ink); }
-.segment + .segment { border-inline-start: var(--bw) solid var(--line); }
-.snapshot-modal .modal-actions { justify-content: flex-start; }
-.snapshot-modal .modal-actions .spacer { flex: 1; }
-
-@media (max-width: 720px) {
-  .snapshot-editor { grid-template-columns: 1fr; }
-  .snapshot-preview { max-height: 46vh; }
-}
-
-/* ============================================================ */
 /* Expandable segmented navigation (Home feed + Notifications).  */
 /* Selected tab shows icon + label; every other tab is icon-only.  */
 /* ============================================================ */
@@ -3792,7 +3793,7 @@ button.status-pill { cursor: pointer; }
   padding: .35rem .6rem; cursor: pointer;
   background: var(--card); color: var(--ink);
   border: var(--bw) solid var(--line); border-radius: var(--radius);
-  font-family: var(--font-pixel); font-size: .85rem; line-height: 1;
+  font-family: var(--font-pixel); font-size: .85rem; line-height: 1.4;
   transition: background-color .18s ease, border-color .18s ease, color .18s ease;
 }
 .seg-tab .pixel-icon { width: 1.1rem; height: 1.1rem; flex: none; }

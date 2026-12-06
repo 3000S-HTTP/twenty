@@ -544,24 +544,37 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
 /* The server only accepts these icon names; anything else becomes none. */
 const STATUS_ICONS = ['sparkle', 'heart', 'star', 'music', 'moon', 'sun', 'target', 'camera', 'pin', 'bookmark'];
 
-/** A read-only (or owner-editable) status pill: optional icon plus the short
- *  text. The whole pill is a button for the owner, so editing is one tap. */
-export function statusPill(status, { editable, onEdit } = {}) {
-  if (!status || !status.text) return null;
-  const props = {
-    class: 'status-pill',
-    title: status.text,
-    'aria-label': status.text,
-  };
-  if (editable) {
-    props.type = 'button';
-    if (onEdit) props.onClick = onEdit;
+/** The user's short status as a compact speech bubble that belongs to the
+ *  profile header. For the owner the bubble is tappable (edit); a signed-in
+ *  owner with no status yet sees a dashed "add" bubble in the same spot. */
+export function statusBubble(status, { editable, onEdit, onAdd } = {}) {
+  if (status && status.text) {
+    const props = {
+      class: 'status-bubble',
+      title: status.text,
+      'aria-label': status.text,
+    };
+    if (editable) {
+      props.type = 'button';
+      if (onEdit) props.onClick = onEdit;
+    }
+    return el('div', { class: 'status-bubble-wrap' },
+      el(editable ? 'button' : 'span', props,
+        status.icon ? icon(status.icon, 'sm') : null,
+        el('span', { class: 'status-bubble-text', text: status.text }),
+        editable ? el('span', { class: 'status-bubble-edit', 'aria-hidden': 'true' }, icon('pencil', 'sm')) : null,
+      ),
+    );
   }
-  return el(editable ? 'button' : 'span', props,
-    status.icon ? icon(status.icon, 'sm') : null,
-    el('span', { class: 'status-text', text: status.text }),
-    editable ? icon('pencil', 'sm') : null,
-  );
+  if (editable && onAdd) {
+    return el('div', { class: 'status-bubble-wrap status-bubble-wrap-empty' },
+      el('button', { class: 'status-bubble status-bubble-empty', type: 'button', onClick: onAdd },
+        icon('plus', 'sm'),
+        el('span', { class: 'status-bubble-text', text: t('status.add') }),
+      ),
+    );
+  }
+  return null;
 }
 
 /** Owner-only editor for the current user's profile status. Creates or

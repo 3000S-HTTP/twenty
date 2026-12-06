@@ -132,8 +132,8 @@ export async function renderNotifications(mount) {
   function replyForm(n) {
     const form = el('div', { class: 'notif-reply' });
     const area = el('textarea', {
-      class: 'content-input', dir: 'auto', maxlength: '500',
-      placeholder: t('notif.replyPlaceholder'), 'aria-label': t('notif.replyPlaceholder'),
+      class: 'content-input', dir: document.documentElement.getAttribute('dir') === 'rtl' ? 'rtl' : 'ltr',
+      maxlength: '500', placeholder: t('notif.replyPlaceholder'), 'aria-label': t('notif.replyPlaceholder'),
     });
     const send = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('send', 'sm'), t('notif.replySend'));
     const status = el('span', { class: 'notif-reply-status muted' });
@@ -160,7 +160,7 @@ export async function renderNotifications(mount) {
     return form;
   }
 
-  function actionRow(n) {
+  function actionRow(n, item) {
     const actions = el('div', { class: 'notif-actions' });
     const stop = (fn) => (event) => { event.stopPropagation(); fn(); };
 
@@ -173,17 +173,21 @@ export async function renderNotifications(mount) {
       open.addEventListener('click', stop(() => navigate(`/p/${n.post.id}`)));
       actions.appendChild(open);
       if (n.type !== 'comment_like') {
-        const reply = el('button', { class: 'btn sm', type: 'button' }, icon('reply', 'sm'), t('notif.reply'));
+        const reply = el('button', { class: 'btn sm', type: 'button' }, icon('reply', 'sm'), t('notif.replyAction'));
         reply.addEventListener('click', stop(() => {
           if (actions.nextSibling && actions.nextSibling.classList?.contains('notif-reply')) {
             actions.nextSibling.remove();
             return;
           }
-          reply.disabled = true;
           const form = replyForm(n);
           actions.parentElement.insertBefore(form, actions.nextSibling);
           form.querySelector('textarea')?.focus();
-          markRead([n.id]);
+          // Mark read without a full repaint, so the just-opened form survives.
+          if (!n.read) {
+            n.read = true;
+            item.classList.remove('unread');
+            api.markNotificationRead(n.id).then(refreshNotifications).catch(() => {});
+          }
         }));
         actions.appendChild(reply);
       }
@@ -277,7 +281,7 @@ export async function renderNotifications(mount) {
         navigate(target);
       });
     }
-    const actions = actionRow(n);
+    const actions = actionRow(n, item);
     if (actions.childNodes.length) item.appendChild(actions);
     return item;
   }
