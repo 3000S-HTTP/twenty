@@ -602,6 +602,81 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_comments_root ON comments(root_id, id);
 `);
 
+// Profile status (one row per person) and aggregated post views. Both are
+// additive and idempotent; existing rows are never touched.
+db.exec(`
+CREATE TABLE IF NOT EXISTS user_statuses (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  text       TEXT NOT NULL DEFAULT '',
+  icon       TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'everyone',
+  expires_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS post_views (
+  post_id         INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  view_count      INTEGER NOT NULL DEFAULT 0,
+  first_viewed_at INTEGER NOT NULL,
+  last_viewed_at  INTEGER NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_post_views_post ON post_views(post_id);
+`);
+
+// Feed Control, spoiler covers, collaborative posts, post context and the
+// notification-center index. All additive and idempotent: existing posts,
+// media, likes, mutes and notifications are never rewritten.
+db.exec(`
+CREATE TABLE IF NOT EXISTS feed_prefs (
+  user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mode          TEXT NOT NULL DEFAULT 'latest',
+  show_reposts  INTEGER NOT NULL DEFAULT 1,
+  newest_first  INTEGER NOT NULL DEFAULT 1,
+  updated_at    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS mute_expiries (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  muted_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, muted_id)
+);
+
+CREATE TABLE IF NOT EXISTS post_spoilers (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  spoiler    INTEGER NOT NULL DEFAULT 0,
+  label      TEXT NOT NULL DEFAULT '',
+  label_text TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS post_media_spoilers (
+  media_id INTEGER PRIMARY KEY REFERENCES post_media(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS post_collaborators (
+  post_id      INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status       TEXT NOT NULL DEFAULT 'pending',
+  created_at   INTEGER NOT NULL,
+  responded_at INTEGER,
+  PRIMARY KEY (post_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS post_contexts (
+  post_id   INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  story     TEXT NOT NULL DEFAULT '',
+  place     TEXT NOT NULL DEFAULT '',
+  memory_at INTEGER,
+  song_id   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_post_collab_user ON post_collaborators(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_post_collab_post ON post_collaborators(post_id, status);
+CREATE INDEX IF NOT EXISTS idx_notifs_user_unread ON notifications(user_id, read_at, id DESC);
+`);
+
 seedDatabase(db);
 
 export const now = () => Date.now();

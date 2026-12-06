@@ -2,8 +2,19 @@ import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName } from '..
 import { api } from '../api.js';
 import { navigate, refreshNotifications } from '../store.js';
 import { t } from '../i18n.js';
+import { openLikesModal } from '../components.js';
 
 const actorName = (n) => authorName(n.actor);
+
+const FILTERS = [
+  { id: 'all', label: 'notif.tabAll' },
+  { id: 'unread', label: 'notif.tabUnread' },
+  { id: 'mentions', label: 'notif.tabMentions' },
+  { id: 'interactions', label: 'notif.tabInteractions' },
+  { id: 'requests', label: 'notif.tabRequests' },
+];
+
+const PAGE = 30;
 
 /** The sentence shown for each kind of activity. */
 function sentence(n) {
@@ -15,90 +26,386 @@ function sentence(n) {
     case 'comment_like': return t('notif.commentLike', { name });
     case 'friend_request': return t('notif.friendRequest', { name });
     case 'friend_accept': return t('notif.friendAccepted', { name });
+    case 'collab_invite': return t('notif.collabInvite', { name });
     case 'mention': return t(n.message ? 'notif.mentionMessage' : 'notif.mentionPost', { name, body: n.body });
     default: return name;
   }
 }
 
-function row(n) {
-  const item = el('div', { class: `notif-item frame${n.read ? '' : ' unread'}` });
-  const avatarLink = n.actor.deleted
-    ? el('span', { class: 'notif-avatar' }, avatar(n.actor, 44))
-    : el('a', {
+/** True when a notification points somewhere we can open. */
+function targetOf(n) {
+  if (n.message && n.message.conversationId) return `/messages/${n.message.conversationId}`;
+  if (n.post) return `/p/${n.post.id}`;
+  return null;
+}
+
+/** Group consecutive "like" notifications on the same post into one row. */
+function groupItems(items) {
+  const groups = [];
+  const byPost = new Map();
+  for (const n of items) {
+    if (n.type === 'like' && n.post) {
+      let group = byPost.get(n.post.id);
+      if (!group) {
+        group = { kind: 'like_group', post: n.post, items: [] };
+        byPost.set(n.post.id, group);
+        groups.push(group);
+      }
+      group.items.push(n);
+    } else {
+      groups.push({ kind: 'single', item: n });
+    }
+  }
+  return groups;
+}
+
+export async function renderNotifications(mount) {
+  const wrap = el('div', { class: 'container wide' });
+  mount.appendChild(wrap);
+
+  const markAllBtn = el('button', { class: 'btn sm', type: 'button' }, icon('check', 'sm'), t('notif.markAll'));
+  wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.6rem' } },
+    el('h1', { class: 'page-title' }, icon('bell'), t('notif.title')),
+    markAllBtn,
+  ));
+
+  const tabs = el('div', { class: 'chip-row', role: 'tablist', 'aria-label': t('notif.filterAria') });
+  const tabEls = new Map();
+  for (const f of FILTERS) {
+    const tab = el('button', { class: 'chip', type: 'button', role: 'tab', onClick: () => selectFilter(f.id) },
+      t(f.label));
+    tabEls.set(f.id, tab);
+    tabs.appendChild(tab);
+  }
+  wrap.appendChild(tabs);
+
+  const list = el('div', { class: 'notif-list' });
+  const footer = el('div', { style: { marginTop: '.4rem' } });
+  const moreBtn = el('button', { class: 'btn btn-block', type: 'button' }, t('notif.loadMore'));
+  footer.appendChild(moreBtn);
+  wrap.append(list, footer);
+
+  let filter = 'all';
+  let before = null;
+  let done = false;
+  let loading = false;
+  let items = [];
+
+  function paintTabs() {
+    for (const [id, tab] of tabEls) {
+      const active = id === filter;
+      tab.classList.toggle('active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+
+  function emptyKey() {
+    if (filter === 'unread') return 'notif.noneUnread';
+    if (filter === 'mentions') return 'notif.noneMentions';
+    if (filter === 'interactions') return 'notif.noneInteractions';
+    if (filter === 'requests') return 'notif.noneRequests';
+    return 'notif.empty';
+  }
+
+  /** Mark a set of notification ids as read, updating local state. */
+  async function markRead(ids) {
+    const change = items.filter((n) => ids.includes(n.id) && !n.read);
+    if (!change.length) return;
+    for (const n of change) n.read = true;
+    paint();
+    try {
+      await api.markNotificationsRead(ids);
+    } catch {
+      for (const n of change) n.read = false;
+      paint();
+      return;
+    }
+    refreshNotifications();
+  }
+
+  async function dismiss(ids) {
+    const removed = items.filter((n) => ids.includes(n.id));
+    items = items.filter((n) => !ids.includes(n.id));
+    paint();
+    try {
+      await Promise.all(ids.map((id) => api.dismissNotification(id)));
+      toast(t('notif.dismissed'), 'success');
+      refreshNotifications();
+    } catch (error) {
+      items = [...items, ...removed].sort((a, b) => b.id - a.id);
+      paint();
+      toast(error.message, 'error');
+    }
+  }
+
+  /** The inline reply form used by comment / reply notifications. */
+  function replyForm(n) {
+    const form = el('div', { class: 'notif-reply' });
+    const area = el('textarea', {
+      class: 'content-input', dir: 'auto', maxlength: '500',
+      placeholder: t('notif.replyPlaceholder'), 'aria-label': t('notif.replyPlaceholder'),
+    });
+    const send = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('send', 'sm'), t('notif.replySend'));
+    const status = el('span', { class: 'notif-reply-status muted' });
+    let busy = false;
+    send.addEventListener('click', async () => {
+      const body = area.value.trim();
+      if (!body || busy) return;
+      busy = true;
+      send.disabled = true;
+      status.textContent = '';
+      try {
+        await api.addComment(n.post.id, body, n.commentId || undefined);
+        area.value = '';
+        status.textContent = t('notif.replySent');
+        toast(t('notif.replySent'), 'success');
+      } catch (error) {
+        status.textContent = error.message || t('notif.replyFailed');
+      } finally {
+        busy = false;
+        send.disabled = false;
+      }
+    });
+    form.append(area, el('div', { class: 'row between', style: { marginTop: '.3rem' } }, status, send));
+    return form;
+  }
+
+  function actionRow(n) {
+    const actions = el('div', { class: 'notif-actions' });
+    const stop = (fn) => (event) => { event.stopPropagation(); fn(); };
+
+    if (n.type === 'like' && n.post) {
+      const likes = el('button', { class: 'btn sm', type: 'button' }, icon('heart', 'sm'), t('notif.viewLikes'));
+      likes.addEventListener('click', stop(() => openLikesModal(n.post.id)));
+      actions.appendChild(likes);
+    } else if ((n.type === 'comment' || n.type === 'reply' || n.type === 'comment_like') && n.post) {
+      const open = el('button', { class: 'btn sm', type: 'button' }, icon('chat', 'sm'), t('notif.openThread'));
+      open.addEventListener('click', stop(() => navigate(`/p/${n.post.id}`)));
+      actions.appendChild(open);
+      if (n.type !== 'comment_like') {
+        const reply = el('button', { class: 'btn sm', type: 'button' }, icon('reply', 'sm'), t('notif.reply'));
+        reply.addEventListener('click', stop(() => {
+          if (actions.nextSibling && actions.nextSibling.classList?.contains('notif-reply')) {
+            actions.nextSibling.remove();
+            return;
+          }
+          reply.disabled = true;
+          const form = replyForm(n);
+          actions.parentElement.insertBefore(form, actions.nextSibling);
+          form.querySelector('textarea')?.focus();
+          markRead([n.id]);
+        }));
+        actions.appendChild(reply);
+      }
+    } else if (n.type === 'friend_request' && !n.actor.deleted) {
+      const accept = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('check', 'sm'), t('friends.accept'));
+      const decline = el('button', { class: 'btn sm btn-ghost', type: 'button' }, t('friends.decline'));
+      const done = el('span', { class: 'notif-done' });
+      accept.addEventListener('click', stop(async () => {
+        accept.disabled = decline.disabled = true;
+        try {
+          await api.addFriend(n.actor.username);
+          done.textContent = t('friends.acceptedToast');
+          refreshNotifications();
+        } catch (error) {
+          toast(error.message, 'error');
+          accept.disabled = decline.disabled = false;
+        }
+      }));
+      decline.addEventListener('click', stop(async () => {
+        accept.disabled = decline.disabled = true;
+        try {
+          await api.removeFriend(n.actor.username);
+          done.textContent = t('friends.acceptedToast');
+          markRead([n.id]);
+          refreshNotifications();
+        } catch (error) {
+          toast(error.message, 'error');
+          accept.disabled = decline.disabled = false;
+        }
+      }));
+      actions.append(accept, decline, done);
+    } else if (n.type === 'collab_invite' && n.post) {
+      const accept = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('check', 'sm'), t('collab.accept'));
+      const decline = el('button', { class: 'btn sm btn-ghost', type: 'button' }, t('collab.decline'));
+      const done = el('span', { class: 'notif-done' });
+      const respond = async (value) => {
+        accept.disabled = decline.disabled = true;
+        try {
+          await api.respondCollaboration(n.post.id, value);
+          done.textContent = t(value ? 'collab.acceptedToast' : 'collab.declinedToast');
+          markRead([n.id]);
+          toast(t(value ? 'collab.acceptedToast' : 'collab.declinedToast'), 'success');
+        } catch (error) {
+          toast(error.message, 'error');
+          accept.disabled = decline.disabled = false;
+        }
+      };
+      accept.addEventListener('click', stop(() => respond(true)));
+      decline.addEventListener('click', stop(() => respond(false)));
+      actions.append(accept, decline, done);
+    }
+    return actions;
+  }
+
+  function dismissButton(ids) {
+    const btn = el('button', {
+      class: 'icon-btn plain notif-dismiss', type: 'button',
+      'aria-label': t('notif.dismiss'), title: t('notif.dismiss'),
+    }, icon('close', 'sm'));
+    btn.addEventListener('click', (event) => { event.stopPropagation(); dismiss(ids); });
+    return btn;
+  }
+
+  function renderSingle(n) {
+    const item = el('div', { class: `notif-item frame${n.read ? '' : ' unread'}` });
+    const avatarLink = n.actor.deleted
+      ? el('span', { class: 'notif-avatar' }, avatar(n.actor, 44))
+      : el('a', {
         class: 'notif-avatar', href: `#/u/${encodeURIComponent(n.actor.username)}`,
         onClick: (event) => event.stopPropagation(),
       }, avatar(n.actor, 44));
 
-  const body = el('div', { class: 'notif-body' },
-    el('p', { class: 'notif-text', text: sentence(n) }),
-    el('span', { class: 'notif-time', text: timeAgo(n.createdAt) }),
-  );
+    const body = el('div', { class: 'notif-body' },
+      el('p', { class: 'notif-text', text: sentence(n) }),
+      el('span', { class: 'notif-time', text: timeAgo(n.createdAt) }),
+    );
 
-  const thumb = n.post && n.post.image
-    ? el('span', { class: 'notif-thumb' }, el('img', { src: n.post.image, alt: '' }))
-    : null;
+    const thumb = n.post && n.post.image
+      ? el('span', { class: `notif-thumb${n.post.spoiler ? ' spoiled' : ''}` },
+          n.post.spoiler ? icon('lock', 'sm') : el('img', { src: n.post.image, alt: '' }))
+      : null;
 
-  item.append(avatarLink, body);
-  if (thumb) item.append(thumb);
+    item.append(avatarLink, body);
+    if (thumb) item.append(thumb);
+    item.appendChild(dismissButton([n.id]));
 
-  if (n.type === 'friend_request' && !n.actor.deleted) {
-    const accept = el('button', { class: 'btn sm btn-primary friend-btn', type: 'button' },
-      icon('check', 'sm'), t('friends.accept'));
-    const decline = el('button', { class: 'btn sm btn-ghost friend-btn', type: 'button' }, t('friends.decline'));
-    const actions = el('div', { class: 'notif-actions' }, accept, decline);
-    const act = async (fn) => {
-      accept.disabled = decline.disabled = true;
-      try {
-        await fn(n.actor.username);
-        clear(actions);
-        actions.appendChild(el('span', { class: 'notif-done', text: t('friends.acceptedToast') }));
-        refreshNotifications();
-      } catch (error) {
-        toast(error.message, 'error');
-        accept.disabled = decline.disabled = false;
-      }
-    };
-    accept.addEventListener('click', () => act(api.addFriend));
-    decline.addEventListener('click', () => act(api.removeFriend));
+    const target = targetOf(n);
+    if (target) {
+      item.addEventListener('click', () => {
+        markRead([n.id]);
+        navigate(target);
+      });
+    }
+    const actions = actionRow(n);
+    if (actions.childNodes.length) item.appendChild(actions);
+    return item;
+  }
+
+  function renderGroup(group) {
+    const ids = group.items.map((n) => n.id);
+    const read = group.items.every((n) => n.read);
+    const item = el('div', { class: `notif-item frame${read ? '' : ' unread'}` });
+
+    const stack = el('span', { class: 'notif-stack' });
+    const shown = group.items.slice(0, 3);
+    for (const n of shown) {
+      const av = avatar(n.actor, 36);
+      stack.appendChild(av);
+    }
+
+    const first = group.items[0];
+    const text = group.items.length === 1
+      ? sentence(first)
+      : t('notif.groupedLikes', { name: actorName(first), count: group.items.length - 1 });
+    const body = el('div', { class: 'notif-body' },
+      el('p', { class: 'notif-text', text }),
+      el('span', { class: 'notif-time', text: timeAgo(first.createdAt) }),
+    );
+
+    const thumb = group.post && group.post.image
+      ? el('span', { class: `notif-thumb${group.post.spoiler ? ' spoiled' : ''}` },
+          group.post.spoiler ? icon('lock', 'sm') : el('img', { src: group.post.image, alt: '' }))
+      : null;
+
+    item.append(stack, body);
+    if (thumb) item.append(thumb);
+    item.appendChild(dismissButton(ids));
+
+    item.addEventListener('click', () => {
+      markRead(ids);
+      navigate(`/p/${group.post.id}`);
+    });
+    const actions = el('div', { class: 'notif-actions' });
+    const likes = el('button', { class: 'btn sm', type: 'button' }, icon('heart', 'sm'), t('notif.viewLikes'));
+    likes.addEventListener('click', (event) => { event.stopPropagation(); openLikesModal(group.post.id); });
+    actions.appendChild(likes);
     item.appendChild(actions);
-  } else if (n.message && n.message.conversationId) {
-    item.addEventListener('click', () => navigate(`/messages/${n.message.conversationId}`));
-  } else if (n.post) {
-    item.addEventListener('click', () => navigate(`/p/${n.post.id}`));
+    return item;
   }
 
-  return item;
-}
-
-/** Notification center: likes, comments and friend requests. */
-export async function renderNotifications(mount) {
-  const wrap = el('div', { class: 'container wide' });
-  mount.appendChild(wrap);
-  wrap.appendChild(el('h1', { class: 'page-title', style: { marginBottom: '1rem' } }, icon('bell'), t('notif.title')));
-
-  const list = el('div', { class: 'notif-list' });
-  wrap.appendChild(list);
-  list.appendChild(spinner());
-
-  let data;
-  try {
-    data = await api.notifications();
-  } catch (error) {
+  function paint() {
+    // Re-render because reads/dismissals change styling and grouping.
+    const scrollTop = list.scrollTop;
     clear(list);
-    list.appendChild(el('p', { class: 'muted', text: error.message }));
-    return;
+    if (!items.length) {
+      list.appendChild(el('p', { class: 'muted notif-empty', text: t(emptyKey()) }));
+      return;
+    }
+    for (const group of groupItems(items)) {
+      list.appendChild(group.kind === 'like_group' ? renderGroup(group) : renderSingle(group.item));
+    }
   }
 
-  clear(list);
-  const items = data.notifications || [];
-  if (!items.length) {
-    list.appendChild(el('p', { class: 'muted notif-empty', text: t('notif.empty') }));
-  } else {
-    for (const n of items) list.appendChild(row(n));
+  async function load(reset) {
+    if (loading) return;
+    if (reset && done && before === null) { /* fallthrough to reload */ }
+    loading = true;
+    moreBtn.disabled = true;
+    const loader = spinner();
+    footer.insertBefore(loader, moreBtn);
+    try {
+      const data = await api.notifications({ filter, before: reset ? null : before, limit: PAGE });
+      loader.remove();
+      const fresh = data.notifications || [];
+      if (reset) items = fresh;
+      else items = items.concat(fresh.filter((n) => !items.some((m) => m.id === n.id)));
+      before = data.nextBefore;
+      done = !data.nextBefore;
+      paint();
+    } catch (error) {
+      loader.remove();
+      clear(list);
+      list.append(
+        el('p', { class: 'muted', text: error.message }),
+        el('button', { class: 'btn sm', type: 'button', onClick: () => load(true) }, icon('retry', 'sm'), t('notif.retry')),
+      );
+    } finally {
+      loading = false;
+      moreBtn.disabled = false;
+      footer.style.display = done ? 'none' : '';
+    }
   }
 
-  // Opening the center clears the unread badge.
-  if (data.unread) {
-    api.markNotificationsRead().then(refreshNotifications).catch(() => {});
+  async function selectFilter(id) {
+    if (filter === id) return;
+    filter = id;
+    before = null;
+    done = false;
+    paintTabs();
+    clear(list);
+    list.appendChild(spinner());
+    await load(true);
   }
+
+  markAllBtn.addEventListener('click', async () => {
+    markAllBtn.disabled = true;
+    try {
+      await api.markNotificationsRead();
+      for (const n of items) n.read = true;
+      paint();
+      refreshNotifications();
+      toast(t('notif.markAll'), 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      markAllBtn.disabled = false;
+    }
+  });
+
+  moreBtn.addEventListener('click', () => load(false));
+
+  paintTabs();
+  list.appendChild(spinner());
+  await load(true);
 }

@@ -5,7 +5,7 @@ import {
 import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
-import { openEditProfile, openFriendsList, friendButton } from '../components.js';
+import { openEditProfile, openFriendsList, friendButton, statusPill, openStatusEditor } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { compressAudio, probeMedia, formatBytes, CompressionError } from '../media.js';
 import { applyCrop } from '../crop.js';
@@ -360,6 +360,32 @@ export async function renderProfile(mount, { username }) {
         el('div', { class: 'profile-stats' }, postsStat.node, friendsStat.node),
       ),
     ));
+
+    // An active status sits just under the header. The owner can tap it to
+    // replace or remove it, or use the empty "Add status" button.
+    const status = profile.status || null;
+    const openEditor = () => openStatusEditor(status, () => load());
+    const statusRow = el('div', { class: 'profile-status-row' });
+    if (status) {
+      statusRow.appendChild(statusPill(status, { editable: user.isMe, onEdit: openEditor }));
+    } else if (user.isMe) {
+      statusRow.appendChild(el('button', {
+        class: 'status-add', type: 'button', onClick: openEditor,
+      }, icon('plus', 'sm'), el('span', { text: t('status.add') })));
+    }
+    if (statusRow.childElementCount) card.appendChild(statusRow);
+
+    // Hide a status on its own deadline even if the page stays open. The server
+    // already refuses to return an expired status; this only keeps the visible
+    // page honest until the next load.
+    if (status && status.expiresAt) {
+      const delay = Number(status.expiresAt) - Date.now();
+      if (delay > 0 && delay < 8 * 24 * 60 * 60 * 1000) {
+        setTimeout(() => {
+          if (Date.now() >= Number(status.expiresAt)) statusRow.remove();
+        }, delay + 1000);
+      }
+    }
 
     if (user.bio) card.appendChild(el('p', { class: 'profile-bio', text: user.bio }));
 

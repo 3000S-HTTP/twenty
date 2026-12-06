@@ -29,6 +29,27 @@ const MAX_PROFILE_LINK_LENGTH = 300;
 const MAX_NOTE_LENGTH = 280;
 const MAX_PINNED = 5;
 
+/* Profile status limits. The text is short on purpose; visibility and expiry
+ * are always validated here, never trusted from the client. */
+const MAX_STATUS_LENGTH = 80;
+const STATUS_VISIBILITIES = new Set(['everyone', 'friends', 'only_me']);
+const STATUS_ICONS = new Set(['', 'sparkle', 'heart', 'star', 'music', 'moon', 'sun', 'target', 'camera', 'pin', 'bookmark']);
+
+/** Post views are counted at most once per authenticated viewer per 24 hours. */
+const VIEW_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/* Feed Control. Only these modes exist; anything else falls back to the stored
+ * preference, which itself defaults to the classic latest-first feed. */
+const FEED_MODES = new Set(['latest', 'friends', 'media', 'text', 'hidden_reposts']);
+const TEMP_MUTE_HOURS = new Set([1, 8, 24, 168]);
+
+/* Spoiler covers and collaborative posts / post context. */
+const SPOILER_LABELS = new Set(['', 'spoiler', 'sensitive', 'contains', 'custom']);
+const MAX_SPOILER_LABEL_TEXT = 40;
+const MAX_COLLABORATORS = 10;
+const MAX_CONTEXT_STORY = 1000;
+const MAX_CONTEXT_PLACE = 120;
+
 /** Direct-message reaction set. Kept separate from post/comment likes, and
  *  never includes the retired "smile". */
 const MESSAGE_REACTIONS = ['heart', 'star', 'sparkle', 'thumbsUp'];
@@ -318,6 +339,7 @@ function postMedia(row) {
       width: row.width || null,
       height: row.height || null,
       crop: cropValue(row.image_crop),
+      spoiler: false,
     }];
   }
   return list
@@ -329,7 +351,47 @@ function postMedia(row) {
       width: Number(item.width) || null,
       height: Number(item.height) || null,
       crop: cropValue(item.crop),
+      spoiler: !!Number(item.spoiler || 0),
     }));
+}
+
+/** Public collaborator list for a post, parsed from the aggregate JSON. */
+function collaboratorsFrom(row) {
+  let list = [];
+  try {
+    list = JSON.parse(row.collaborators_json || '[]');
+  } catch {
+    list = [];
+  }
+  if (!Array.isArray(list)) return [];
+  return list.map((u) => ({
+    id: u.id,
+    username: u.username,
+    displayName: u.display_name || u.username,
+    avatar: mediaUrl(u.avatar),
+    avatarCrop: cropValue(u.avatar_crop),
+    isCreator: !!u.is_creator,
+    deleted: false,
+  }));
+}
+
+/** Optional "story behind this post", or null when nothing was set. */
+function postContext(row) {
+  const story = row.context_story || '';
+  const place = row.context_place || '';
+  const memoryAt = row.context_memory_at === null || row.context_memory_at === undefined
+    ? null : Number(row.context_memory_at);
+  const song = row.context_song_id
+    ? {
+      id: row.context_song_id,
+      title: row.ctx_song_title || '',
+      artist: row.ctx_song_artist || '',
+      audio: mediaUrl(row.ctx_song_audio),
+      cover: mediaUrl(row.ctx_song_cover),
+    }
+    : null;
+  if (!story && !place && !memoryAt && !song) return null;
+  return { story, place, memoryAt, song };
 }
 
 /* Home pin ---------------------------------------------------------- */
@@ -389,6 +451,13 @@ function postView(row, pinnedId = null) {
     hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
     pinnedHome: pinnedId !== null && Number(row.id) === Number(pinnedId),
     pollId: row.poll_id || null,
+    spoiler: {
+      enabled: !!Number(row.spoiler_flag || 0),
+      label: SPOILER_LABELS.has(row.spoiler_label) ? row.spoiler_label : '',
+      labelText: row.spoiler_label_text || '',
+    },
+    context: postContext(row),
+    collaborators: collaboratorsFrom(row),
     author: {
       id: row.user_id,
       username: row.username,
@@ -557,6 +626,9 @@ async function syncMentions(env, table, column, targetId, text, actorId, {
 
 const POST_SELECT = `
   SELECT p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+    pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
+    pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
+    s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -564,9 +636,19 @@ const POST_SELECT = `
     (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
     (SELECT json_group_array(json_object(
         'id', pm.id, 'image', pm.image, 'width', pm.width, 'height', pm.height,
-        'crop', pm.crop, 'position', pm.position))
-       FROM post_media pm WHERE pm.post_id = p.id) AS media_json
+        'crop', pm.crop, 'position', pm.position,
+        'spoiler', CASE WHEN ms.media_id IS NULL THEN 0 ELSE 1 END))
+       FROM post_media pm LEFT JOIN post_media_spoilers ms ON ms.media_id = pm.id
+       WHERE pm.post_id = p.id) AS media_json,
+    (SELECT json_group_array(json_object(
+        'id', cu.id, 'username', cu.username, 'display_name', cu.display_name,
+        'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator))
+       FROM post_collaborators pc JOIN users cu ON cu.id = pc.user_id
+       WHERE pc.post_id = p.id AND pc.status = 'accepted' AND cu.deleted_at IS NULL) AS collaborators_json
   FROM posts p JOIN users u ON u.id = p.user_id
+  LEFT JOIN post_spoilers pe ON pe.post_id = p.id
+  LEFT JOIN post_contexts pcx ON pcx.post_id = p.id
+  LEFT JOIN songs s ON s.id = pcx.song_id
 `;
 
 /* A repost joins the reshared post with the resharer. The two leading `?`
@@ -577,6 +659,9 @@ const REPOST_SELECT = `
     ru.username AS reposter_username, ru.display_name AS reposter_display_name,
     ru.avatar AS reposter_avatar, ru.avatar_crop AS reposter_avatar_crop, ru.is_creator AS reposter_is_creator, ru.deleted_at AS reposter_deleted_at,
     p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+    pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
+    pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
+    s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -584,12 +669,22 @@ const REPOST_SELECT = `
     (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
     (SELECT json_group_array(json_object(
         'id', pm.id, 'image', pm.image, 'width', pm.width, 'height', pm.height,
-        'crop', pm.crop, 'position', pm.position))
-       FROM post_media pm WHERE pm.post_id = p.id) AS media_json
+        'crop', pm.crop, 'position', pm.position,
+        'spoiler', CASE WHEN ms.media_id IS NULL THEN 0 ELSE 1 END))
+       FROM post_media pm LEFT JOIN post_media_spoilers ms ON ms.media_id = pm.id
+       WHERE pm.post_id = p.id) AS media_json,
+    (SELECT json_group_array(json_object(
+        'id', cu.id, 'username', cu.username, 'display_name', cu.display_name,
+        'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator))
+       FROM post_collaborators pc JOIN users cu ON cu.id = pc.user_id
+       WHERE pc.post_id = p.id AND pc.status = 'accepted' AND cu.deleted_at IS NULL) AS collaborators_json
   FROM reposts r
   JOIN posts p ON p.id = r.post_id
   JOIN users u ON u.id = p.user_id
   JOIN users ru ON ru.id = r.user_id
+  LEFT JOIN post_spoilers pe ON pe.post_id = p.id
+  LEFT JOIN post_contexts pcx ON pcx.post_id = p.id
+  LEFT JOIN songs s ON s.id = pcx.song_id
 `;
 
 const CONV_SELECT = `
@@ -791,7 +886,14 @@ async function conversationById(env, id, viewerId) {
   const row = await env.DB.prepare(`${CONV_SELECT} WHERE c.id = ? AND (c.user_a = ? OR c.user_b = ?)`)
     .bind(...convParams(viewerId), id, viewerId, viewerId)
     .first();
-  return row ? conversationView(row, viewerId) : null;
+  if (!row) return null;
+  const conv = conversationView(row, viewerId);
+  // Attach the partner's active, permitted status for the conversation header.
+  // Only the single-conversation path pays for this lookup, not the whole list.
+  conv.other.status = row.other_id
+    ? await visibleStatus(env, row.other_id, viewerId, await relationBetween(env, viewerId, row.other_id))
+    : null;
+  return conv;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1398,8 +1500,14 @@ async function getProfile(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
   if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
-  const rows = await env.DB.prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 0 ORDER BY p.id DESC`)
-    .bind(viewer, viewer, target.id)
+  const rows = await env.DB.prepare(
+    `${POST_SELECT} WHERE p.hidden_from_profile = 0 AND (
+       p.user_id = ?
+       OR EXISTS(SELECT 1 FROM post_collaborators pc
+                 WHERE pc.post_id = p.id AND pc.user_id = ? AND pc.status = 'accepted')
+     ) ORDER BY p.id DESC`,
+  )
+    .bind(viewer, viewer, target.id, target.id)
     .all();
   const posts = (rows.results || []).map(postView);
   const repostRows = await env.DB.prepare(`${REPOST_SELECT} WHERE r.user_id = ? ORDER BY r.id DESC LIMIT 60`)
@@ -1421,6 +1529,9 @@ async function getProfile(_request, env, { user, params }) {
       // Muting is a private relationship: only the signed-in viewer learns it.
       ...(viewer ? { muted: await isMuted(env, viewer, target.id) } : {}),
     },
+    // The status is filtered through the owner's chosen visibility, so a
+    // restricted status is simply absent for anyone who may not see it.
+    status: await visibleStatus(env, target.id, viewer, await relationBetween(env, viewer, target.id)),
     postCount: posts.length,
     friends: await friendCount(env, target.id),
     posts,
@@ -1619,8 +1730,12 @@ async function withRelation(env, rows, viewer) {
 /** Whether the viewer has muted the given account (never exposed publicly). */
 async function isMuted(env, viewerId, targetId) {
   if (!viewerId || viewerId === targetId) return false;
-  const row = await env.DB.prepare('SELECT 1 AS x FROM mutes WHERE user_id = ? AND muted_id = ?')
-    .bind(viewerId, targetId)
+  const row = await env.DB.prepare(
+    `SELECT 1 AS x FROM mutes m
+     LEFT JOIN mute_expiries e ON e.user_id = m.user_id AND e.muted_id = m.muted_id
+     WHERE m.user_id = ? AND m.muted_id = ? AND (e.expires_at IS NULL OR e.expires_at > ?)`,
+  )
+    .bind(viewerId, targetId, Date.now())
     .first();
   return !!row;
 }
@@ -1748,14 +1863,34 @@ async function listFriendRequests(_request, env, { user }) {
 
 /** Mute someone: their posts disappear from the viewer's feed. Private, and
  *  unrelated to blocking — friendships, comments and messages are untouched. */
-async function muteUser(_request, env, { user, params }) {
+async function muteUser(request, env, { user, params }) {
   const target = await userByName(env, params.username);
   if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot mute yourself.');
+  // An optional duration makes this a temporary mute; without one it stays
+  // permanent, exactly as before.
+  let hours = null;
+  if ((request.headers.get('content-type') || '').includes('application/json')) {
+    const body = await readJson(request);
+    const wanted = Number(body.hours);
+    if (TEMP_MUTE_HOURS.has(wanted)) hours = wanted;
+  }
+  const stamp = Date.now();
   await env.DB.prepare('INSERT OR IGNORE INTO mutes (user_id, muted_id, created_at) VALUES (?, ?, ?)')
-    .bind(user.id, target.id, Date.now())
+    .bind(user.id, target.id, stamp)
     .run();
-  return json(200, { muted: true });
+  const expiresAt = hours ? stamp + hours * 60 * 60 * 1000 : null;
+  if (expiresAt) {
+    await env.DB.prepare(
+      `INSERT INTO mute_expiries (user_id, muted_id, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_id, muted_id) DO UPDATE SET expires_at = excluded.expires_at`,
+    ).bind(user.id, target.id, expiresAt).run();
+  } else {
+    await env.DB.prepare('DELETE FROM mute_expiries WHERE user_id = ? AND muted_id = ?')
+      .bind(user.id, target.id)
+      .run();
+  }
+  return json(200, { muted: true, expiresAt });
 }
 
 /** Unmute someone; only the viewer's own record can be removed. */
@@ -1765,19 +1900,29 @@ async function unmuteUser(_request, env, { user, params }) {
   await env.DB.prepare('DELETE FROM mutes WHERE user_id = ? AND muted_id = ?')
     .bind(user.id, target.id)
     .run();
+  await env.DB.prepare('DELETE FROM mute_expiries WHERE user_id = ? AND muted_id = ?')
+    .bind(user.id, target.id)
+    .run();
   return json(200, { muted: false });
 }
 
-/** The accounts the viewer has muted, for the settings screen. */
+/** The accounts the viewer has muted, for the settings screen. Expired
+ *  temporary mutes are treated as restored and simply omitted. */
 async function listMutes(_request, env, { user }) {
   const rows = await env.DB.prepare(
-    `SELECT u.* FROM mutes m JOIN users u ON u.id = m.muted_id
-     WHERE m.user_id = ? AND u.deleted_at IS NULL
+    `SELECT u.*, e.expires_at AS mute_expires_at FROM mutes m JOIN users u ON u.id = m.muted_id
+     LEFT JOIN mute_expiries e ON e.user_id = m.user_id AND e.muted_id = m.muted_id
+     WHERE m.user_id = ? AND u.deleted_at IS NULL AND (e.expires_at IS NULL OR e.expires_at > ?)
      ORDER BY m.created_at DESC LIMIT 500`,
   )
-    .bind(user.id)
+    .bind(user.id, Date.now())
     .all();
-  return json(200, { users: await withRelation(env, rows.results || [], user) });
+  return json(200, {
+    users: (rows.results || []).map((row) => ({
+      ...publicUser(row, user.id),
+      mutedUntil: row.mute_expires_at || null,
+    })),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1786,22 +1931,27 @@ async function listMutes(_request, env, { user }) {
 
 const NOTIF_SELECT = `
   SELECT n.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-         p.image AS post_image, p.caption AS post_caption,
+         p.image AS post_image, p.caption AS post_caption, sp.spoiler AS post_spoiler,
+         c.post_id AS comment_post_id,
          m.conversation_id AS message_conversation_id
   FROM notifications n
   JOIN users u ON u.id = n.actor_id
-  LEFT JOIN posts p ON p.id = n.post_id
+  LEFT JOIN comments c ON c.id = n.comment_id
+  LEFT JOIN posts p ON p.id = COALESCE(n.post_id, c.post_id)
+  LEFT JOIN post_spoilers sp ON sp.post_id = p.id
   LEFT JOIN messages m ON m.id = n.message_id
 `;
 
 function notificationView(row) {
+  const postId = row.post_id || row.comment_post_id || null;
   return {
     id: row.id,
     type: row.type,
     createdAt: row.created_at,
     read: !!row.read_at,
     body: row.body || '',
-    post: row.post_id ? { id: row.post_id, image: mediaUrl(row.post_image), caption: row.post_caption || '' } : null,
+    post: postId ? { id: postId, image: mediaUrl(row.post_image), caption: row.post_caption || '', spoiler: !!Number(row.post_spoiler || 0) } : null,
+    commentId: row.comment_id || null,
     message: row.message_id
       ? { id: row.message_id, conversationId: row.message_conversation_id || null }
       : null,
@@ -1828,21 +1978,80 @@ async function notify(env, userId, actorId, type, { postId = null, commentId = n
     .run();
 }
 
-async function listNotifications(_request, env, { user }) {
-  const rows = await env.DB.prepare(`${NOTIF_SELECT} WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 100`)
-    .bind(user.id)
-    .all();
-  const unread = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL')
-    .bind(user.id)
+async function unreadCount(env, userId) {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL')
+    .bind(userId)
     .first();
-  return json(200, { notifications: (rows.results || []).map(notificationView), unread: Number(unread.n) || 0 });
+  return Number(row && row.n) || 0;
 }
 
-async function markNotificationsRead(_request, env, { user }) {
-  await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
-    .bind(Date.now(), user.id)
+/** SQL predicate for a notification filter tab. */
+function notificationFilterClause(filter) {
+  if (filter === 'unread') return 'n.read_at IS NULL';
+  if (filter === 'mentions') return "n.type = 'mention'";
+  if (filter === 'interactions') return "n.type IN ('like','comment','reply','comment_like')";
+  if (filter === 'requests') return "n.type IN ('friend_request','friend_accept','collab_invite')";
+  return '';
+}
+
+async function listNotifications(request, env, { user, url }) {
+  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
+  const filter = String(url.searchParams.get('filter') || 'all');
+  const before = Number(url.searchParams.get('before')) || null;
+  const clauses = ['n.user_id = ?'];
+  const params = [user.id];
+  const filterClause = notificationFilterClause(filter);
+  if (filterClause) clauses.push(filterClause);
+  if (before) { clauses.push('n.id < ?'); params.push(before); }
+  const rows = await env.DB.prepare(`${NOTIF_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY n.id DESC LIMIT ?`)
+    .bind(...params, limit)
+    .all();
+  const results = rows.results || [];
+  const nextBefore = results.length === limit ? Number(results[results.length - 1].id) : null;
+  return json(200, {
+    notifications: results.map(notificationView),
+    unread: await unreadCount(env, user.id),
+    nextBefore,
+  });
+}
+
+async function markNotificationsRead(request, env, { user }) {
+  let ids = null;
+  if ((request.headers.get('content-type') || '').includes('application/json')) {
+    const body = await readJson(request);
+    if (Array.isArray(body.ids)) {
+      ids = body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    }
+  }
+  if (ids && ids.length) {
+    const marks = ids.map(() => '?').join(',');
+    await env.DB.prepare(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND id IN (${marks})`)
+      .bind(Date.now(), user.id, ...ids)
+      .run();
+  } else {
+    await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
+      .bind(Date.now(), user.id)
+      .run();
+  }
+  return json(200, { unread: await unreadCount(env, user.id) });
+}
+
+async function markNotificationRead(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND id = ? AND read_at IS NULL')
+    .bind(Date.now(), user.id, id)
     .run();
-  return json(200, { unread: 0 });
+  return json(200, { unread: await unreadCount(env, user.id) });
+}
+
+/** Dismiss one notification. Removes only the notification row; the underlying
+ *  post/comment/friendship is never touched. */
+async function dismissNotification(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  await env.DB.prepare('DELETE FROM notifications WHERE user_id = ? AND id = ?')
+    .bind(user.id, id)
+    .run();
+  return json(200, { ok: true, unread: await unreadCount(env, user.id) });
 }
 
 /** Mute a conversation for the signed-in user only. Membership is verified. */
@@ -1873,10 +2082,78 @@ async function unmuteConversation(_request, env, { user, params }) {
   return json(200, { muted: false });
 }
 
+/* ------------------------------------------------------------------ */
+/* Feed Control                                                        */
+/* ------------------------------------------------------------------ */
+
+/** Stored feed preferences for a viewer, with safe defaults. */
+async function feedPrefs(env, userId) {
+  const row = userId
+    ? await env.DB.prepare('SELECT * FROM feed_prefs WHERE user_id = ?').bind(userId).first()
+    : null;
+  return {
+    mode: row && FEED_MODES.has(row.mode) ? row.mode : 'latest',
+    showReposts: row ? !!Number(row.show_reposts) : true,
+    newestFirst: row ? !!Number(row.newest_first) : true,
+  };
+}
+
+/** Accounts the viewer muted, ignoring temporary mutes whose time has passed. */
+const mutedAuthorClause = (expr) => `${expr} NOT IN (
+  SELECT m.muted_id FROM mutes m
+  LEFT JOIN mute_expiries e ON e.user_id = m.user_id AND e.muted_id = m.muted_id
+  WHERE m.user_id = ? AND (e.expires_at IS NULL OR e.expires_at > ?)
+)`;
+
+/** The viewer plus their accepted friends. */
+const friendAuthorClause = (expr) => `(${expr} = ? OR ${expr} IN (
+  SELECT CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
+  FROM friendships f
+  WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
+))`;
+
+async function getFeedPrefs(_request, env, { user }) {
+  return json(200, { prefs: await feedPrefs(env, user.id) });
+}
+
+async function setFeedPrefs(request, env, { user }) {
+  const body = await readJson(request);
+  const current = await feedPrefs(env, user.id);
+  const mode = FEED_MODES.has(body.mode) ? body.mode : current.mode;
+  const showReposts = body.showReposts === undefined ? current.showReposts : !!body.showReposts;
+  const newestFirst = body.newestFirst === undefined ? current.newestFirst : !!body.newestFirst;
+  await env.DB.prepare(
+    `INSERT INTO feed_prefs (user_id, mode, show_reposts, newest_first, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       mode = excluded.mode, show_reposts = excluded.show_reposts,
+       newest_first = excluded.newest_first, updated_at = excluded.updated_at`,
+  )
+    .bind(user.id, mode, showReposts ? 1 : 0, newestFirst ? 1 : 0, Date.now())
+    .run();
+  return json(200, { prefs: await feedPrefs(env, user.id) });
+}
+
+/** Reset only the viewer's own feed preferences (mode/toggles). Mutes stay. */
+async function resetFeedPrefs(_request, env, { user }) {
+  await env.DB.prepare('DELETE FROM feed_prefs WHERE user_id = ?').bind(user.id).run();
+  return json(200, { prefs: await feedPrefs(env, user.id) });
+}
+
 async function listPosts(_request, env, { user, url }) {
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
   const pinnedId = await homePinId(env);
+  const stamp = Date.now();
+
+  const prefs = await feedPrefs(env, viewer);
+  const paramMode = url.searchParams.get('mode');
+  const mode = FEED_MODES.has(paramMode) ? paramMode : prefs.mode;
+  const repostsParam = url.searchParams.get('reposts');
+  const showReposts = (repostsParam === null ? prefs.showReposts : (repostsParam !== '0' && repostsParam !== 'false'))
+    && mode !== 'hidden_reposts';
+  const orderParam = url.searchParams.get('order');
+  const newestFirst = orderParam === null ? prefs.newestFirst : orderParam !== 'old';
 
   // Cursor is opaque: "<created_at>:<row id>"; a bare number keeps older
   // clients working.
@@ -1890,18 +2167,30 @@ async function listPosts(_request, env, { user, url }) {
   } else if (rawBefore) {
     cursorId = Number(rawBefore) || 0;
   }
+  const cmp = newestFirst ? '<' : '>';
+  const orderSql = newestFirst ? 'DESC' : 'ASC';
   const cursorSql = (alias) => (cursorAt !== null
-    ? `(${alias}.created_at < ? OR (${alias}.created_at = ? AND ${alias}.id < ?))`
-    : (cursorId !== null ? `${alias}.id < ?` : ''));
+    ? `(${alias}.created_at ${cmp} ? OR (${alias}.created_at = ? AND ${alias}.id ${cmp} ?))`
+    : (cursorId !== null ? `${alias}.id ${cmp} ?` : ''));
   const cursorParams = cursorAt !== null ? [cursorAt, cursorAt, cursorId] : (cursorId !== null ? [cursorId] : []);
 
   // ---- posts ----
   const postClauses = [];
   const postParams = [viewer, viewer];
   if (viewer) {
-    postClauses.push('p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
-    postParams.push(viewer);
+    postClauses.push(mutedAuthorClause('p.user_id'));
+    postParams.push(viewer, stamp);
   }
+  if (mode === 'friends') {
+    if (!viewer) {
+      postClauses.push('1 = 0');
+    } else {
+      postClauses.push(friendAuthorClause('p.user_id'));
+      postParams.push(viewer, viewer, viewer, viewer);
+    }
+  }
+  if (mode === 'media') postClauses.push("p.image <> ''");
+  if (mode === 'text') postClauses.push("p.image = ''");
   if (pinnedId) {
     postClauses.push('p.id <> ?');
     postParams.push(pinnedId);
@@ -1909,7 +2198,7 @@ async function listPosts(_request, env, { user, url }) {
   const postCursor = cursorSql('p');
   if (postCursor) { postClauses.push(postCursor); postParams.push(...cursorParams); }
   const postWhere = postClauses.length ? `WHERE ${postClauses.join(' AND ')}` : '';
-  const postResult = await env.DB.prepare(`${POST_SELECT} ${postWhere} ORDER BY p.created_at DESC, p.id DESC LIMIT ?`)
+  const postResult = await env.DB.prepare(`${POST_SELECT} ${postWhere} ORDER BY p.created_at ${orderSql}, p.id ${orderSql} LIMIT ?`)
     .bind(...postParams, limit)
     .all();
 
@@ -1917,27 +2206,40 @@ async function listPosts(_request, env, { user, url }) {
   const repostClauses = [];
   const repostParams = [viewer, viewer];
   if (viewer) {
-    repostClauses.push('r.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
-    repostParams.push(viewer);
-    repostClauses.push('p.user_id NOT IN (SELECT muted_id FROM mutes WHERE user_id = ?)');
-    repostParams.push(viewer);
+    repostClauses.push(mutedAuthorClause('r.user_id'));
+    repostParams.push(viewer, stamp);
+    repostClauses.push(mutedAuthorClause('p.user_id'));
+    repostParams.push(viewer, stamp);
   }
+  let includeReposts = showReposts;
+  if (mode === 'friends') {
+    if (!viewer) includeReposts = false;
+    else {
+      repostClauses.push(friendAuthorClause('r.user_id'));
+      repostParams.push(viewer, viewer, viewer, viewer);
+    }
+  }
+  if (mode === 'media') repostClauses.push("p.image <> ''");
+  if (mode === 'text') repostClauses.push("p.image = ''");
   const repostCursor = cursorSql('r');
   if (repostCursor) { repostClauses.push(repostCursor); repostParams.push(...cursorParams); }
   const repostWhere = repostClauses.length ? `WHERE ${repostClauses.join(' AND ')}` : '';
-  const repostResult = await env.DB.prepare(`${REPOST_SELECT} ${repostWhere} ORDER BY r.created_at DESC, r.id DESC LIMIT ?`)
-    .bind(...repostParams, limit)
-    .all();
+  const repostResult = includeReposts
+    ? await env.DB.prepare(`${REPOST_SELECT} ${repostWhere} ORDER BY r.created_at ${orderSql}, r.id ${orderSql} LIMIT ?`)
+      .bind(...repostParams, limit)
+      .all()
+    : { results: [] };
 
   const items = [
     ...(postResult.results || []).map((row) => ({ at: row.created_at, sortId: row.id, view: postView(row) })),
     ...(repostResult.results || []).map((row) => ({ at: row.repost_at, sortId: row.repost_id, view: repostView(row) })),
-  ].sort((a, b) => b.at - a.at || b.sortId - a.sortId).slice(0, limit);
+  ].sort((a, b) => (newestFirst ? (b.at - a.at || b.sortId - a.sortId) : (a.at - b.at || a.sortId - b.sortId)))
+    .slice(0, limit);
 
   const last = items[items.length - 1];
   const nextBefore = items.length === limit && last ? `${last.at}:${last.sortId}` : null;
   let pinnedView = null;
-  if (!rawBefore && pinnedId) {
+  if (!rawBefore && pinnedId && mode === 'latest' && newestFirst && showReposts) {
     const pinnedRow = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`)
       .bind(viewer, viewer, pinnedId)
       .first();
@@ -1946,6 +2248,9 @@ async function listPosts(_request, env, { user, url }) {
   return json(200, {
     posts: pinnedView ? [pinnedView, ...items.map((item) => item.view)] : items.map((item) => item.view),
     nextBefore,
+    mode,
+    showReposts,
+    newestFirst,
   });
 }
 
@@ -1987,6 +2292,184 @@ async function unrepostPost(_request, env, { user, params }) {
   return json(200, { reposted: false, repostCount: Number(count.n) || 0 });
 }
 
+/* ------------------------------------------------------------------ */
+/* Post metadata (spoilers, context, collaborators)                    */
+/* ------------------------------------------------------------------ */
+
+const asBool = (value) => {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'boolean') return value;
+  const text = String(value);
+  return text === 'true' || text === '1';
+};
+
+const asList = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const list = JSON.parse(value);
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
+const normalizeSpoilerLabel = (value) => (SPOILER_LABELS.has(value) ? String(value) : '');
+
+/** A memory date: a millisecond timestamp or a plain YYYY-MM-DD date. */
+function parseMemoryAt(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.floor(value) : null;
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const stamp = Date.parse(`${text}T00:00:00Z`);
+    return Number.isFinite(stamp) ? stamp : null;
+  }
+  const num = Number(text);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : null;
+}
+
+/** Only the viewer's own uploaded song may be attached as context music. */
+async function sanitizeContextSongId(env, userId, value) {
+  const id = toStringId(value);
+  if (!id) return null;
+  const row = await env.DB.prepare('SELECT id FROM songs WHERE id = ? AND user_id = ?').bind(id, userId).first();
+  return row ? row.id : null;
+}
+
+/** Invite existing users to a post. Idempotent: re-inviting a pending user is a
+ *  no-op. The row stays 'pending' until the invitee accepts. */
+async function inviteCollaborators(env, postId, owner, names) {
+  const wanted = [];
+  const seen = new Set();
+  for (const raw of asList(names)) {
+    const username = String(raw || '').trim().replace(/^@/, '');
+    if (!username) continue;
+    const key = username.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    wanted.push(username);
+  }
+  const invited = [];
+  for (const username of wanted.slice(0, MAX_COLLABORATORS)) {
+    const target = await userByName(env, username);
+    if (!target || target.deleted_at || target.id === owner.id) continue;
+    const result = await env.DB.prepare(
+      "INSERT OR IGNORE INTO post_collaborators (post_id, user_id, status, created_at) VALUES (?, ?, 'pending', ?)",
+    ).bind(postId, target.id, Date.now()).run();
+    if (Number(result.meta.changes) > 0) {
+      await notify(env, target.id, owner.id, 'collab_invite', { postId });
+      invited.push(target.username);
+    }
+  }
+  return invited;
+}
+
+/** Save the whole-post spoiler metadata, or clear it when nothing is set. */
+async function savePostSpoiler(env, postId, spoiler, label, labelText) {
+  if (!spoiler && !label && !labelText) {
+    await env.DB.prepare('DELETE FROM post_spoilers WHERE post_id = ?').bind(postId).run();
+    return;
+  }
+  await env.DB.prepare(
+    `INSERT INTO post_spoilers (post_id, spoiler, label, label_text) VALUES (?, ?, ?, ?)
+     ON CONFLICT(post_id) DO UPDATE SET spoiler = excluded.spoiler, label = excluded.label, label_text = excluded.label_text`,
+  ).bind(postId, spoiler ? 1 : 0, label, labelText).run();
+}
+
+async function savePostContext(env, postId, story, place, memoryAt, songId) {
+  if (!story && !place && !memoryAt && !songId) {
+    await env.DB.prepare('DELETE FROM post_contexts WHERE post_id = ?').bind(postId).run();
+    return;
+  }
+  await env.DB.prepare(
+    `INSERT INTO post_contexts (post_id, story, place, memory_at, song_id) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(post_id) DO UPDATE SET story = excluded.story, place = excluded.place, memory_at = excluded.memory_at, song_id = excluded.song_id`,
+  ).bind(postId, story, place, memoryAt, songId).run();
+}
+
+/* ------------------------------------------------------------------ */
+/* Collaborative posts                                                 */
+/* ------------------------------------------------------------------ */
+
+/** Collaborators of a post. Accepted collaborators are public; pending invites
+ *  are visible only to the author (and to the invitee as their own status). */
+async function listCollaborators(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const viewer = user ? user.id : null;
+  const isOwner = !!viewer && post.user_id === viewer;
+  const rows = await env.DB.prepare(
+    `SELECT u.*, pc.status, pc.created_at AS invited_at
+       FROM post_collaborators pc JOIN users u ON u.id = pc.user_id
+      WHERE pc.post_id = ? ORDER BY pc.created_at ASC, u.id ASC`,
+  ).bind(id).all();
+  const collaborators = [];
+  const pending = [];
+  let viewerStatus = null;
+  for (const row of (rows.results || [])) {
+    if (row.deleted_at) continue;
+    const view = publicUser(row, viewer);
+    if (row.status === 'accepted') collaborators.push(view);
+    else if (isOwner) pending.push(view);
+    if (viewer && row.id === viewer) viewerStatus = row.status;
+  }
+  return json(200, { collaborators, pending, viewerStatus, canManage: isOwner });
+}
+
+async function addCollaborators(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (post.user_id !== user.id) throw new HttpError(403, 'Only the author can invite collaborators.');
+  const body = await readJson(request);
+  const names = Array.isArray(body.usernames) ? body.usernames : (body.username ? [body.username] : []);
+  const invited = await inviteCollaborators(env, id, user, names);
+  return json(200, { ok: true, invited });
+}
+
+/** The author removes a collaborator/invite, or a collaborator leaves. Only the
+ *  invite row is removed; the post and all engagement are never touched. */
+async function removeCollaborator(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const target = await userByName(env, params.username);
+  if (!target) throw new HttpError(404, 'That profile does not exist.');
+  const isOwner = post.user_id === user.id;
+  const isSelf = target.id === user.id;
+  if (!isOwner && !isSelf) throw new HttpError(403, 'You cannot remove that collaborator.');
+  if (target.id === post.user_id) throw new HttpError(400, 'The author cannot be removed.');
+  await env.DB.prepare('DELETE FROM post_collaborators WHERE post_id = ? AND user_id = ?').bind(id, target.id).run();
+  return json(200, { ok: true });
+}
+
+async function respondCollaboration(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const body = await readJson(request);
+  if (typeof body.accept !== 'boolean') throw new HttpError(400, 'Choose to accept or decline.');
+  const row = await env.DB.prepare('SELECT status FROM post_collaborators WHERE post_id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first();
+  if (!row) throw new HttpError(404, 'You were not invited to that post.');
+  if (body.accept) {
+    await env.DB.prepare("UPDATE post_collaborators SET status = 'accepted', responded_at = ? WHERE post_id = ? AND user_id = ?")
+      .bind(Date.now(), id, user.id)
+      .run();
+  } else {
+    await env.DB.prepare('DELETE FROM post_collaborators WHERE post_id = ? AND user_id = ?').bind(id, user.id).run();
+  }
+  await env.DB.prepare("DELETE FROM notifications WHERE type = 'collab_invite' AND user_id = ? AND post_id = ?")
+    .bind(user.id, id)
+    .run();
+  return json(200, { ok: true, status: body.accept ? 'accepted' : 'none' });
+}
+
 async function createPost(request, env, { user }) {
   const contentType = request.headers.get('content-type') || '';
   let files = [];
@@ -1996,6 +2479,15 @@ async function createPost(request, env, { user }) {
   let coverIndex = 0;
   let previewDisabled = false;
   let pollInput = null;
+  let spoiler = false;
+  let spoilerLabel = '';
+  let spoilerText = '';
+  let mediaSpoilers = [];
+  let contextStory = '';
+  let contextPlace = '';
+  let contextMemoryAt = null;
+  let contextSongId = null;
+  let collaboratorNames = [];
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image. A poll carries its own content, so a caption is
@@ -2004,6 +2496,15 @@ async function createPost(request, env, { user }) {
     pollInput = normalizePollInput(body.poll);
     caption = clampText(body.caption ?? body.note ?? body.body, 280);
     previewDisabled = !!body.previewDisabled;
+    spoiler = asBool(body.spoiler);
+    spoilerLabel = normalizeSpoilerLabel(body.spoilerLabel);
+    spoilerText = clampText(body.spoilerLabelText, MAX_SPOILER_LABEL_TEXT);
+    mediaSpoilers = asList(body.mediaSpoilers);
+    contextStory = clampText(body.contextStory, MAX_CONTEXT_STORY);
+    contextPlace = clampText(body.contextPlace, MAX_CONTEXT_PLACE);
+    contextMemoryAt = parseMemoryAt(body.contextMemoryAt);
+    contextSongId = await sanitizeContextSongId(env, user.id, body.contextSongId);
+    collaboratorNames = asList(body.collaborators);
     if (!caption && !pollInput) throw new HttpError(400, 'A note cannot be empty.');
   } else if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
@@ -2051,6 +2552,15 @@ async function createPost(request, env, { user }) {
       if (Number.isInteger(index) && index >= 0) coverIndex = index;
     }
     if (form.has('previewDisabled')) previewDisabled = String(form.get('previewDisabled')) === 'true';
+    spoiler = String(form.get('spoiler')) === 'true';
+    spoilerLabel = normalizeSpoilerLabel(form.get('spoilerLabel'));
+    spoilerText = clampText(form.get('spoilerLabelText'), MAX_SPOILER_LABEL_TEXT);
+    if (form.has('mediaSpoilers')) mediaSpoilers = asList(form.get('mediaSpoilers'));
+    contextStory = clampText(form.get('contextStory'), MAX_CONTEXT_STORY);
+    contextPlace = clampText(form.get('contextPlace'), MAX_CONTEXT_PLACE);
+    contextMemoryAt = parseMemoryAt(form.get('contextMemoryAt'));
+    contextSongId = await sanitizeContextSongId(env, user.id, form.get('contextSongId'));
+    if (form.has('collaborators')) collaboratorNames = asList(form.get('collaborators'));
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -2108,6 +2618,22 @@ async function createPost(request, env, { user }) {
       const pollId = await storePoll(env, pollInput, { ownerId: user.id, context: 'post', postId });
       await env.DB.prepare('UPDATE posts SET poll_id = ? WHERE id = ?').bind(pollId, postId).run();
     }
+    await savePostSpoiler(env, postId, spoiler, spoilerLabel, spoilerText);
+    const spoilerFlags = mediaSpoilers.map(asBool);
+    if (spoilerFlags.some(Boolean)) {
+      const mediaRows = await env.DB.prepare(
+        'SELECT id FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC',
+      ).bind(postId).all();
+      const ids = (mediaRows.results || []).map((row) => row.id);
+      const statements = ids
+        .map((mediaId, index) => (spoilerFlags[index]
+          ? env.DB.prepare('INSERT OR IGNORE INTO post_media_spoilers (media_id) VALUES (?)').bind(mediaId)
+          : null))
+        .filter(Boolean);
+      if (statements.length) await env.DB.batch(statements);
+    }
+    await savePostContext(env, postId, contextStory, contextPlace, contextMemoryAt, contextSongId);
+    await inviteCollaborators(env, postId, user, collaboratorNames);
   } catch (error) {
     // The post row (and any media rows) must not survive a failed transaction.
     if (postId) {
@@ -2204,8 +2730,43 @@ async function updatePost(request, env, { user, params }) {
   let mediaCrops = null;
   let imageCropSet = false;
   let previewDisabled = !!Number(row.preview_disabled || 0);
+  // Existing spoiler/context metadata, so an edit that only changes the caption
+  // never disturbs it. Any provided metadata field turns `metaTouched` on.
+  const existingSp = await env.DB.prepare('SELECT * FROM post_spoilers WHERE post_id = ?').bind(id).first();
+  const existingCtx = await env.DB.prepare('SELECT * FROM post_contexts WHERE post_id = ?').bind(id).first();
+  let spoiler = existingSp ? !!Number(existingSp.spoiler) : false;
+  let spoilerLabel = existingSp ? existingSp.label || '' : '';
+  let spoilerText = existingSp ? existingSp.label_text || '' : '';
+  let contextStory = existingCtx ? existingCtx.story || '' : '';
+  let contextPlace = existingCtx ? existingCtx.place || '' : '';
+  let contextMemoryAt = existingCtx ? (existingCtx.memory_at ?? null) : null;
+  let contextSongId = existingCtx ? (existingCtx.song_id ?? null) : null;
+  let metaTouched = false;
+  let mediaSpoilerList = null;
 
-  const applyPresentation = (get) => {
+  const applyPresentation = async (get) => {
+    const spoilerValue = get('spoiler');
+    const spoilerLabelValue = get('spoilerLabel');
+    const spoilerTextValue = get('spoilerLabelText');
+    if (spoilerValue !== undefined || spoilerLabelValue !== undefined || spoilerTextValue !== undefined) {
+      metaTouched = true;
+      if (spoilerValue !== undefined) spoiler = asBool(spoilerValue);
+      if (spoilerLabelValue !== undefined) spoilerLabel = normalizeSpoilerLabel(spoilerLabelValue);
+      if (spoilerTextValue !== undefined) spoilerText = clampText(spoilerTextValue, MAX_SPOILER_LABEL_TEXT);
+    }
+    const storyValue = get('contextStory');
+    const placeValue = get('contextPlace');
+    const memoryValue = get('contextMemoryAt');
+    const songValue = get('contextSongId');
+    if (storyValue !== undefined || placeValue !== undefined || memoryValue !== undefined || songValue !== undefined) {
+      metaTouched = true;
+      if (storyValue !== undefined) contextStory = clampText(storyValue, MAX_CONTEXT_STORY);
+      if (placeValue !== undefined) contextPlace = clampText(placeValue, MAX_CONTEXT_PLACE);
+      if (memoryValue !== undefined) contextMemoryAt = parseMemoryAt(memoryValue);
+      if (songValue !== undefined) contextSongId = await sanitizeContextSongId(env, user.id, songValue);
+    }
+    const mediaSpoilerValue = get('mediaSpoilers');
+    if (mediaSpoilerValue !== undefined) mediaSpoilerList = asList(mediaSpoilerValue);
     const imageCropValue = get('imageCrop');
     if (imageCropValue !== undefined) {
       imageCrop = sanitizeCrop(imageCropValue);
@@ -2255,12 +2816,12 @@ async function updatePost(request, env, { user, params }) {
     }
     if (form.has('caption')) caption = clampText(form.get('caption'), 500);
     if (form.has('previewDisabled')) previewDisabled = String(form.get('previewDisabled')) === 'true';
-    applyPresentation((key) => (form.has(key) ? form.get(key) : undefined));
+    await applyPresentation((key) => (form.has(key) ? form.get(key) : undefined));
   } else {
     const body = await readJson(request);
     if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
     if (body.previewDisabled !== undefined) previewDisabled = !!body.previewDisabled;
-    applyPresentation((key) => (key in body ? body[key] : undefined));
+    await applyPresentation((key) => (key in body ? body[key] : undefined));
   }
 
   if (!image && !caption) throw new HttpError(400, 'A note cannot be empty.');
@@ -2325,6 +2886,23 @@ async function updatePost(request, env, { user, params }) {
     for (const key of oldKeys) await removeUpload(env, key);
   }
 
+  if (metaTouched) {
+    await savePostSpoiler(env, id, spoiler, spoilerLabel, spoilerText);
+    await savePostContext(env, id, contextStory, contextPlace, contextMemoryAt, contextSongId);
+  }
+  if (mediaSpoilerList) {
+    await env.DB.prepare('DELETE FROM post_media_spoilers WHERE media_id IN (SELECT id FROM post_media WHERE post_id = ?)')
+      .bind(id)
+      .run();
+    const current = await env.DB.prepare('SELECT id FROM post_media WHERE post_id = ?').bind(id).all();
+    const known = new Set((current.results || []).map((item) => Number(item.id)));
+    const statements = mediaSpoilerList
+      .map((value) => Number(value))
+      .filter((mediaId) => Number.isInteger(mediaId) && known.has(mediaId))
+      .map((mediaId) => env.DB.prepare('INSERT OR IGNORE INTO post_media_spoilers (media_id) VALUES (?)').bind(mediaId));
+    if (statements.length) await env.DB.batch(statements);
+  }
+
   const updated = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, user.id, id).first();
   return json(200, { post: postView(updated) });
 }
@@ -2352,6 +2930,196 @@ async function toggleLike(_request, env, { user, params }) {
   }
   const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').bind(id).first();
   return json(200, { liked: !existing, likeCount: Number(count.n) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Profile status                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Present a stored status row for the JSON API. Expired statuses return null,
+ *  so they are quietly hidden (and never leaked) once their time is up. */
+function statusView(row) {
+  if (!row) return null;
+  const text = clampText(row.text, MAX_STATUS_LENGTH);
+  if (!text) return null;
+  const expiresAt = row.expires_at === null || row.expires_at === undefined ? null : Number(row.expires_at);
+  if (expiresAt !== null && expiresAt <= Date.now()) return null;
+  return {
+    text,
+    icon: row.icon || '',
+    visibility: STATUS_VISIBILITIES.has(row.visibility) ? row.visibility : 'everyone',
+    expiresAt,
+    updatedAt: Number(row.updated_at) || null,
+  };
+}
+
+/** The status a viewer is allowed to see for an owner. Visibility is enforced
+ *  here and never trusted from the client: 'everyone', 'friends' (a mutual
+ *  accepted friendship) and 'only_me' (the owner alone). */
+async function visibleStatus(env, ownerId, viewerId, relation) {
+  const row = await env.DB.prepare('SELECT * FROM user_statuses WHERE user_id = ?').bind(ownerId).first();
+  const status = statusView(row);
+  if (!status) return null;
+  if (viewerId === ownerId) return status;
+  if (status.visibility === 'only_me') return null;
+  if (status.visibility === 'friends' && relation !== 'friends') return null;
+  return status;
+}
+
+/** Create or replace the viewer's own status. One row per person, so this is
+ *  always an upsert; it never touches any other row. */
+async function setStatus(request, env, { user }) {
+  const body = await readJson(request);
+  const text = clampText(body.text ?? body.status, MAX_STATUS_LENGTH);
+  if (!text) throw new HttpError(400, 'A status cannot be empty.');
+  const icon = STATUS_ICONS.has(body.icon) ? String(body.icon) : '';
+  const visibility = STATUS_VISIBILITIES.has(body.visibility) ? String(body.visibility) : 'everyone';
+  const ttl = body.expiresIn === '24h' ? VIEW_WINDOW_MS
+    : body.expiresIn === '7d' ? 7 * VIEW_WINDOW_MS
+    : null;
+  const stamp = Date.now();
+  const expiresAt = ttl === null ? null : stamp + ttl;
+  await env.DB.prepare(
+    `INSERT INTO user_statuses (user_id, text, icon, visibility, expires_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       text = excluded.text,
+       icon = excluded.icon,
+       visibility = excluded.visibility,
+       expires_at = excluded.expires_at,
+       updated_at = excluded.updated_at`,
+  ).bind(user.id, text, icon, visibility, expiresAt, stamp).run();
+  const row = await env.DB.prepare('SELECT * FROM user_statuses WHERE user_id = ?').bind(user.id).first();
+  return json(200, { status: statusView(row) });
+}
+
+/** Remove the viewer's own status. */
+async function deleteStatus(_request, env, { user }) {
+  await env.DB.prepare('DELETE FROM user_statuses WHERE user_id = ?').bind(user.id).run();
+  return json(200, { ok: true, status: null });
+}
+
+/* ------------------------------------------------------------------ */
+/* Post insights (owner only)                                          */
+/* ------------------------------------------------------------------ */
+
+/** Record that the signed-in viewer saw a post. The author's own views are
+ *  never counted, and a viewer's count grows at most once per 24 hours. One
+ *  bounded row per (post, viewer) means stray requests cannot inflate it. */
+async function recordPostView(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (post.user_id === user.id) return json(200, { counted: false, own: true });
+  const stamp = Date.now();
+  const existing = await env.DB.prepare('SELECT view_count, last_viewed_at FROM post_views WHERE post_id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first();
+  if (!existing) {
+    await env.DB.prepare(
+      `INSERT INTO post_views (post_id, user_id, view_count, first_viewed_at, last_viewed_at)
+       VALUES (?, ?, 1, ?, ?)`,
+    ).bind(id, user.id, stamp, stamp).run();
+    return json(200, { counted: true });
+  }
+  if (stamp - Number(existing.last_viewed_at) >= VIEW_WINDOW_MS) {
+    await env.DB.prepare('UPDATE post_views SET view_count = view_count + 1, last_viewed_at = ? WHERE post_id = ? AND user_id = ?')
+      .bind(stamp, id, user.id)
+      .run();
+    return json(200, { counted: true });
+  }
+  // Still inside the window: no write at all, so repeated opens and automated
+  // requests cost nothing and cannot inflate the counter.
+  return json(200, { counted: false });
+}
+
+/** Aggregate insights for one of the viewer's own posts. Owner-only, and it
+ *  only ever returns counts — never a list of who viewed. */
+async function getPostInsights(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (post.user_id !== user.id) throw new HttpError(403, 'You can only see insights for your own posts.');
+  const views = await env.DB.prepare('SELECT COALESCE(SUM(view_count), 0) AS n, COUNT(*) AS viewers FROM post_views WHERE post_id = ?').bind(id).first();
+  const likes = await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').bind(id).first();
+  const comments = await env.DB.prepare('SELECT COUNT(*) AS n FROM comments WHERE post_id = ?').bind(id).first();
+  const reposts = await env.DB.prepare('SELECT COUNT(*) AS n FROM reposts WHERE post_id = ?').bind(id).first();
+  return json(200, {
+    insights: {
+      postId: id,
+      views: Number(views.n) || 0,
+      viewers: Number(views.viewers) || 0,
+      likes: Number(likes.n) || 0,
+      comments: Number(comments.n) || 0,
+      reposts: Number(reposts.n) || 0,
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Who liked a post                                                    */
+/* ------------------------------------------------------------------ */
+
+const LIKES_PAGE_SIZE = 30;
+const MAX_LIKES_PAGE_SIZE = 60;
+
+/** A cursor is `createdAt.userId`, the exact keyset of the last row already
+ *  sent, so paging never repeats or skips a person. */
+function parseLikesCursor(raw) {
+  const match = /^(\d+)\.(\d+)$/.exec(String(raw || ''));
+  if (!match) return null;
+  return { at: Number(match[1]), id: Number(match[2]) };
+}
+
+/** One person who liked a post. Only the same public identity the rest of the
+ *  app already shows; never a private field or an internal row. A deleted
+ *  account is still listed but marked, so the client renders it safely. */
+function likeUserView(row) {
+  return {
+    id: row.user_id,
+    username: row.username,
+    displayName: row.deleted_at ? '' : row.display_name || row.username,
+    avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+    avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
+    isCreator: !!row.is_creator,
+    deleted: !!row.deleted_at,
+    likedAt: Number(row.created_at) || null,
+  };
+}
+
+/** Newest-first, cursor-paginated list of the people who liked a post. */
+async function listPostLikes(_request, env, { user, params, url }) {
+  const id = toStringId(params.id);
+  const post = await env.DB.prepare('SELECT id FROM posts WHERE id = ?').bind(id).first();
+  if (!post) throw new HttpError(404, 'That post is gone.');
+  const requested = Number(url.searchParams.get('limit'));
+  const limit = Number.isInteger(requested) && requested > 0
+    ? Math.min(requested, MAX_LIKES_PAGE_SIZE) : LIKES_PAGE_SIZE;
+  const totalRow = await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').bind(id).first();
+  const cursor = parseLikesCursor(url.searchParams.get('cursor'));
+  const where = cursor
+    ? 'l.post_id = ? AND (l.created_at < ? OR (l.created_at = ? AND l.user_id < ?))'
+    : 'l.post_id = ?';
+  const args = cursor ? [id, cursor.at, cursor.at, cursor.id] : [id];
+  const likedRows = await env.DB.prepare(
+    `SELECT l.user_id, l.created_at, u.username, u.display_name, u.avatar, u.avatar_crop,
+            u.is_creator, u.deleted_at
+       FROM likes l JOIN users u ON u.id = l.user_id
+      WHERE ${where}
+      ORDER BY l.created_at DESC, l.user_id DESC
+      LIMIT ?`,
+  ).bind(...args, limit + 1).all();
+  const rows = likedRows.results || [];
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const last = page[page.length - 1];
+  const viewer = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE post_id = ? AND user_id = ?').bind(id, user.id).first();
+  return json(200, {
+    users: page.map(likeUserView),
+    total: Number(totalRow.n) || 0,
+    viewerLiked: !!viewer,
+    nextCursor: hasMore && last ? `${Number(last.created_at) || 0}.${last.user_id}` : null,
+  });
 }
 
 function commentView(row) {
@@ -2425,7 +3193,7 @@ async function addComment(request, env, { user, params }) {
     .bind(id, user.id, parentId, rootId, text, Date.now())
     .run();
   const commentId = result.meta.last_row_id;
-  await syncMentions(env, 'comment_mentions', 'comment_id', commentId, text, user.id, { commentId });
+  await syncMentions(env, 'comment_mentions', 'comment_id', commentId, text, user.id, { postId: id, commentId });
 
   const parent = parentId
     ? await env.DB.prepare('SELECT user_id FROM comments WHERE id = ?').bind(parentId).first()
@@ -4012,6 +4780,9 @@ const routes = [
   ['POST', /^\/api\/posts\/(\d+)\/repost$/, true, repostPost],
   ['DELETE', /^\/api\/posts\/(\d+)\/repost$/, true, unrepostPost],
   ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
+  ['POST', /^\/api\/posts\/(\d+)\/view$/, true, recordPostView],
+  ['GET', /^\/api\/posts\/(\d+)\/insights$/, true, getPostInsights],
+  ['GET', /^\/api\/posts\/(\d+)\/likes$/, true, listPostLikes],
   ['PATCH', /^\/api\/posts\/(\d+)\/comments$/, true, setPostComments],
   ['PATCH', /^\/api\/posts\/(\d+)\/visibility$/, true, setPostVisibility],
   ['POST', /^\/api\/posts\/(\d+)\/pin-home$/, true, pinPostHome],
@@ -4051,10 +4822,21 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['PUT', /^\/api\/me\/status$/, true, setStatus],
+  ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
   ['GET', /^\/api\/me\/hidden-posts$/, true, listHiddenPosts],
   ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
+  ['GET', /^\/api\/me\/feed-prefs$/, true, getFeedPrefs],
+  ['PUT', /^\/api\/me\/feed-prefs$/, true, setFeedPrefs],
+  ['DELETE', /^\/api\/me\/feed-prefs$/, true, resetFeedPrefs],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
+  ['POST', /^\/api\/notifications\/(\d+)\/read$/, true, markNotificationRead],
+  ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
+  ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
+  ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
+  ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],
+  ['DELETE', /^\/api\/posts\/(\d+)\/collaborators\/([^/]+)$/, true, removeCollaborator],
   ['POST', /^\/api\/conversations\/(\d+)\/mute$/, true, muteConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)\/mute$/, true, unmuteConversation],
 ];
@@ -4081,6 +4863,9 @@ const PARAM_KEYS = {
   repostPost: ['id'],
   unrepostPost: ['id'],
   toggleLike: ['id'],
+  recordPostView: ['id'],
+  getPostInsights: ['id'],
+  listPostLikes: ['id'],
   setPostComments: ['id'],
   setPostVisibility: ['id'],
   pinPostHome: ['id'],
@@ -4102,6 +4887,12 @@ const PARAM_KEYS = {
   unpinMessage: ['id'],
   muteConversation: ['id'],
   unmuteConversation: ['id'],
+  markNotificationRead: ['id'],
+  dismissNotification: ['id'],
+  listCollaborators: ['id'],
+  addCollaborators: ['id'],
+  respondCollaboration: ['id'],
+  removeCollaborator: ['id', 'username'],
 };
 
 async function route(request, env, context) {

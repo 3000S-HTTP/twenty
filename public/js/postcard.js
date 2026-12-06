@@ -8,6 +8,7 @@ import { applyCrop, croppedImg } from './crop.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
 import { renderRichText, firstUrl, getLinkPreview } from './rich.js';
 import { pollWidget } from './poll.js';
+import { openLikesModal } from './components.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -59,6 +60,113 @@ function postSlides(post) {
   if (Array.isArray(post.media) && post.media.length) return post.media;
   if (!post.image) return [];
   return [{ image: post.image, width: post.width || null, height: post.height || null }];
+}
+
+/* ------------------------------------------------------------------ */
+/* Spoiler covers                                                      */
+/* ------------------------------------------------------------------ */
+
+const SPOILER_LABEL_KEYS = {
+  spoiler: 'spoiler.warning',
+  sensitive: 'spoiler.sensitive',
+  contains: 'spoiler.contains',
+};
+
+/** The readable warning label for a spoiled post. */
+function spoilerLabelText(post) {
+  const spoiler = post.spoiler || {};
+  if (spoiler.label === 'custom' && spoiler.labelText) return spoiler.labelText;
+  if (spoiler.label && SPOILER_LABEL_KEYS[spoiler.label]) return t(SPOILER_LABEL_KEYS[spoiler.label]);
+  return t('spoiler.cover');
+}
+
+const sessionKey = (postId, mediaId) => `twenty_spoiler_${postId}${mediaId ? `_${mediaId}` : ''}`;
+
+function isRevealedSession(key) {
+  try {
+    return sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Wrap a media node in a pixel cover. Clicking reveals it; the checkbox keeps
+ *  it revealed for the rest of the session. The original media is untouched. */
+function withSpoiler(node, { label, key }) {
+  const wrap = el('div', { class: 'spoiler-wrap' });
+  wrap.appendChild(node);
+  if (isRevealedSession(key)) return wrap;
+  const remember = el('input', { type: 'checkbox' });
+  const cover = el('button', { class: 'spoiler-cover', type: 'button', 'aria-label': t('spoiler.reveal') },
+    el('span', { class: 'spoiler-pattern', 'aria-hidden': 'true' }),
+    el('span', { class: 'spoiler-badge' }, icon('lock', 'sm'), el('span', { text: label })),
+    el('span', { class: 'spoiler-actions' },
+      el('span', { class: 'spoiler-reveal', text: t('spoiler.reveal') }),
+      el('label', { class: 'spoiler-session' }, remember, ' ', t('spoiler.revealSession')),
+    ),
+  );
+  cover.addEventListener('click', (event) => {
+    if (event.target.closest('.spoiler-session')) return;
+    if (remember.checked) {
+      try { sessionStorage.setItem(key, '1'); } catch { /* ignore */ }
+    }
+    cover.remove();
+  });
+  wrap.appendChild(cover);
+  return wrap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Contributors and post context                                       */
+/* ------------------------------------------------------------------ */
+
+/** "@a and @b" links for a collaborative post, or null when there are none. */
+function collabAttribution(post) {
+  const list = Array.isArray(post.collaborators) ? post.collaborators.filter((u) => !u.deleted) : [];
+  if (!list.length) return null;
+  const links = [];
+  list.slice(0, 3).forEach((user, index) => {
+    if (index) links.push(document.createTextNode(', '));
+    links.push(el('a', { href: `#/u/${encodeURIComponent(user.username)}`, text: `@${user.username}` }));
+  });
+  if (list.length > 3) links.push(document.createTextNode(` +${list.length - 3}`));
+  return el('span', { class: 'collab-with' }, ' · ', t('collab.with'), ' ', ...links);
+}
+
+const formatMemoryDate = (ms) => {
+  try {
+    return new Date(Number(ms)).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  } catch {
+    return '';
+  }
+};
+
+/** The subtle, expandable "story behind this post" block, or null. */
+function contextBlock(post) {
+  const ctx = post.context;
+  if (!ctx) return null;
+  const details = el('div', { class: 'context-body', hidden: true });
+  if (ctx.story) details.appendChild(el('p', { class: 'context-story', dir: 'auto', text: ctx.story }));
+  const meta = el('div', { class: 'context-meta' });
+  if (ctx.place) meta.appendChild(el('span', { class: 'context-chip' }, icon('pin', 'sm'), el('span', { text: ctx.place })));
+  if (ctx.memoryAt) meta.appendChild(el('span', { class: 'context-chip' }, icon('history', 'sm'), el('span', { text: `${t('context.memoryLabel')}: ${formatMemoryDate(ctx.memoryAt)}` })));
+  if (meta.childNodes.length) details.appendChild(meta);
+  if (ctx.song && ctx.song.audio) {
+    details.appendChild(el('div', { class: 'context-music' },
+      icon('music', 'sm'),
+      el('span', { class: 'context-song', text: [ctx.song.title, ctx.song.artist].filter(Boolean).join(' — ') || t('context.music') }),
+      el('audio', { controls: 'controls', preload: 'none', src: ctx.song.audio }),
+    ));
+  }
+  const toggle = el('button', { class: 'context-toggle', type: 'button', 'aria-expanded': 'false' },
+    icon('sparkle', 'sm'), el('span', { text: t('context.show') }), icon('chevronDown', 'sm'));
+  toggle.addEventListener('click', () => {
+    const open = details.hidden;
+    details.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.querySelector('span').textContent = t(open ? 'context.hide' : 'context.show');
+  });
+  return el('div', { class: 'post-context' }, toggle, details);
 }
 
 /* ------------------------------------------------------------------ */
@@ -189,6 +297,16 @@ function carouselViewer(post, slides) {
       role: 'group',
       'aria-roledescription': 'slide',
     }, img);
+    const covered = (post.spoiler && post.spoiler.enabled) || slide.spoiler;
+    if (covered && !isRevealedSession(sessionKey(post.id, slide.id ?? i))) {
+      const cover = el('button', { class: 'spoiler-cover slide-cover', type: 'button', 'aria-label': t('spoiler.reveal') },
+        el('span', { class: 'spoiler-pattern', 'aria-hidden': 'true' }),
+        el('span', { class: 'spoiler-badge' }, icon('lock', 'sm'), el('span', { text: spoilerLabelText(post) })),
+        el('span', { class: 'spoiler-actions' }, el('span', { class: 'spoiler-reveal', text: t('spoiler.reveal') })),
+      );
+      cover.addEventListener('click', () => cover.remove());
+      slideEl.appendChild(cover);
+    }
     track.appendChild(slideEl);
     return slideEl;
   });
@@ -474,6 +592,82 @@ function editPostDialog(post) {
       }
       if (carouselBlock) box.appendChild(carouselBlock);
       if (singlePicker) box.appendChild(el('div', { class: 'field' }, el('label', { text: t('edit.photo') }), singlePicker));
+      // ---- spoiler cover + "story behind this post" -------------------------
+      const spoilerState = {
+        enabled: !!(post.spoiler && post.spoiler.enabled),
+        label: (post.spoiler && post.spoiler.label) || '',
+        labelText: (post.spoiler && post.spoiler.labelText) || '',
+      };
+      const spoilerCheck = el('input', { type: 'checkbox', class: 'switch-input' });
+      spoilerCheck.checked = spoilerState.enabled;
+      spoilerCheck.addEventListener('change', () => { spoilerState.enabled = spoilerCheck.checked; });
+
+      const labelSelect = el('select');
+      for (const [value, key] of [
+        ['', 'spoiler.labelNone'], ['spoiler', 'spoiler.labelSpoiler'],
+        ['sensitive', 'spoiler.labelSensitive'], ['contains', 'spoiler.labelContains'],
+        ['custom', 'spoiler.labelCustom'],
+      ]) {
+        const option = el('option', { value, text: t(key) });
+        if (spoilerState.label === value) option.selected = true;
+        labelSelect.appendChild(option);
+      }
+      const customLabel = el('input', { type: 'text', maxlength: '40', placeholder: t('spoiler.customPlaceholder') });
+      customLabel.value = spoilerState.labelText;
+      const customRow = el('div', { class: 'field', style: { display: spoilerState.label === 'custom' ? '' : 'none' } },
+        el('label', { text: t('spoiler.labelCustom') }), customLabel);
+      labelSelect.addEventListener('change', () => {
+        spoilerState.label = labelSelect.value;
+        customRow.style.display = labelSelect.value === 'custom' ? '' : 'none';
+      });
+
+      const storyArea = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '1000', placeholder: t('context.storyPlaceholder') });
+      storyArea.value = (post.context && post.context.story) || '';
+      const placeInput = el('input', { type: 'text', maxlength: '120', placeholder: t('context.placePlaceholder') });
+      placeInput.value = (post.context && post.context.place) || '';
+      const memoryInput = el('input', { type: 'date' });
+      if (post.context && post.context.memoryAt) {
+        try { memoryInput.value = new Date(post.context.memoryAt).toISOString().slice(0, 10); } catch { /* ignore */ }
+      }
+      const musicSelect = el('select');
+      musicSelect.appendChild(el('option', { value: '', text: t('context.musicNone') }));
+      if (post.context && post.context.song) {
+        const option = el('option', { value: String(post.context.song.id), text: post.context.song.title || t('context.music') });
+        option.selected = true;
+        musicSelect.appendChild(option);
+      }
+
+      const metaPayload = () => ({
+        spoiler: spoilerState.enabled,
+        spoilerLabel: labelSelect.value,
+        spoilerLabelText: customLabel.value.trim(),
+        contextStory: storyArea.value.trim(),
+        contextPlace: placeInput.value.trim(),
+        contextMemoryAt: memoryInput.value || '',
+        contextSongId: musicSelect.value || '',
+      });
+
+      box.appendChild(el('div', { class: 'field' },
+        el('label', { class: 'switch-row' },
+          el('span', { class: 'switch-copy' }, el('span', { class: 'switch-title', text: t('spoiler.toggle') })),
+          el('span', { class: 'switch' }, spoilerCheck, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+        ),
+        el('p', { class: 'hint', text: t('spoiler.toggleHint') }),
+        el('div', { class: 'form-grid' },
+          el('div', { class: 'field' }, el('label', { text: t('spoiler.labelTitle') }), labelSelect),
+          customRow,
+        ),
+      ));
+      box.appendChild(el('div', { class: 'field' },
+        el('label', { text: t('context.title') }),
+        storyArea,
+        el('div', { class: 'form-grid' },
+          el('div', { class: 'field' }, el('label', { text: t('context.place') }), placeInput),
+          el('div', { class: 'field' }, el('label', { text: t('context.memory') }), memoryInput),
+          el('div', { class: 'field' }, el('label', { text: t('context.music') }), musicSelect),
+        ),
+      ));
+
       box.appendChild(errorBox);
 
       const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('edit.save'));
@@ -488,6 +682,7 @@ function editPostDialog(post) {
         saveBtn.disabled = true;
         try {
           let payload;
+          const meta = metaPayload();
           if (replaced && !hasCarousel) {
             payload = new FormData();
             payload.append('image', replaced.blob, replaced.name);
@@ -495,6 +690,13 @@ function editPostDialog(post) {
             if (replaced.width) payload.append('width', String(replaced.width));
             if (replaced.height) payload.append('height', String(replaced.height));
             payload.append('imageCrop', cropPayload(replacedCrop));
+            payload.append('spoiler', String(meta.spoiler));
+            payload.append('spoilerLabel', meta.spoilerLabel);
+            payload.append('spoilerLabelText', meta.spoilerLabelText);
+            payload.append('contextStory', meta.contextStory);
+            payload.append('contextPlace', meta.contextPlace);
+            payload.append('contextMemoryAt', meta.contextMemoryAt);
+            payload.append('contextSongId', meta.contextSongId);
           } else if (hasCarousel) {
             const chosen = coverId ? working.find((slide) => slide.id === coverId) : working[0];
             payload = {
@@ -505,11 +707,12 @@ function editPostDialog(post) {
                 .map((slide) => ({ id: slide.id, crop: cropPayload(slide.crop) })),
               coverMediaId: coverId || null,
               coverCrop: cropPayload(chosen ? chosen.crop : coverCrop),
+              ...meta,
             };
           } else if (!isNote) {
-            payload = { caption: text, imageCrop: cropPayload(singleCrop) };
+            payload = { caption: text, imageCrop: cropPayload(singleCrop), ...meta };
           } else {
-            payload = { caption: text };
+            payload = { caption: text, ...meta };
           }
           const { post: updated } = await api.editPost(post.id, payload);
           toast(t('edit.saved'), 'success');
@@ -545,6 +748,13 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   if (typeof post.commentsEnabled !== 'boolean') post.commentsEnabled = true;
 
   const likeCountEl = el('b', { class: 'count' });
+  const likeCountBtn = el('button', {
+    class: 'count-btn like-count-btn', type: 'button',
+    'aria-label': t('likes.open'), title: t('likes.open'),
+    onClick: () => openLikesModal(post.id, {
+      onCount: (total) => { likeCount = Number(total) || 0; paint(); },
+    }),
+  }, likeCountEl);
   const repostCountEl = el('b', { class: 'count repost-count' });
   const likeBtn = el('button', {
     class: 'action-btn', type: 'button',
@@ -568,6 +778,8 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
       likeBtn.replaceChildren(icon(name));
     }
     likeCountEl.textContent = t(likeCount === 1 ? 'card.likesOne' : 'card.likesMany', { count: formatNumber(likeCount) });
+    // Keep the accessible name in step with the count after like/unlike.
+    likeCountBtn.setAttribute('aria-label', `${t('likes.open')} · ${formatNumber(likeCount)}`);
   };
   paint();
 
@@ -690,6 +902,16 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     post.caption = updated.caption;
     post.coverCrop = updated.coverCrop;
     post.coverMediaId = updated.coverMediaId;
+    if (updated.spoiler !== undefined) post.spoiler = updated.spoiler;
+    if (updated.collaborators !== undefined) post.collaborators = updated.collaborators;
+    if (updated.context !== undefined) {
+      post.context = updated.context;
+      const nextContext = contextBlock(post);
+      if (contextNode && nextContext) contextNode.replaceWith(nextContext);
+      else if (contextNode && !nextContext) { contextNode.remove(); contextNode = null; }
+      else if (!contextNode && nextContext) { contextNode = nextContext; body.insertBefore(nextContext, body.querySelector('.view-comments')); }
+      contextNode = nextContext || contextNode;
+    }
     if (Array.isArray(updated.media)) post.media = updated.media;
     if (isNote) {
       if (noteTextEl) noteTextEl.textContent = updated.caption;
@@ -851,6 +1073,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         post.author.deleted ? null : el('span', { class: 'handle', text: `@${post.author.username}` }),
         post.author.deleted ? null : ' · ',
         el('span', { text: timeAgo(post.createdAt) }),
+        collabAttribution(post),
       ),
     ),
     el('div', { class: 'spacer' }),
@@ -863,11 +1086,18 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     loading: 'lazy',
     decoding: 'async',
   }) : null;
-  let media = (isNote || isPoll)
-    ? null
-    : isCarousel
-      ? carouselViewer(post, slides)
-      : el('a', { class: 'post-media', href: `#/p/${post.id}`, 'aria-label': t('card.open') }, mediaImg);
+  let media = null;
+  if (!isNote && !isPoll) {
+    if (isCarousel) {
+      media = carouselViewer(post, slides);
+    } else {
+      const anchor = el('a', { class: 'post-media', href: `#/p/${post.id}`, 'aria-label': t('card.open') }, mediaImg);
+      const covered = (post.spoiler && post.spoiler.enabled) || (slides[0] && slides[0].spoiler);
+      media = covered
+        ? withSpoiler(anchor, { label: spoilerLabelText(post), key: sessionKey(post.id, (slides[0] && slides[0].id) ?? 0) })
+        : anchor;
+    }
+  }
 
   const captionPreviews = !post.previewDisabled && state.user?.linkPreviews !== false;
   const noteTextEl = isNote ? el('p', { class: 'note-text' }, renderRichText(post.caption, { previews: captionPreviews })) : null;
@@ -877,6 +1107,9 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         noteTextEl,
       )
     : null;
+  const noteNode = note && post.spoiler && post.spoiler.enabled
+    ? withSpoiler(note, { label: spoilerLabelText(post), key: sessionKey(post.id, 'note') })
+    : note;
 
   const actions = el('div', { class: 'post-actions' }, likeBtn, commentBtn, repostBtn, shareBtn);
 
@@ -911,14 +1144,16 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   // The post view updates the shared count after adding or deleting a comment.
   card.addEventListener('comments:count', paintViewComments);
 
+  let contextNode = contextBlock(post);
   const body = el('div', { class: 'post-body' },
-    el('div', { class: 'row wrap post-stats' }, likeCountEl, repostCountEl, commentsOff),
+    el('div', { class: 'row wrap post-stats' }, likeCountBtn, repostCountEl, commentsOff),
     captionSlot,
+    contextNode,
     viewCommentsBtn,
     el('p', { class: 'post-time', text: fullDate(post.createdAt) }),
   );
 
-  if (isNote) card.append(pinnedBadge, head, note, actions, body);
+  if (isNote) card.append(pinnedBadge, head, noteNode, actions, body);
   else if (isPoll) {
     // Tapping the poll body opens the post; tapping an option or the vote
     // button is handled by the widget itself and never navigates.
@@ -942,11 +1177,12 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
   const isNote = !post.image;
   const isPoll = !!post.pollId;
   const slides = postSlides(post);
+  const covered = (post.spoiler && post.spoiler.enabled) || (slides[0] && slides[0].spoiler);
   const linkUrl = isNote && !isPoll ? firstUrl(post.caption) : null;
   if (isPoll) return pollGridItem(post, { reposted });
   if (linkUrl) return linkGridItem(post, linkUrl, { reposted });
   return el('button', {
-    class: `grid-item${isNote ? ' grid-note' : ''}`,
+    class: `grid-item${isNote ? ' grid-note' : ''}${covered ? ' is-spoiled' : ''}`,
     type: 'button',
     'aria-label': post.caption || t('card.open'),
     onClick: onClick || (() => navigate(`/p/${post.id}`)),
@@ -954,6 +1190,9 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
     isNote
       ? el('span', { class: 'grid-note-text', text: post.caption })
       : applyCrop(el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }), post.coverCrop),
+    covered
+      ? el('span', { class: 'grid-spoiler', 'aria-label': spoilerLabelText(post) }, icon('lock', 'sm'))
+      : null,
     reposted
       ? el('span', {
           class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label'),
@@ -963,7 +1202,13 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
       ? el('span', { class: 'grid-carousel-badge' }, icon('images', 'sm'), formatNumber(slides.length))
       : null,
     el('span', { class: 'grid-overlay' },
-      el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
+      el('span', {
+        class: 'grid-like-count',
+        onClick: (event) => {
+          event.stopPropagation();
+          openLikesModal(post.id);
+        },
+      }, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );
@@ -993,7 +1238,13 @@ function pollGridItem(post, { reposted = false } = {}) {
       ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
       : null,
     el('span', { class: 'grid-overlay' },
-      el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
+      el('span', {
+        class: 'grid-like-count',
+        onClick: (event) => {
+          event.stopPropagation();
+          openLikesModal(post.id);
+        },
+      }, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );
@@ -1032,7 +1283,13 @@ function linkGridItem(post, url, { reposted = false } = {}) {
       ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
       : null,
     el('span', { class: 'grid-overlay' },
-      el('span', {}, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
+      el('span', {
+        class: 'grid-like-count',
+        onClick: (event) => {
+          event.stopPropagation();
+          openLikesModal(post.id);
+        },
+      }, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
   );

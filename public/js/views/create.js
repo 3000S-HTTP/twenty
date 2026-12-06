@@ -1,11 +1,12 @@
-import { el, icon, toast, clear } from '../ui.js';
+import { el, icon, toast, clear, openModal } from '../ui.js';
 import { api } from '../api.js';
-import { navigate } from '../store.js';
+import { navigate, state } from '../store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
 import { openCropEditor, cropPayload } from '../imgedit.js';
 import { applyCrop } from '../crop.js';
 import { buildPollComposer } from '../poll.js';
+import { openMultiUserPicker } from '../components.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -124,11 +125,146 @@ export async function renderCreate(mount) {
   const pollComposer = buildPollComposer({
     submitLabel: t('create.postPoll'),
     onSubmit: async (poll) => {
-      const { post } = await api.createPollPost(poll);
+      const { post } = await api.createPollPost(poll, metaPayload());
       toast(t('create.pollPosted'), 'success');
       navigate(post ? `/p/${post.id}` : '/');
     },
   });
+
+  /* ---- shared post extras: spoiler cover, story, collaborators ---- */
+  const extras = {
+    spoiler: false,
+    spoilerLabel: '',
+    spoilerLabelText: '',
+    contextStory: '',
+    contextPlace: '',
+    contextMemoryAt: '',
+    contextSongId: '',
+    collaborators: [],
+  };
+  let ownSong = null;
+  if (state.user) {
+    api.profile(state.user.username)
+      .then((data) => { ownSong = (data.songs && data.songs[0]) || null; })
+      .catch(() => { /* no profile song available */ });
+  }
+
+  function collaboratorsRow() {
+    const chosen = el('div', { class: 'chip-row' });
+    const paintChosen = () => {
+      clear(chosen);
+      if (!extras.collaborators.length) {
+        chosen.appendChild(el('span', { class: 'muted', style: { fontSize: '.85rem' }, text: t('collab.noneChosen') }));
+        return;
+      }
+      for (const username of extras.collaborators) {
+        chosen.appendChild(el('button', {
+          class: 'chip', type: 'button',
+          onClick: () => { extras.collaborators = extras.collaborators.filter((u) => u !== username); paintChosen(); },
+        }, `@${username}`, icon('close', 'sm')));
+      }
+    };
+    paintChosen();
+    const btn = el('button', { class: 'btn sm', type: 'button' }, icon('userPlus', 'sm'), t('collab.inviteBtn'));
+    btn.addEventListener('click', () => {
+      openMultiUserPicker(extras.collaborators.map((u) => ({ username: u })), (names) => {
+        extras.collaborators = names;
+        paintChosen();
+      });
+    });
+    return el('div', { class: 'field' },
+      el('label', { text: t('collab.section') }),
+      el('p', { class: 'hint', text: t('collab.inviteHint') }),
+      el('div', { class: 'row wrap', style: { gap: '.4rem' } }, btn, chosen),
+    );
+  }
+
+  function extrasPanel() {
+    // Spoiler cover.
+    const spoilerCheck = el('input', { type: 'checkbox', class: 'switch-input' });
+    spoilerCheck.checked = extras.spoiler;
+    spoilerCheck.addEventListener('change', () => { extras.spoiler = spoilerCheck.checked; });
+
+    const labelSelect = el('select');
+    for (const [value, key] of [
+      ['', 'spoiler.labelNone'], ['spoiler', 'spoiler.labelSpoiler'],
+      ['sensitive', 'spoiler.labelSensitive'], ['contains', 'spoiler.labelContains'],
+      ['custom', 'spoiler.labelCustom'],
+    ]) {
+      const option = el('option', { value, text: t(key) });
+      if (extras.spoilerLabel === value) option.selected = true;
+      labelSelect.appendChild(option);
+    }
+    const customInput = el('input', { type: 'text', maxlength: '40', placeholder: t('spoiler.customPlaceholder') });
+    customInput.value = extras.spoilerLabelText;
+    customInput.addEventListener('input', () => { extras.spoilerLabelText = customInput.value; });
+    const customRow = el('div', { class: 'field', style: { display: extras.spoilerLabel === 'custom' ? '' : 'none' } },
+      el('label', { text: t('spoiler.labelCustom') }), customInput);
+    labelSelect.addEventListener('change', () => {
+      extras.spoilerLabel = labelSelect.value;
+      customRow.style.display = labelSelect.value === 'custom' ? '' : 'none';
+    });
+
+    // Story behind this post.
+    const story = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '1000', placeholder: t('context.storyPlaceholder') });
+    story.value = extras.contextStory;
+    story.addEventListener('input', () => { extras.contextStory = story.value; });
+    const place = el('input', { type: 'text', maxlength: '120', placeholder: t('context.placePlaceholder') });
+    place.value = extras.contextPlace;
+    place.addEventListener('input', () => { extras.contextPlace = place.value; });
+    const memory = el('input', { type: 'date' });
+    memory.value = extras.contextMemoryAt;
+    memory.addEventListener('input', () => { extras.contextMemoryAt = memory.value; });
+    const music = el('select');
+    music.appendChild(el('option', { value: '', text: t('context.musicNone') }));
+    if (ownSong) {
+      const option = el('option', { value: String(ownSong.id), text: [ownSong.title, ownSong.artist].filter(Boolean).join(' — ') || t('context.music') });
+      if (String(extras.contextSongId) === String(ownSong.id)) option.selected = true;
+      music.appendChild(option);
+    }
+    music.addEventListener('change', () => { extras.contextSongId = music.value; });
+
+    return el('div', { class: 'post-extras' },
+      el('details', { class: 'extras-disclosure' },
+        el('summary', {}, icon('eyeOff', 'sm'), ' ', t('spoiler.toggle')),
+        el('label', { class: 'switch-row' },
+          el('span', { class: 'switch-copy' },
+            el('span', { class: 'switch-title', text: t('spoiler.toggle') }),
+            el('span', { class: 'hint', text: t('spoiler.toggleHint') }),
+          ),
+          el('span', { class: 'switch' }, spoilerCheck, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+        ),
+        el('div', { class: 'form-grid' },
+          el('div', { class: 'field' }, el('label', { text: t('spoiler.labelTitle') }), labelSelect),
+          customRow,
+        ),
+      ),
+      el('details', { class: 'extras-disclosure' },
+        el('summary', {}, icon('sparkle', 'sm'), ' ', t('context.title')),
+        el('div', { class: 'field' }, el('label', { text: t('context.story') }), story),
+        el('div', { class: 'form-grid' },
+          el('div', { class: 'field' }, el('label', { text: t('context.place') }), place),
+          el('div', { class: 'field' }, el('label', { text: t('context.memory') }), memory),
+          el('div', { class: 'field' }, el('label', { text: t('context.music') }), music),
+        ),
+      ),
+      collaboratorsRow(),
+    );
+  }
+
+  /** The shared metadata fields sent with every kind of post. */
+  function metaPayload() {
+    return {
+      spoiler: extras.spoiler,
+      spoilerLabel: extras.spoilerLabel,
+      spoilerLabelText: extras.spoilerLabelText,
+      contextStory: extras.contextStory,
+      contextPlace: extras.contextPlace,
+      contextMemoryAt: extras.contextMemoryAt,
+      contextSongId: extras.contextSongId,
+      collaborators: extras.collaborators,
+    };
+  }
 
   /* ---- rendering ---- */
   function paint() {
@@ -199,6 +335,7 @@ export async function renderCreate(mount) {
         caption,
         photoPreviewLabel,
       ),
+      extrasPanel(),
       errorBox,
       progressWrap,
       el('div', { class: 'row wrap' }, photoShareBtn, photoCancelBtn),
@@ -239,6 +376,9 @@ export async function renderCreate(mount) {
     if (item.key === coverKey) {
       thumb.appendChild(el('span', { class: 'media-cover-flag' }, icon('star', 'sm'), t('create.coverBadge')));
     }
+    if (item.spoiler) {
+      thumb.appendChild(el('span', { class: 'media-spoiler-flag' }, icon('lock', 'sm'), t('spoiler.marked')));
+    }
 
     const tools = el('div', { class: 'media-tools' },
       el('button', {
@@ -256,6 +396,12 @@ export async function renderCreate(mount) {
         'aria-label': t('crop.edit'), title: t('crop.edit'),
         onClick: () => editCrop(index),
       }, icon('crop', 'sm')),
+      el('button', {
+        class: `media-tool${item.spoiler ? ' active' : ''}`, type: 'button',
+        'aria-label': item.spoiler ? t('spoiler.unmarkSlide') : t('spoiler.markSlide'),
+        title: item.spoiler ? t('spoiler.unmarkSlide') : t('spoiler.markSlide'),
+        onClick: () => { item.spoiler = !item.spoiler; paint(); },
+      }, icon(item.spoiler ? 'lock' : 'unlock', 'sm')),
       el('button', {
         class: 'media-tool', type: 'button', disabled: item.key === coverKey,
         'aria-label': t('create.setCover'), title: t('create.setCover'),
@@ -370,6 +516,7 @@ export async function renderCreate(mount) {
           key,
           url: URL.createObjectURL(optimized.blob),
           crop: null,
+          spoiler: false,
         });
         addedItems.push(selected[selected.length - 1]);
         added += 1;
@@ -425,6 +572,16 @@ export async function renderCreate(mount) {
     form.append('crops', JSON.stringify(selected.map((item) => cropPayload(item.crop))));
     const coverIndex = Math.max(0, selected.findIndex((item) => item.key === coverKey));
     if (coverIndex > 0) form.append('coverIndex', String(coverIndex));
+    const meta = metaPayload();
+    form.append('spoiler', String(meta.spoiler));
+    form.append('spoilerLabel', meta.spoilerLabel);
+    form.append('spoilerLabelText', meta.spoilerLabelText);
+    form.append('mediaSpoilers', JSON.stringify(selected.map((item) => !!item.spoiler)));
+    form.append('contextStory', meta.contextStory);
+    form.append('contextPlace', meta.contextPlace);
+    form.append('contextMemoryAt', meta.contextMemoryAt);
+    form.append('contextSongId', meta.contextSongId);
+    form.append('collaborators', JSON.stringify(meta.collaborators));
 
     try {
       await api.createPostWithProgress(form, (ratio) => {
@@ -455,6 +612,7 @@ export async function renderCreate(mount) {
         noteCount,
         notePreviewLabel,
       ),
+      extrasPanel(),
       noteError,
       el('div', { class: 'note-foot' },
         el('span', { class: 'hint', text: t('create.noteHint') }),
@@ -484,7 +642,7 @@ export async function renderCreate(mount) {
     clear(noteShareBtn);
     noteShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
     try {
-      await api.createNote(text, previewDisabled);
+      await api.createNote(text, previewDisabled, metaPayload());
       toast(t('create.notePosted'), 'success');
       noteInput.value = '';
       syncNote();

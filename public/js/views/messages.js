@@ -931,6 +931,13 @@ export async function renderMessages(mount, { id } = {}) {
               mutedNote,
             ),
             el('span', { class: 'handle', text: `@${conv.other.username}` }),
+            // An active, permitted status shows under the handle. It is absent
+            // when the person has none or has hidden it from this viewer.
+            conv.other.status
+              ? el('span', { class: 'chat-status', title: conv.other.status.text },
+                  conv.other.status.icon ? icon(conv.other.status.icon, 'sm') : null,
+                  el('span', { class: 'chat-status-text', text: conv.other.status.text }))
+              : null,
           );
 
     const head = el('div', { class: 'chat-head' },

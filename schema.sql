@@ -469,6 +469,97 @@ CREATE INDEX IF NOT EXISTS idx_polls_message     ON polls(message_id);
 CREATE INDEX IF NOT EXISTS idx_polls_post        ON polls(post_id);
 CREATE INDEX IF NOT EXISTS idx_messages_poll     ON messages(poll_id);
 
+-- A short, optional profile status. There is at most one row per person (the
+-- primary key), so setting a status replaces the previous one and removing it
+-- deletes the row. `visibility` (everyone | friends | only_me) and `expires_at`
+-- are always enforced by the server, never trusted from the client.
+CREATE TABLE IF NOT EXISTS user_statuses (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  text       TEXT NOT NULL DEFAULT '',
+  icon       TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'everyone',
+  expires_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+-- Post views, aggregated one row per (post, viewer). `view_count` grows at most
+-- once per 24 hours for the same authenticated viewer, and the author's own
+-- views are never counted. Keeping one bounded row per viewer (instead of one
+-- per event) resists request/automation inflation and needs no retention job.
+CREATE TABLE IF NOT EXISTS post_views (
+  post_id         INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  view_count      INTEGER NOT NULL DEFAULT 0,
+  first_viewed_at INTEGER NOT NULL,
+  last_viewed_at  INTEGER NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_post_views_post ON post_views(post_id);
+
+-- ---------------------------------------------------------------------------
+-- Feed Control, spoiler covers, collaborative posts, post context and the
+-- interactive notification center. Every object here is additive and
+-- idempotent; existing posts, media, likes and notifications are untouched.
+-- ---------------------------------------------------------------------------
+
+-- Per-user feed preferences (mode + toggles). Absence of a row means defaults,
+-- so existing accounts keep the classic latest-first feed.
+CREATE TABLE IF NOT EXISTS feed_prefs (
+  user_id       INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mode          TEXT NOT NULL DEFAULT 'latest',
+  show_reposts  INTEGER NOT NULL DEFAULT 1,
+  newest_first  INTEGER NOT NULL DEFAULT 1,
+  updated_at    INTEGER NOT NULL DEFAULT 0
+);
+
+-- An optional expiry attached to an existing row in `mutes`. No row (or a NULL
+-- expiry) keeps the mute permanent, exactly as before this feature.
+CREATE TABLE IF NOT EXISTS mute_expiries (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  muted_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, muted_id)
+);
+
+-- Whole-post spoiler cover + optional warning label. Presentation only: media
+-- bytes are never changed.
+CREATE TABLE IF NOT EXISTS post_spoilers (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  spoiler    INTEGER NOT NULL DEFAULT 0,
+  label      TEXT NOT NULL DEFAULT '',
+  label_text TEXT NOT NULL DEFAULT ''
+);
+
+-- Per-slide spoiler cover. A row means that slide is covered.
+CREATE TABLE IF NOT EXISTS post_media_spoilers (
+  media_id INTEGER PRIMARY KEY REFERENCES post_media(id) ON DELETE CASCADE
+);
+
+-- Collaborative posts. The original author stays `posts.user_id`; collaborators
+-- are invited, and only become publicly attached once they accept.
+CREATE TABLE IF NOT EXISTS post_collaborators (
+  post_id      INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status       TEXT NOT NULL DEFAULT 'pending',
+  created_at   INTEGER NOT NULL,
+  responded_at INTEGER,
+  PRIMARY KEY (post_id, user_id)
+);
+
+-- Optional "story behind this post": a longer note, a place, a memory date and
+-- an optional reference to the author's existing profile song.
+CREATE TABLE IF NOT EXISTS post_contexts (
+  post_id   INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  story     TEXT NOT NULL DEFAULT '',
+  place     TEXT NOT NULL DEFAULT '',
+  memory_at INTEGER,
+  song_id   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_post_collab_user ON post_collaborators(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_post_collab_post ON post_collaborators(post_id, status);
+CREATE INDEX IF NOT EXISTS idx_notifs_user_unread ON notifications(user_id, read_at, id DESC);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

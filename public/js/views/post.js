@@ -1,9 +1,10 @@
 import {
-  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, authorName,
+  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, authorName, confirmDialog,
 } from '../ui.js';
 import { api } from '../api.js';
 import { state, navigate } from '../store.js';
 import { postCard } from '../postcard.js';
+import { openMultiUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
 import { renderRichText } from '../rich.js';
 
@@ -33,6 +34,24 @@ export async function renderPost(mount, { id }) {
     onCommentsChange: (enabled) => syncComposer(enabled),
   });
   content.replaceChildren(card);
+
+  // Count a real open of the post. The server ignores the author's own views
+  // and only grows the number once per viewer per 24 hours.
+  if (state.user) api.recordView(id).catch(() => {});
+
+  // Insights are owner-only, and only fetched when the owner asks for them.
+  if (state.user && post.author && state.user.id === post.author.id) {
+    content.appendChild(buildInsights(post));
+  }
+
+  // Collaborators: public attribution for everyone, management for the author,
+  // and inline accept/decline for an invitee.
+  if (state.user) {
+    api.collaborators(id).then((data) => {
+      if (!data.collaborators.length && !data.pending.length && data.viewerStatus !== 'pending') return;
+      content.insertBefore(buildCollaborators(post, data), content.children[1] || null);
+    }).catch(() => { /* collaborators are supplementary */ });
+  }
 
   /* ------------------------------------------------------------------ */
   /* Comments                                                            */
@@ -348,4 +367,182 @@ export async function renderPost(mount, { id }) {
     clear(commentsList);
     commentsList.appendChild(el('p', { class: 'muted', text: error.message }));
   }
+}
+
+/** Owner-only insights for one post. It starts collapsed so a slow network
+ *  never pays for data nobody asked to see; opening it fetches once. */
+function buildInsights(post) {
+  const box = el('section', { class: 'frame insights-card', style: { padding: '1rem', marginTop: '1rem' } });
+  const grid = el('div', { class: 'insights-grid' });
+  const showBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' },
+    icon('poll', 'sm'), t('insights.show'));
+
+  showBtn.addEventListener('click', async () => {
+    showBtn.disabled = true;
+    showBtn.textContent = t('app.loading');
+    grid.replaceChildren(spinner());
+    try {
+      const { insights } = await api.insights(post.id);
+      const cells = [
+        ['eye', 'insights.views', insights.views],
+        ['people', 'insights.viewers', insights.viewers],
+        ['heart', 'insights.likes', insights.likes],
+        ['chat', 'insights.comments', insights.comments],
+        ['repost', 'insights.reposts', insights.reposts],
+      ];
+      grid.replaceChildren(...cells.map(([name, labelKey, value]) => el('div', { class: 'insight-cell' },
+        el('span', { class: 'insight-icon' }, icon(name, 'sm')),
+        el('b', { class: 'insight-value', text: formatNumber(value) }),
+        el('span', { class: 'insight-label', text: t(labelKey) }),
+      )));
+      showBtn.remove();
+    } catch (error) {
+      grid.replaceChildren(el('p', { class: 'muted', text: error.message || t('insights.failed') }));
+      showBtn.disabled = false;
+      showBtn.textContent = t('insights.show');
+    }
+  });
+
+  box.append(
+    el('h2', { class: 'grid-title' }, icon('poll'), t('insights.title')),
+    grid,
+    showBtn,
+  );
+  return box;
+}
+
+/** Public collaborator attribution plus, for the author, invite management, and
+ *  for an invitee, an inline accept/decline banner. */
+function buildCollaborators(post, initial) {
+  const section = el('section', { class: 'frame collab-card', style: { padding: '1rem', marginTop: '1rem' } });
+  section.appendChild(el('h2', { class: 'grid-title' }, icon('people'), t('collab.section')));
+  const body = el('div');
+  section.appendChild(body);
+  let data = initial;
+
+  const row = (user, action, extra = '') => el('div', { class: `collab-row${extra}` },
+    avatar(user, 38),
+    el('div', { class: 'who' },
+      user.deleted
+        ? el('span', { class: 'name', text: authorName(user) })
+        : el('a', { class: 'name', href: `#/u/${encodeURIComponent(user.username)}`, text: authorName(user) }),
+      user.deleted ? null : el('span', { class: 'handle', text: `@${user.username}` }),
+    ),
+    el('div', { class: 'spacer' }),
+    action || null,
+  );
+
+  const refresh = async () => {
+    data = await api.collaborators(post.id);
+    paint();
+  };
+
+  function paint() {
+    clear(body);
+
+    if (data.viewerStatus === 'pending') {
+      const accept = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('check', 'sm'), t('collab.accept'));
+      const decline = el('button', { class: 'btn sm btn-ghost', type: 'button' }, t('collab.decline'));
+      const respond = async (value) => {
+        accept.disabled = decline.disabled = true;
+        try {
+          await api.respondCollaboration(post.id, value);
+          toast(t(value ? 'collab.acceptedToast' : 'collab.declinedToast'), 'success');
+          await refresh();
+        } catch (error) {
+          toast(error.message, 'error');
+          accept.disabled = decline.disabled = false;
+        }
+      };
+      accept.addEventListener('click', () => respond(true));
+      decline.addEventListener('click', () => respond(false));
+      body.appendChild(el('div', { class: 'collab-invite-banner' },
+        icon('userPlus', 'sm'),
+        el('span', { text: t('collab.inviteHint') }),
+        el('div', { class: 'spacer' }),
+        accept, decline,
+      ));
+    }
+
+    const accepted = data.collaborators || [];
+    if (accepted.length) {
+      for (const user of accepted) {
+        let action = null;
+        if (data.canManage) {
+          const remove = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('userX', 'sm'), t('collab.remove'));
+          remove.addEventListener('click', async () => {
+            const ok = await confirmDialog({
+              title: t('collab.removeTitle'),
+              message: t('collab.removeMessage', { username: user.username }),
+              confirmLabel: t('collab.remove'),
+              cancelLabel: t('action.cancel'),
+              danger: true,
+            });
+            if (!ok) return;
+            try {
+              await api.removeCollaborator(post.id, user.username);
+              toast(t('collab.removedToast'), 'success');
+              await refresh();
+            } catch (error) {
+              toast(error.message, 'error');
+            }
+          });
+          action = remove;
+        } else if (state.user && user.id === state.user.id) {
+          const leave = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('userX', 'sm'), t('collab.leave'));
+          leave.addEventListener('click', async () => {
+            try {
+              await api.removeCollaborator(post.id, user.username);
+              toast(t('collab.leaveToast'), 'success');
+              await refresh();
+            } catch (error) {
+              toast(error.message, 'error');
+            }
+          });
+          action = leave;
+        }
+        body.appendChild(row(user, action));
+      }
+    } else {
+      body.appendChild(el('p', { class: 'muted', text: t('collab.none') }));
+    }
+
+    if (data.canManage) {
+      const pending = data.pending || [];
+      if (pending.length) {
+        body.appendChild(el('p', { class: 'hint', text: t('collab.pending') }));
+        for (const user of pending) {
+          const cancel = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('close', 'sm'), t('collab.cancel'));
+          cancel.addEventListener('click', async () => {
+            try {
+              await api.removeCollaborator(post.id, user.username);
+              toast(t('collab.declinedToast'), 'success');
+              await refresh();
+            } catch (error) {
+              toast(error.message, 'error');
+            }
+          });
+          body.appendChild(row(user, cancel, ' pending'));
+        }
+      }
+      const invite = el('button', { class: 'btn sm', type: 'button' }, icon('userPlus', 'sm'), t('collab.inviteBtn'));
+      invite.addEventListener('click', () => {
+        const existing = [...(data.collaborators || []), ...(data.pending || [])].map((u) => ({ username: u.username }));
+        openMultiUserPicker(existing, async (names) => {
+          if (!names.length) return;
+          try {
+            await api.addCollaborators(post.id, names);
+            toast(t('collab.invitedToast'), 'success');
+            await refresh();
+          } catch (error) {
+            toast(error.message, 'error');
+          }
+        });
+      });
+      body.appendChild(el('div', { class: 'mt' }, invite));
+    }
+  }
+
+  paint();
+  return section;
 }
