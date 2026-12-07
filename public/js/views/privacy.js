@@ -51,22 +51,12 @@ export async function renderPrivacy(mount) {
   }
 
   const user = state.user;
-  const statusVisibility = profile?.status?.visibility || null;
   const onOff = (value) => (value ? 'privacy.valOn' : 'privacy.valOff');
 
   const categories = [
     {
       id: 'profile', icon: 'user', titleKey: 'privacy.catProfile',
       valueKey: 'privacy.valProfilePublic', tone: 'public', hintKey: 'privacy.hintProfile',
-    },
-    {
-      id: 'status', icon: 'sparkle', titleKey: 'privacy.catStatus',
-      valueKey: !statusVisibility ? 'privacy.valStatusNone'
-        : statusVisibility === 'friends' ? 'privacy.valStatusFriends'
-          : statusVisibility === 'only_me' ? 'privacy.valStatusPrivate' : 'privacy.valStatusEveryone',
-      tone: !statusVisibility ? 'na' : statusVisibility === 'friends' ? 'friends'
-        : statusVisibility === 'only_me' ? 'private' : 'public',
-      hintKey: 'privacy.hintStatus',
     },
     {
       id: 'posts', icon: 'image', titleKey: 'privacy.catPosts',
@@ -110,7 +100,6 @@ export async function renderPrivacy(mount) {
   // Real, derived suggestions — descriptive, never alarmist.
   const tips = [];
   tips.push({ icon: 'user', key: 'privacy.tipProfile' });
-  if (statusVisibility === 'everyone') tips.push({ icon: 'sparkle', key: 'privacy.tipStatusEveryone' });
   if (user.readReceipts !== false) tips.push({ icon: 'eye', key: 'privacy.tipReceipts' });
   if (user.typingIndicators !== false) tips.push({ icon: 'pencil', key: 'privacy.tipTyping' });
   if (user.linkPreviews !== false) tips.push({ icon: 'link', key: 'privacy.tipPreviews' });

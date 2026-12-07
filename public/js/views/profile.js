@@ -5,7 +5,7 @@ import {
 import { api } from '../api.js';
 import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
-import { openEditProfile, openFriendsList, friendButton, statusBubble, openStatusEditor } from '../components.js';
+import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { compressAudio, probeMedia, formatBytes, CompressionError } from '../media.js';
 import { applyCrop } from '../crop.js';
@@ -360,27 +360,6 @@ export async function renderProfile(mount, { username }) {
     );
 
     card.appendChild(el('div', { class: 'profile-head' }, avatar(user, 96), meta));
-
-    // The status is a compact speech bubble attached to the profile identity,
-    // sitting between the name and the stats. The owner can tap it to replace
-    // it or remove it; an owner with no status sees a dashed "add" bubble.
-    const status = profile.status || null;
-    const openEditor = () => openStatusEditor(status, () => load());
-    const bubble = statusBubble(status, { editable: user.isMe, onEdit: openEditor, onAdd: openEditor });
-    if (bubble) {
-      meta.insertBefore(bubble, statsRow);
-      // Hide a status on its own deadline even if the page stays open. The
-      // server already refuses to return an expired status; this only keeps the
-      // visible page honest until the next load.
-      if (status && status.expiresAt) {
-        const delay = Number(status.expiresAt) - Date.now();
-        if (delay > 0 && delay < 8 * 24 * 60 * 60 * 1000) {
-          setTimeout(() => {
-            if (Date.now() >= Number(status.expiresAt)) bubble.remove();
-          }, delay + 1000);
-        }
-      }
-    }
 
     if (user.bio) card.appendChild(el('p', { class: 'profile-bio', text: user.bio }));
 

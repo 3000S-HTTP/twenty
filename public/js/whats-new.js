@@ -21,12 +21,6 @@ export const ANNOUNCEMENTS = {
     leadKey: 'whatsNew.v70.lead',
     groups: [
       {
-        titleKey: 'whatsNew.v70.gProfile',
-        items: [
-          { icon: 'sparkle', titleKey: 'whatsNew.v70.statusTitle', bodyKey: 'whatsNew.v70.statusBody' },
-        ],
-      },
-      {
         titleKey: 'whatsNew.v70.gPosts',
         items: [
           { icon: 'compass', titleKey: 'whatsNew.v70.feedTitle', bodyKey: 'whatsNew.v70.feedBody' },

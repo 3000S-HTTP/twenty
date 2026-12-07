@@ -38,12 +38,6 @@ const MAX_PINNED = 5;
 /* A post may highlight at most three of its comments at the top. */
 const MAX_PINNED_COMMENTS = 3;
 
-/* Profile status limits. The text is short on purpose; visibility and expiry
- * are always validated here, never trusted from the client. */
-const MAX_STATUS_LENGTH = 80;
-const STATUS_VISIBILITIES = new Set(['everyone', 'friends', 'only_me']);
-const STATUS_ICONS = new Set(['', 'sparkle', 'heart', 'star', 'music', 'moon', 'sun', 'target', 'camera', 'pin', 'bookmark']);
-
 /** Post views are counted at most once per authenticated viewer per 24 hours. */
 const VIEW_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -764,13 +758,7 @@ function conversationById(id, viewerId) {
     .prepare(`${CONV_SELECT} WHERE c.id = ? AND (c.user_a = ? OR c.user_b = ?)`)
     .get(...CONV_PARAMS(viewerId), id, viewerId, viewerId);
   if (!row) return null;
-  const conv = conversationView(row, viewerId);
-  // Attach the partner's active, permitted status for the conversation header.
-  // Only the single-conversation path pays for this lookup, not the whole list.
-  conv.other.status = row.other_id
-    ? visibleStatus(row.other_id, viewerId, relationBetween(viewerId, row.other_id))
-    : null;
-  return conv;
+  return conversationView(row, viewerId);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1592,9 +1580,6 @@ function getProfile(req, res, { user, params }) {
       // Muting is a private relationship: only the signed-in viewer learns it.
       ...(viewer ? { muted: isMuted(viewer, target.id) } : {}),
     },
-    // The status is filtered through the owner's chosen visibility, so a
-    // restricted status is simply absent for anyone who may not see it.
-    status: visibleStatus(target.id, viewer, relationBetween(viewer, target.id)),
     postCount: posts.length,
     friends: friendCount(target.id),
     posts: posts.map(postView),
@@ -2888,73 +2873,6 @@ async function toggleLike(req, res, { user, params }) {
   }
   const likeCount = db.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').get(id).n;
   json(res, 200, { liked: !existing, likeCount: Number(likeCount) });
-}
-
-/* ------------------------------------------------------------------ */
-/* Profile status                                                      */
-/* ------------------------------------------------------------------ */
-
-/** Present a stored status row for the JSON API. Expired statuses return null,
- *  so they are quietly hidden (and never leaked) once their time is up. */
-function statusView(row) {
-  if (!row) return null;
-  const text = clampText(row.text, MAX_STATUS_LENGTH);
-  if (!text) return null;
-  const expiresAt = row.expires_at === null || row.expires_at === undefined ? null : Number(row.expires_at);
-  if (expiresAt !== null && expiresAt <= now()) return null;
-  return {
-    text,
-    icon: row.icon || '',
-    visibility: STATUS_VISIBILITIES.has(row.visibility) ? row.visibility : 'everyone',
-    expiresAt,
-    updatedAt: Number(row.updated_at) || null,
-  };
-}
-
-/** The status a viewer is allowed to see for an owner. Visibility is enforced
- *  here and never trusted from the client: 'everyone', 'friends' (a mutual
- *  accepted friendship) and 'only_me' (the owner alone). */
-function visibleStatus(ownerId, viewerId, relation) {
-  const row = db.prepare('SELECT * FROM user_statuses WHERE user_id = ?').get(ownerId);
-  const status = statusView(row);
-  if (!status) return null;
-  if (viewerId === ownerId) return status;
-  if (status.visibility === 'only_me') return null;
-  if (status.visibility === 'friends' && relation !== 'friends') return null;
-  return status;
-}
-
-/** Create or replace the viewer's own status. One row per person, so this is
- *  always an upsert; it never touches any other row. */
-async function setStatus(req, res, { user }) {
-  const body = await readJson(req);
-  const text = clampText(body.text ?? body.status, MAX_STATUS_LENGTH);
-  if (!text) throw new HttpError(400, 'A status cannot be empty.');
-  const icon = STATUS_ICONS.has(body.icon) ? String(body.icon) : '';
-  const visibility = STATUS_VISIBILITIES.has(body.visibility) ? String(body.visibility) : 'everyone';
-  // Expiry is a small closed set: none (default), 24 hours or 7 days.
-  const ttl = body.expiresIn === '24h' ? VIEW_WINDOW_MS
-    : body.expiresIn === '7d' ? 7 * VIEW_WINDOW_MS
-    : null;
-  const expiresAt = ttl === null ? null : now() + ttl;
-  db.prepare(
-    `INSERT INTO user_statuses (user_id, text, icon, visibility, expires_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       text = excluded.text,
-       icon = excluded.icon,
-       visibility = excluded.visibility,
-       expires_at = excluded.expires_at,
-       updated_at = excluded.updated_at`,
-  ).run(user.id, text, icon, visibility, expiresAt, now());
-  const row = db.prepare('SELECT * FROM user_statuses WHERE user_id = ?').get(user.id);
-  json(res, 200, { status: statusView(row) });
-}
-
-/** Remove the viewer's own status. */
-function deleteStatus(_req, res, { user }) {
-  db.prepare('DELETE FROM user_statuses WHERE user_id = ?').run(user.id);
-  json(res, 200, { ok: true, status: null });
 }
 
 /* ------------------------------------------------------------------ */
@@ -4899,8 +4817,6 @@ const routes = [
   ['GET', /^\/api\/me\/exports\/([A-Za-z0-9]+)$/, true, getExport],
   ['GET', /^\/api\/me\/exports\/([A-Za-z0-9]+)\/download$/, true, downloadExport],
   ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
-  ['PUT', /^\/api\/me\/status$/, true, setStatus],
-  ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
   ['GET', /^\/api\/me\/hidden-posts$/, true, listHiddenPosts],
   ['GET', /^\/api\/friend-requests$/, true, listFriendRequests],
   ['GET', /^\/api\/me\/feed-prefs$/, true, getFeedPrefs],
