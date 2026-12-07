@@ -364,6 +364,12 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
   const releaseViews = await q('SELECT * FROM release_views WHERE user_id = ?', [userId]);
   const postViews = await paged(q, 'SELECT * FROM post_views WHERE user_id = ?', [userId], 'post_id');
   const profileOrder = await paged(q, 'SELECT * FROM profile_order WHERE user_id = ?', [userId], 'kind, position');
+  const favorites = await paged(
+    q,
+    'SELECT * FROM profile_favorites WHERE user_id = ?',
+    [userId],
+    'position, id',
+  );
 
   // Public names for the other people we reference. Never their email, tokens
   // or private rows.
@@ -728,6 +734,16 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
           })),
           releaseNotesSeen: releaseViews.map((row) => ({ version: row.version, viewedAt: row.viewed_at })),
           profileOrder: profileOrder.map((row) => ({ kind: row.kind, itemId: row.item_id, position: row.position })),
+          favorites: favorites.map((row) => ({
+            id: row.id,
+            category: row.category,
+            title: row.title,
+            subtitle: row.subtitle,
+            detail: row.detail,
+            visibility: row.visibility,
+            position: row.position,
+            createdAt: row.created_at,
+          })),
         },
         null,
         2,

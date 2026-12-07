@@ -634,6 +634,23 @@ CREATE TABLE IF NOT EXISTS hashtag_follows (
 CREATE INDEX IF NOT EXISTS idx_hashtag_follows_user ON hashtag_follows(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_hashtag_follows_tag  ON hashtag_follows(hashtag_id);
 
+-- Profile favorites: a short, optional, ordered list the owner curates across
+-- six categories (albums, movies, books, games, artists, quotes). Every field
+-- is optional beyond a title, visibility is enforced when the profile is read,
+-- and the rows cascade away with the account. Purely additive.
+CREATE TABLE IF NOT EXISTS profile_favorites (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category   TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  subtitle   TEXT NOT NULL DEFAULT '',
+  detail     TEXT NOT NULL DEFAULT '',
+  position   INTEGER NOT NULL DEFAULT 0,
+  visibility TEXT NOT NULL DEFAULT 'everyone',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_profile_favorites_user ON profile_favorites(user_id, position);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

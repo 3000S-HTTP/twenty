@@ -60,6 +60,15 @@ const MAX_CONTEXT_PLACE = 120;
 const MAX_ARTICLE_TITLE = 120;
 const MAX_ARTICLE_BODY = 20000;
 
+/* Profile favorites: a small, ordered, optional list across six categories.
+ * Visibility is always enforced when the profile is read. */
+const FAVORITE_CATEGORIES = new Set(['albums', 'movies', 'books', 'games', 'artists', 'quotes']);
+const FAVORITE_VISIBILITY = new Set(['everyone', 'friends', 'only_me']);
+const MAX_FAVORITES = 60;
+const MAX_FAVORITE_TITLE = 120;
+const MAX_FAVORITE_SUBTITLE = 120;
+const MAX_FAVORITE_DETAIL = 500;
+
 /** Normalize an article body without ever interpreting it as HTML: CRLF to LF,
  *  strip NUL and stray control characters, collapse blank runs, trim, clamp. */
 function normalizeArticleBody(value) {
@@ -1535,8 +1544,9 @@ async function deleteAccount(req, res, { user }) {
 
     // 5. Delete the account row. Foreign-key cascades remove the rest of its
     //    content: posts and their media/likes/comments/reposts, songs, sessions,
-    //    friendships, mutes, remaining notifications, profile order, push
-    //    subscriptions and any saved threads it owns.
+    //    friendships, mutes, remaining notifications, profile order, favorites,
+    //    push subscriptions and any saved threads it owns.
+    db.prepare('DELETE FROM profile_favorites WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     db.exec('COMMIT');
   } catch (error) {
@@ -1566,6 +1576,36 @@ function searchUsers(req, res, { user, url }) {
         .prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL ORDER BY id DESC LIMIT 20')
         .all(user ? user.id : 0);
   json(res, 200, { users: withRelation(rows, user ? user.id : null) });
+}
+
+/** One stored favorite as returned to a client. */
+function favoriteView(row) {
+  return {
+    id: row.id,
+    category: row.category,
+    title: row.title,
+    subtitle: row.subtitle || '',
+    detail: row.detail || '',
+    visibility: row.visibility || 'everyone',
+    position: row.position || 0,
+  };
+}
+
+/** A profile's favorites, already filtered for the viewer. The owner always
+ *  sees everything; a visitor sees public items and, only when a mutual
+ *  friendship exists, friend-only items. "only_me" is never shared. */
+function favoritesFor(userId, viewerId) {
+  const rows = db
+    .prepare('SELECT * FROM profile_favorites WHERE user_id = ? ORDER BY position ASC, id ASC')
+    .all(userId);
+  if (viewerId === userId) return rows.map(favoriteView);
+  const isFriend = relationBetween(viewerId, userId) === 'friends';
+  return rows
+    .filter((row) => {
+      const visibility = row.visibility || 'everyone';
+      return visibility === 'everyone' || (visibility === 'friends' && isFriend);
+    })
+    .map(favoriteView);
 }
 
 function getProfile(req, res, { user, params }) {
@@ -1607,6 +1647,7 @@ function getProfile(req, res, { user, params }) {
     posts: posts.map(postView),
     reposts,
     songs,
+    favorites: favoritesFor(target.id, viewer),
     order,
   });
 }
@@ -1652,6 +1693,94 @@ async function reorderProfile(req, res, { user }) {
   }
 
   json(res, 200, { order: cleaned.map((item) => `${item.kind}:${item.itemId}`) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Profile favorites                                                   */
+/* ------------------------------------------------------------------ */
+
+/** Normalize a favorite body into safe, bounded fields. */
+function favoriteFields(body, base = {}) {
+  const category = body.category !== undefined
+    ? clampText(body.category, 20).toLowerCase()
+    : (base.category || '');
+  if (!FAVORITE_CATEGORIES.has(category)) throw new HttpError(400, 'Unknown favorite category.');
+  const title = body.title !== undefined ? clampText(body.title, MAX_FAVORITE_TITLE) : (base.title || '');
+  if (!title) throw new HttpError(400, 'A favorite needs a title.');
+  const subtitle = body.subtitle !== undefined
+    ? clampText(body.subtitle, MAX_FAVORITE_SUBTITLE) : (base.subtitle || '');
+  const detail = body.detail !== undefined
+    ? clampText(body.detail, MAX_FAVORITE_DETAIL) : (base.detail || '');
+  const visibility = body.visibility !== undefined && FAVORITE_VISIBILITY.has(body.visibility)
+    ? body.visibility : (base.visibility || 'everyone');
+  return { category, title, subtitle, detail, visibility };
+}
+
+async function createFavorite(req, res, { user }) {
+  const body = await readJson(req);
+  const fields = favoriteFields(body);
+  const count = db.prepare('SELECT COUNT(*) AS n FROM profile_favorites WHERE user_id = ?').get(user.id).n;
+  if (count >= MAX_FAVORITES) throw new HttpError(400, 'You have reached the favorites limit.');
+  const next = db
+    .prepare('SELECT COALESCE(MAX(position), -1) + 1 AS p FROM profile_favorites WHERE user_id = ?')
+    .get(user.id).p;
+  const result = db
+    .prepare(
+      `INSERT INTO profile_favorites (user_id, category, title, subtitle, detail, position, visibility, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(user.id, fields.category, fields.title, fields.subtitle, fields.detail, Number(next) || 0, fields.visibility, now());
+  const row = db.prepare('SELECT * FROM profile_favorites WHERE id = ?').get(result.lastInsertRowid);
+  json(res, 201, { favorite: favoriteView(row) });
+}
+
+async function updateFavorite(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT * FROM profile_favorites WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'That favorite is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your favorite.');
+  const body = await readJson(req);
+  const fields = favoriteFields(body, row);
+  db.prepare('UPDATE profile_favorites SET category = ?, title = ?, subtitle = ?, detail = ?, visibility = ? WHERE id = ?')
+    .run(fields.category, fields.title, fields.subtitle, fields.detail, fields.visibility, id);
+  json(res, 200, { favorite: favoriteView(db.prepare('SELECT * FROM profile_favorites WHERE id = ?').get(id)) });
+}
+
+async function deleteFavorite(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT * FROM profile_favorites WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'That favorite is gone.');
+  if (row.user_id !== user.id) throw new HttpError(403, 'That is not your favorite.');
+  db.prepare('DELETE FROM profile_favorites WHERE id = ?').run(id);
+  json(res, 200, { deleted: id });
+}
+
+/** Persist the owner's custom favorites order. Only their own rows move; ids
+ *  that are not theirs (or are unknown/duplicated) are ignored. */
+async function reorderFavorites(req, res, { user }) {
+  const body = await readJson(req);
+  const raw = Array.isArray(body.order) ? body.order : Array.isArray(body.items) ? body.items : [];
+  const owned = new Set(
+    db.prepare('SELECT id FROM profile_favorites WHERE user_id = ?').all(user.id).map((r) => Number(r.id)),
+  );
+  const seen = new Set();
+  const cleaned = [];
+  for (const entry of raw) {
+    const id = toStringId(entry);
+    if (id === null || !owned.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push(id);
+  }
+  db.exec('BEGIN');
+  try {
+    const update = db.prepare('UPDATE profile_favorites SET position = ? WHERE id = ? AND user_id = ?');
+    cleaned.forEach((id, index) => update.run(index, id, user.id));
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    throw error;
+  }
+  json(res, 200, { order: cleaned });
 }
 
 async function createSong(req, res, { user }) {
@@ -5035,6 +5164,10 @@ const routes = [
   ['PATCH', /^\/api\/me$/, true, updateProfile],
   ['PATCH', /^\/api\/me\/username$/, true, changeUsername],
   ['POST', /^\/api\/me\/profile-order$/, true, reorderProfile],
+  ['POST', /^\/api\/me\/favorites$/, true, createFavorite],
+  ['POST', /^\/api\/me\/favorites\/order$/, true, reorderFavorites],
+  ['PATCH', /^\/api\/me\/favorites\/(\d+)$/, true, updateFavorite],
+  ['DELETE', /^\/api\/me\/favorites\/(\d+)$/, true, deleteFavorite],
   ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
   ['DELETE', /^\/api\/me$/, true, deleteAccount],
   ['GET', /^\/api\/users$/, false, searchUsers],
@@ -5132,6 +5265,8 @@ const PARAM_KEYS = {
   addFriend: ['username'],
   removeFriend: ['username'],
   removeFriendById: ['id'],
+  updateFavorite: ['id'],
+  deleteFavorite: ['id'],
   pinChat: ['id'],
   unpinChat: ['id'],
   searchMessages: ['id'],

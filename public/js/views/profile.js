@@ -43,6 +43,8 @@ export async function renderProfile(mount, { username }) {
     clear(content);
     const songs = profile.songs || [];
     content.appendChild(headCard(profile, songs));
+    const favorites = favoritesSection(profile, load);
+    if (favorites) content.appendChild(favorites);
     content.appendChild(await gridSection(profile));
   }
 
@@ -781,6 +783,246 @@ function openSongUpload(reload, replacing = false) {
     box.appendChild(el('div', { class: 'modal-actions' }, cancelBtn, save));
     // Only auto-focus on pointer devices; on phones this pops the keyboard and
     // can push the file pickers off screen.
+    if (window.matchMedia('(pointer: fine)').matches) setTimeout(() => titleInput.focus(), 0);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Profile favorites                                                   */
+/* ------------------------------------------------------------------ */
+
+/* Fixed category order and the icon shown beside each group. */
+const FAVORITE_CATEGORIES = [
+  { key: 'albums', icon: 'music' },
+  { key: 'movies', icon: 'video' },
+  { key: 'books', icon: 'file' },
+  { key: 'games', icon: 'target' },
+  { key: 'artists', icon: 'user' },
+  { key: 'quotes', icon: 'quote' },
+];
+
+const VISIBILITY_KEYS = [
+  ['everyone', 'favorites.visibilityEveryone'],
+  ['friends', 'favorites.visibilityFriends'],
+  ['only_me', 'favorites.visibilityOnlyMe'],
+];
+
+/** The curated list. Visitors see only what the owner shared with them; an
+ *  empty list is hidden entirely (no placeholder clutter on the public view). */
+function favoritesSection(profile, reload) {
+  const favs = Array.isArray(profile.favorites) ? profile.favorites : [];
+  const isMe = !!profile.user.isMe;
+  if (!favs.length && !isMe) return null;
+
+  const section = el('section', { class: 'profile-favorites frame' });
+  section.appendChild(el('div', { class: 'favorites-head' },
+    el('h2', { class: 'grid-title' }, icon('star'), t('favorites.title')),
+    el('span', { class: 'spacer' }),
+    isMe
+      ? el('button', {
+          class: 'btn sm btn-ghost', type: 'button',
+          onClick: () => openFavoriteEditor({ onSaved: reload }),
+        }, icon('plus', 'sm'), t('favorites.add'))
+      : null,
+  ));
+
+  if (!favs.length) {
+    section.appendChild(el('p', { class: 'hint favorites-empty', text: t('favorites.emptyOwn') }));
+    return section;
+  }
+
+  const groups = el('div', { class: 'favorites-groups' });
+  for (const cat of FAVORITE_CATEGORIES) {
+    const items = favs.filter((favorite) => favorite.category === cat.key);
+    if (!items.length && !isMe) continue;
+    const group = el('div', { class: 'favorites-group' });
+    group.appendChild(el('div', { class: 'favorites-group-head' },
+      el('span', { class: 'favorites-group-label' }, icon(cat.icon, 'sm'), t(`favorites.${cat.key}`)),
+      el('span', { class: 'spacer' }),
+      isMe
+        ? el('button', {
+            class: 'icon-btn plain', type: 'button', title: t('favorites.add'),
+            'aria-label': t('favorites.addCategory', { category: t(`favorites.${cat.key}`) }),
+            onClick: () => openFavoriteEditor({ category: cat.key, onSaved: reload }),
+          }, icon('plus', 'sm'))
+        : null,
+    ));
+    if (!items.length) {
+      group.appendChild(el('p', { class: 'hint favorites-group-empty', text: t('favorites.emptyCategory') }));
+    } else {
+      const row = el('div', { class: 'favorites-row' });
+      items.forEach((favorite) => row.appendChild(favoriteCard(favorite, favs, isMe, reload)));
+      group.appendChild(row);
+    }
+    groups.appendChild(group);
+  }
+  section.appendChild(groups);
+  return section;
+}
+
+function favoriteCard(favorite, all, isMe, reload) {
+  const group = FAVORITE_CATEGORIES.find((c) => c.key === favorite.category);
+  const card = el('div', { class: `favorite-card${isMe ? ' owner' : ''} fav-${favorite.category}` });
+
+  card.appendChild(el('div', { class: 'favorite-top' },
+    el('span', { class: 'favorite-cat' }, icon((group || FAVORITE_CATEGORIES[0]).icon, 'sm')),
+    favorite.visibility === 'only_me'
+      ? el('span', { class: 'favorite-badge', title: t('favorites.visibilityOnlyMe') }, icon('lock', 'sm'))
+      : favorite.visibility === 'friends'
+        ? el('span', { class: 'favorite-badge', title: t('favorites.visibilityFriends') }, icon('people', 'sm'))
+        : null,
+  ));
+  card.appendChild(el('span', { class: 'favorite-title', dir: 'auto', text: favorite.title }));
+  if (favorite.subtitle) card.appendChild(el('span', { class: 'favorite-subtitle', dir: 'auto', text: favorite.subtitle }));
+  if (favorite.detail) card.appendChild(el('span', { class: 'favorite-detail', dir: 'auto', text: favorite.detail }));
+
+  if (isMe) {
+    const sameCat = all.filter((f) => f.category === favorite.category);
+    const pos = sameCat.findIndex((f) => f.id === favorite.id);
+    const controls = el('div', { class: 'favorite-controls' },
+      el('button', {
+        class: 'icon-btn plain', type: 'button', title: t('favorites.moveUp'),
+        'aria-label': t('favorites.moveUp'), disabled: pos <= 0,
+        onClick: () => moveFavorite(favorite, all, -1, reload),
+      }, icon('chevronUp', 'sm')),
+      el('button', {
+        class: 'icon-btn plain', type: 'button', title: t('favorites.moveDown'),
+        'aria-label': t('favorites.moveDown'), disabled: pos < 0 || pos >= sameCat.length - 1,
+        onClick: () => moveFavorite(favorite, all, 1, reload),
+      }, icon('chevronDown', 'sm')),
+      el('button', {
+        class: 'icon-btn plain', type: 'button', title: t('action.edit'), 'aria-label': t('favorites.edit'),
+        onClick: () => openFavoriteEditor({ favorite, onSaved: reload }),
+      }, icon('pencil', 'sm')),
+      el('button', {
+        class: 'icon-btn plain danger', type: 'button', title: t('action.delete'), 'aria-label': t('favorites.delete'),
+        onClick: () => removeFavorite(favorite, reload),
+      }, icon('trash', 'sm')),
+    );
+    card.appendChild(controls);
+  }
+  return card;
+}
+
+/** Swap a favorite with its nearest same-category neighbour and persist the
+ *  full visual order. Only the caller's own rows are ever moved. */
+async function moveFavorite(favorite, all, delta, reload) {
+  const sameCat = all.filter((f) => f.category === favorite.category);
+  const pos = sameCat.findIndex((f) => f.id === favorite.id);
+  const target = pos + delta;
+  if (pos < 0 || target < 0 || target >= sameCat.length) return;
+  const full = all.slice();
+  const a = full.findIndex((f) => f.id === sameCat[pos].id);
+  const b = full.findIndex((f) => f.id === sameCat[target].id);
+  [full[a], full[b]] = [full[b], full[a]];
+  try {
+    await api.reorderFavorites(full.map((f) => f.id));
+    reload();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function removeFavorite(favorite, reload) {
+  const ok = await confirmDialog({
+    title: t('favorites.deleteTitle'),
+    message: t('favorites.deleteMessage', { title: favorite.title }),
+    confirmLabel: t('action.delete'),
+    cancelLabel: t('action.cancel'),
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api.deleteFavorite(favorite.id);
+    toast(t('favorites.deleted'), 'success');
+    reload();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function openFavoriteEditor({ favorite = null, category = 'albums', onSaved } = {}) {
+  const isEdit = !!favorite;
+
+  const catSelect = el('select');
+  for (const cat of FAVORITE_CATEGORIES) {
+    const option = el('option', { value: cat.key, text: t(`favorites.${cat.key}`) });
+    if ((favorite ? favorite.category : category) === cat.key) option.selected = true;
+    catSelect.appendChild(option);
+  }
+
+  const titleInput = el('input', {
+    type: 'text', class: 'content-input', dir: 'auto', maxlength: '120',
+    placeholder: t('favorites.titlePlaceholder'), autocomplete: 'off',
+  });
+  titleInput.id = 'favorite-title-input';
+  const subtitleInput = el('input', {
+    type: 'text', class: 'content-input', dir: 'auto', maxlength: '120',
+    placeholder: t('favorites.subtitlePlaceholder'), autocomplete: 'off',
+  });
+  subtitleInput.id = 'favorite-subtitle-input';
+  const detailInput = el('textarea', {
+    class: 'content-input', dir: 'auto', maxlength: '500',
+    placeholder: t('favorites.detailPlaceholder'),
+  });
+  detailInput.id = 'favorite-detail-input';
+  if (favorite) {
+    titleInput.value = favorite.title || '';
+    subtitleInput.value = favorite.subtitle || '';
+    detailInput.value = favorite.detail || '';
+  }
+
+  const visSelect = el('select');
+  for (const [value, key] of VISIBILITY_KEYS) {
+    const option = el('option', { value, text: t(key) });
+    if ((favorite ? favorite.visibility : 'everyone') === value) option.selected = true;
+    visSelect.appendChild(option);
+  }
+
+  const errorBox = el('div');
+
+  openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', { text: t(isEdit ? 'favorites.editTitle' : 'favorites.addTitle') })));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'favorite-title-input', text: t('favorites.titleLabel') }), titleInput));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { text: t('favorites.categoryLabel') }), catSelect));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'favorite-subtitle-input', text: t('favorites.subtitleLabel') }), subtitleInput));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { for: 'favorite-detail-input', text: t('favorites.detailLabel') }), detailInput));
+    box.appendChild(el('div', { class: 'field' },
+      el('label', { text: t('favorites.visibilityLabel') }), visSelect));
+    box.appendChild(el('p', { class: 'hint', text: t('favorites.visibilityHint') }));
+    box.appendChild(errorBox);
+
+    const fail = (message) => errorBox.replaceChildren(el('div', { class: 'form-error', text: message }));
+    const save = el('button', { class: 'btn btn-primary', type: 'button' }, t(isEdit ? 'action.save' : 'favorites.add'));
+    const cancel = el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.cancel'));
+    save.addEventListener('click', async () => {
+      const title = titleInput.value.trim();
+      if (!title) { fail(t('favorites.needTitle')); return; }
+      const payload = {
+        category: catSelect.value,
+        title,
+        subtitle: subtitleInput.value.trim(),
+        detail: detailInput.value.trim(),
+        visibility: visSelect.value,
+      };
+      save.disabled = true;
+      try {
+        if (isEdit) await api.updateFavorite(favorite.id, payload);
+        else await api.createFavorite(payload);
+        toast(t(isEdit ? 'favorites.saved' : 'favorites.added'), 'success');
+        close();
+        onSaved();
+      } catch (error) {
+        fail(error.message);
+        save.disabled = false;
+      }
+    });
+    box.appendChild(el('div', { class: 'modal-actions' }, cancel, save));
     if (window.matchMedia('(pointer: fine)').matches) setTimeout(() => titleInput.focus(), 0);
   });
 }

@@ -2332,7 +2332,9 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 .conv-item .who .name,
 .chat-head .who .name,
 .article-content,
-.article-preview-excerpt {
+.article-preview-excerpt,
+.favorite-subtitle,
+.favorite-detail {
   font-family: var(--font-content);
 }
 
@@ -2354,7 +2356,10 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 .reply-target .name,
 .reply-quote-name,
 .article-content,
-.article-preview-excerpt {
+.article-preview-excerpt,
+.favorite-title,
+.favorite-subtitle,
+.favorite-detail {
   unicode-bidi: plaintext;
   text-align: start;
 }
@@ -4136,3 +4141,52 @@ body.chat-open .messages-layout .bubbles {
 .hashtag-suggest-count { margin-inline-start: auto; color: var(--muted); font-size: .78rem; }
 .hashtag-suggest-hint { display: inline-flex; margin-inline-start: .3rem; color: var(--muted); }
 .hashtag-suggest-hint .pixel-icon { width: .9rem; height: .9rem; }
+
+/* ---------- profile favorites -------------------------------------- */
+
+.profile-favorites { padding: 1rem 1.2rem; margin-bottom: 1.4rem; }
+.profile-favorites .grid-title { margin-bottom: 0; }
+.profile-favorites .grid-title .pixel-icon { width: 1.05rem; height: 1.05rem; color: var(--accent); }
+.favorites-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .8rem; }
+.favorites-head .spacer { flex: 1; }
+.favorites-empty { margin: 0; }
+
+.favorites-groups { display: flex; flex-direction: column; gap: 1rem; }
+.favorites-group-head { display: flex; align-items: center; gap: .45rem; margin-bottom: .5rem; }
+.favorites-group-head .spacer { flex: 1; }
+.favorites-group-label {
+  display: inline-flex; align-items: center; gap: .35rem;
+  font-family: var(--font-pixel); font-weight: 600; font-size: .82rem;
+  color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+}
+.favorites-group-label .pixel-icon { width: .95rem; height: .95rem; color: var(--accent); }
+.favorites-group-empty { margin: 0; }
+
+.favorites-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: .6rem; }
+.favorite-card {
+  position: relative; display: flex; flex-direction: column; gap: .25rem;
+  border: 2px solid var(--line); background: var(--card-2);
+  padding: .6rem .65rem; min-width: 0;
+}
+.favorite-top { display: flex; align-items: center; justify-content: space-between; gap: .4rem; }
+.favorite-cat { color: var(--accent); line-height: 0; }
+.favorite-cat .pixel-icon { width: 1rem; height: 1rem; }
+.favorite-badge { display: inline-flex; color: var(--muted); line-height: 0; }
+.favorite-badge .pixel-icon { width: .85rem; height: .85rem; }
+.favorite-title {
+  font-family: var(--font-pixel); font-weight: 600; font-size: .9rem;
+  line-height: 1.3; overflow-wrap: anywhere;
+}
+.favorite-subtitle { font-size: .76rem; color: var(--muted); overflow-wrap: anywhere; }
+.favorite-detail { font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.favorite-card.fav-quotes .favorite-detail {
+  border-inline-start: 3px solid var(--accent); padding-inline-start: .5rem; font-style: italic;
+}
+.favorite-controls { display: flex; align-items: center; gap: .1rem; margin-top: .2rem; }
+.favorite-controls .icon-btn { width: 1.7rem; height: 1.7rem; }
+.favorite-controls .icon-btn:disabled { opacity: .3; cursor: default; }
+.favorite-controls .danger:hover { color: var(--danger); }
+
+@media (max-width: 520px) {
+  .favorites-row { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+}
