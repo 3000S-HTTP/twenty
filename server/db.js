@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedDatabase } from './seed.js';
+import { parseHashtags } from '../shared/hashtags.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -716,8 +717,62 @@ CREATE TABLE IF NOT EXISTS export_jobs (
   error         TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_export_jobs_user ON export_jobs(user_id, created_at DESC);
+
+-- Hashtags. A tag is recognized from post captions and gets its own discovery
+-- page. 'tag' is the normalized lookup key (see shared/hashtags.js), 'display'
+-- keeps the first spelling seen. Follows are private to each user and never
+-- generate notifications. All additive: existing posts keep working untouched.
+CREATE TABLE IF NOT EXISTS hashtags (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tag          TEXT NOT NULL UNIQUE,
+  display      TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS post_hashtags (
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  hashtag_id INTEGER NOT NULL REFERENCES hashtags(id) ON DELETE CASCADE,
+  PRIMARY KEY (post_id, hashtag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_post_hashtags_tag  ON post_hashtags(hashtag_id, post_id);
+CREATE INDEX IF NOT EXISTS idx_post_hashtags_post ON post_hashtags(post_id);
+
+CREATE TABLE IF NOT EXISTS hashtag_follows (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  hashtag_id INTEGER NOT NULL REFERENCES hashtags(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, hashtag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_hashtag_follows_user ON hashtag_follows(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hashtag_follows_tag  ON hashtag_follows(hashtag_id);
 `);
 
 seedDatabase(db);
+
+/** One-time, idempotent backfill so posts written before hashtags existed still
+ *  appear on their discovery pages. New and edited posts are indexed live; this
+ *  runs at most once (a meta marker records it) and never rewrites post data. */
+function backfillHashtags() {
+  const marker = db.prepare("SELECT value FROM meta WHERE key = 'hashtag_backfill'").get();
+  if (marker) return;
+  const posts = db.prepare("SELECT id, caption FROM posts WHERE caption LIKE '%#%'").all();
+  const stamp = Date.now();
+  const upsert = db.prepare(
+    `INSERT INTO hashtags (tag, display, created_at, last_used_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(tag) DO UPDATE SET last_used_at = excluded.last_used_at`,
+  );
+  const find = db.prepare('SELECT id FROM hashtags WHERE tag = ?');
+  const link = db.prepare('INSERT OR IGNORE INTO post_hashtags (post_id, hashtag_id) VALUES (?, ?)');
+  for (const post of posts) {
+    for (const { tag, display } of parseHashtags(post.caption)) {
+      upsert.run(tag, display, stamp, stamp);
+      const row = find.get(tag);
+      if (row) link.run(post.id, row.id);
+    }
+  }
+  db.prepare("INSERT INTO meta (key, value) VALUES ('hashtag_backfill', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+}
+backfillHashtags();
 
 export const now = () => Date.now();

@@ -71,6 +71,39 @@ function externalLink(url) {
   });
 }
 
+/* Hashtags: `#` plus letters/digits/underscore with at least one letter, so
+ * Latin (including French accents) and Persian both work. The tag is folded
+ * the same way the server folds it, so the link always resolves to the right
+ * discovery page. */
+const HASHTAG_MAX = 50;
+const HASHTAG_TOKEN = /[\p{L}\p{N}_]/u;
+const HASHTAG_RE = /(^|[^\p{L}\p{N}_#])#([\p{L}\p{N}_]+)/gu;
+
+/** The client-side twin of shared/hashtags.js normalizeHashtag(). */
+export function normalizeHashtag(raw) {
+  return String(raw || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\u064A/g, '\u06CC')
+    .replace(/\u0643/g, '\u06A9')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '');
+}
+
+/** A valid tag has at least one letter and is not only digits/underscores. */
+function validHashtagToken(token) {
+  if (!token || token.length > HASHTAG_MAX) return false;
+  return /\p{L}/u.test(token);
+}
+
+function hashtagLink(tag, display) {
+  return el('a', {
+    class: 'hashtag',
+    href: `#/tag/${encodeURIComponent(tag)}`,
+    text: `#${display}`,
+    dir: 'auto',
+  });
+}
+
 /** Build a document fragment of text, mentions and external links.
  *
  *  When `previews` is true each URL gets its own slot: the URL stays visible
@@ -90,6 +123,18 @@ export function renderRichText(text, { previews = false } = {}) {
   while ((m = URL_RE.exec(source))) {
     tokens.push({ type: 'url', start: m.index, end: m.index + m[0].length, url: m[0] });
   }
+  HASHTAG_RE.lastIndex = 0;
+  while ((m = HASHTAG_RE.exec(source))) {
+    const token = m[2];
+    if (!validHashtagToken(token)) continue;
+    tokens.push({
+      type: 'hashtag',
+      start: m.index + m[1].length,
+      end: m.index + m[0].length,
+      tag: normalizeHashtag(token),
+      display: token,
+    });
+  }
   tokens.sort((a, b) => a.start - b.start);
   let cursor = 0;
   for (const token of tokens) {
@@ -97,6 +142,8 @@ export function renderRichText(text, { previews = false } = {}) {
     if (token.start > cursor) fragment.appendChild(document.createTextNode(source.slice(cursor, token.start)));
     if (token.type === 'mention') {
       fragment.appendChild(mentionLink(token.name));
+    } else if (token.type === 'hashtag') {
+      fragment.appendChild(hashtagLink(token.tag, token.display));
     } else {
       fragment.appendChild(urlSlot(token.url, previews));
     }

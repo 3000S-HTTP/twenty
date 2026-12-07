@@ -1,6 +1,7 @@
 import { join, basename } from 'node:path';
 import { writeFileSync, readFileSync, unlinkSync, statSync } from 'node:fs';
 import { buildZip, collectExport } from '../shared/export.js';
+import { parseHashtags, cleanHashtag, normalizeHashtag } from '../shared/hashtags.js';
 import {
   HttpError,
   USERNAME_RE,
@@ -43,7 +44,7 @@ const VIEW_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /* Feed Control. Only these modes exist; anything else falls back to the stored
  * preference, which itself defaults to the classic latest-first feed. */
-const FEED_MODES = new Set(['latest', 'friends', 'media', 'text', 'hidden_reposts']);
+const FEED_MODES = new Set(['latest', 'friends', 'media', 'text', 'hidden_reposts', 'tagged']);
 const TEMP_MUTE_HOURS = new Set([1, 8, 24, 168]);
 
 /* Spoiler covers and collaborative posts / post context. */
@@ -2144,6 +2145,8 @@ function listPosts(req, res, { user, url }) {
   const prefs = feedPrefs(viewer);
   const paramMode = url.searchParams.get('mode');
   const mode = FEED_MODES.has(paramMode) ? paramMode : prefs.mode;
+  // An optional single-tag scope, so a tag page can stream the same feed.
+  const tagFilter = cleanHashtag(url.searchParams.get('hashtag'));
   const repostsParam = url.searchParams.get('reposts');
   const showReposts = (repostsParam === null ? prefs.showReposts : (repostsParam !== '0' && repostsParam !== 'false'))
     && mode !== 'hidden_reposts';
@@ -2188,6 +2191,11 @@ function listPosts(req, res, { user, url }) {
   }
   if (mode === 'media') postClauses.push("p.image <> ''");
   if (mode === 'text') postClauses.push("p.image = ''");
+  if (mode === 'tagged') postClauses.push('EXISTS (SELECT 1 FROM post_hashtags ph WHERE ph.post_id = p.id)');
+  if (tagFilter) {
+    postClauses.push('EXISTS (SELECT 1 FROM post_hashtags ph JOIN hashtags th ON th.id = ph.hashtag_id WHERE ph.post_id = p.id AND th.tag = ?)');
+    postParams.push(tagFilter);
+  }
   if (pinnedId) {
     // The pin is returned once at the top of the first page, so keep it out of
     // its chronological slot (and out of every later page) to avoid a duplicate.
@@ -2222,6 +2230,11 @@ function listPosts(req, res, { user, url }) {
   }
   if (mode === 'media') repostClauses.push("p.image <> ''");
   if (mode === 'text') repostClauses.push("p.image = ''");
+  if (mode === 'tagged') repostClauses.push('EXISTS (SELECT 1 FROM post_hashtags ph WHERE ph.post_id = p.id)');
+  if (tagFilter) {
+    repostClauses.push('EXISTS (SELECT 1 FROM post_hashtags ph JOIN hashtags th ON th.id = ph.hashtag_id WHERE ph.post_id = p.id AND th.tag = ?)');
+    repostParams.push(tagFilter);
+  }
   const repostCursor = cursorSql('r');
   if (repostCursor) { repostClauses.push(repostCursor); repostParams.push(...cursorParams); }
   const repostWhere = repostClauses.length ? `WHERE ${repostClauses.join(' AND ')}` : '';
@@ -2578,6 +2591,7 @@ async function createPost(req, res, { user }) {
       .run(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, previewDisabled ? 1 : 0, createdAt);
     id = Number(result.lastInsertRowid);
     syncMentions('post_mentions', 'post_id', id, caption, user.id, { postId: id });
+    syncPostHashtags(id, caption);
     const insertMedia = db.prepare(
       'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
@@ -2633,10 +2647,240 @@ function deletePost(req, res, { user, params }) {
   const media = db.prepare('SELECT image FROM post_media WHERE post_id = ?').all(id);
   db.prepare('DELETE FROM polls WHERE post_id = ?').run(id);
   db.prepare('DELETE FROM posts WHERE id = ?').run(id);
+  pruneHashtags();
   clearHomePin(id);
   const keys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
   for (const key of keys) removeUpload(key);
   json(res, 200, { ok: true });
+}
+
+/* ------------------------------------------------------------------ */
+/* Hashtags                                                            */
+/* ------------------------------------------------------------------ */
+
+/** Insert or refresh a tag, returning its id. `display` is kept from the first
+ *  time the tag was seen so a tag's spelling stays stable across posts. */
+function upsertHashtag(tag, display, stamp) {
+  db.prepare(
+    `INSERT INTO hashtags (tag, display, created_at, last_used_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(tag) DO UPDATE SET last_used_at = excluded.last_used_at`,
+  ).run(tag, display || tag, stamp, stamp);
+  const row = db.prepare('SELECT id FROM hashtags WHERE tag = ?').get(tag);
+  return row ? row.id : null;
+}
+
+/** Replace a post's tag links to match its caption. Idempotent: re-running with
+ *  the same text leaves the same rows, so edits never duplicate tags. */
+function syncPostHashtags(postId, caption) {
+  const stamp = now();
+  const found = parseHashtags(caption);
+  db.prepare('DELETE FROM post_hashtags WHERE post_id = ?').run(postId);
+  for (const { tag, display } of found) {
+    const id = upsertHashtag(tag, display, stamp);
+    if (id) db.prepare('INSERT OR IGNORE INTO post_hashtags (post_id, hashtag_id) VALUES (?, ?)').run(postId, id);
+  }
+}
+
+/** Drop tags no post uses and nobody follows, so the tag table stays tidy
+ *  without ever removing a tag someone still follows. */
+function pruneHashtags() {
+  db.prepare(
+    `DELETE FROM hashtags
+      WHERE id NOT IN (SELECT hashtag_id FROM post_hashtags)
+        AND id NOT IN (SELECT hashtag_id FROM hashtag_follows)`,
+  ).run();
+}
+
+/** A stored tag row by its normalized key. */
+function hashtagByTag(tag) {
+  return db.prepare('SELECT * FROM hashtags WHERE tag = ?').get(tag);
+}
+
+/** The count of posts carrying a tag that this viewer is allowed to see. */
+function hashtagPostCount(hashtagId, viewer) {
+  const clauses = ['ph.hashtag_id = ?'];
+  const params = [hashtagId];
+  clauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  if (viewer) {
+    clauses.push(mutedAuthorClause('p.user_id'));
+    params.push(viewer, now());
+  }
+  const row = db
+    .prepare(`SELECT COUNT(*) AS n FROM post_hashtags ph JOIN posts p ON p.id = ph.post_id WHERE ${clauses.join(' AND ')}`)
+    .get(...params);
+  return Number(row && row.n) || 0;
+}
+
+function viewerFollowsHashtag(userId, hashtagId) {
+  if (!userId) return false;
+  return !!db.prepare('SELECT 1 AS x FROM hashtag_follows WHERE user_id = ? AND hashtag_id = ?').get(userId, hashtagId);
+}
+
+function hashtagView(row, viewer) {
+  const followRow = db.prepare('SELECT COUNT(*) AS n FROM hashtag_follows WHERE hashtag_id = ?').get(row.id);
+  return {
+    tag: row.tag,
+    display: row.display || row.tag,
+    postCount: row.post_count !== undefined ? Number(row.post_count) : hashtagPostCount(row.id, viewer),
+    followCount: Number(followRow && followRow.n) || 0,
+    following: viewerFollowsHashtag(viewer, row.id),
+  };
+}
+
+/** Real trending: rank by distinct posts in the last two weeks, then by total
+ *  posts, then by most recently used. Only tags with at least one visible post
+ *  are ever returned, so nothing is invented. */
+function trendingHashtags(viewer, limit) {
+  const stamp = now();
+  const recent = stamp - 14 * 24 * 60 * 60 * 1000;
+  const clauses = ['1 = 1'];
+  // The SELECT's placeholder comes first in the statement, so bind it first.
+  const params = [recent];
+  clauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  if (viewer) {
+    clauses.push(mutedAuthorClause('p.user_id'));
+    params.push(viewer, stamp);
+  }
+  const rows = db
+    .prepare(
+      `SELECT h.id, h.tag, h.display, COUNT(DISTINCT p.id) AS post_count,
+              COUNT(DISTINCT CASE WHEN p.created_at >= ? THEN p.id END) AS recent_count,
+              MAX(p.created_at) AS last_post_at
+         FROM hashtags h
+         JOIN post_hashtags ph ON ph.hashtag_id = h.id
+         JOIN posts p ON p.id = ph.post_id
+        WHERE ${clauses.join(' AND ')}
+        GROUP BY h.id
+        HAVING post_count > 0
+        ORDER BY recent_count DESC, post_count DESC, last_post_at DESC, h.tag ASC
+        LIMIT ?`,
+    )
+    .all(...params, limit);
+  return rows;
+}
+
+function listTrendingHashtags(_req, res, { user, url }) {
+  const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
+  const viewer = user ? user.id : null;
+  const rows = trendingHashtags(viewer, limit);
+  json(res, 200, {
+    hashtags: rows.map((row) => ({
+      tag: row.tag,
+      display: row.display || row.tag,
+      postCount: Number(row.post_count) || 0,
+      following: viewerFollowsHashtag(viewer, row.id),
+    })),
+  });
+}
+
+/** Type-ahead for the composer and the discovery search box. Matches the
+ *  normalized tag by prefix; empty query returns trending. */
+function searchHashtags(_req, res, { user, url }) {
+  const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 8));
+  const viewer = user ? user.id : null;
+  const raw = url.searchParams.get('q');
+  const query = cleanHashtag(raw) || normalizeHashtag(String(raw || '').replace(/^#/, '').trim());
+  if (!query) {
+    const rows = trendingHashtags(viewer, limit);
+    json(res, 200, { query: '', hashtags: rows.map((row) => ({ tag: row.tag, display: row.display || row.tag, postCount: Number(row.post_count) || 0, following: viewerFollowsHashtag(viewer, row.id) })) });
+    return;
+  }
+  const rows = db
+    .prepare(
+      `SELECT h.id, h.tag, h.display,
+              (SELECT COUNT(*) FROM post_hashtags ph WHERE ph.hashtag_id = h.id) AS post_count
+         FROM hashtags h
+        WHERE h.tag LIKE ? ESCAPE '\\'
+        ORDER BY post_count DESC, h.last_used_at DESC, h.tag ASC
+        LIMIT ?`,
+    )
+    .all(`${query.replace(/[%_\\]/g, '\\$&')}%`, limit);
+  json(res, 200, {
+    query,
+    hashtags: rows.map((row) => ({ tag: row.tag, display: row.display || row.tag, postCount: Number(row.post_count) || 0, following: viewerFollowsHashtag(viewer, row.id) })),
+  });
+}
+
+/** The discovery page for one tag: its info plus its authorized posts, newest
+ *  first with the same cursor contract as the feed. */
+function getHashtag(req, res, { user, params, url }) {
+  const viewer = user ? user.id : null;
+  const tag = cleanHashtag(decodeURIComponent(String(params.tag || '')));
+  if (!tag) throw new HttpError(404, 'That hashtag is not valid.');
+  const row = hashtagByTag(tag);
+  if (!row) throw new HttpError(404, 'No posts use that hashtag yet.');
+  const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
+  const rawBefore = String(url.searchParams.get('before') || '').trim();
+  let cursorAt = null;
+  let cursorId = null;
+  if (rawBefore.includes(':')) {
+    const [at, id] = rawBefore.split(':');
+    cursorAt = Number(at) || 0;
+    cursorId = Number(id) || 0;
+  } else if (rawBefore) {
+    cursorId = Number(rawBefore) || 0;
+  }
+  const clauses = ['ph.hashtag_id = ?'];
+  const paramsList = [viewer, viewer, row.id];
+  clauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  if (viewer) {
+    clauses.push(mutedAuthorClause('p.user_id'));
+    paramsList.push(viewer, now());
+  }
+  if (cursorAt !== null) {
+    clauses.push('(p.created_at < ? OR (p.created_at = ? AND p.id < ?))');
+    paramsList.push(cursorAt, cursorAt, cursorId);
+  } else if (cursorId !== null) {
+    clauses.push('p.id < ?');
+    paramsList.push(cursorId);
+  }
+  const rows = db
+    .prepare(
+      `${POST_SELECT} JOIN post_hashtags ph ON ph.post_id = p.id
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
+    )
+    .all(...paramsList, limit);
+  const items = rows.map((postRow) => postView(postRow));
+  const last = items[items.length - 1];
+  const nextBefore = items.length === limit && last ? `${last.createdAt}:${last.id}` : null;
+  json(res, 200, { hashtag: hashtagView(row, viewer), posts: items, nextBefore });
+}
+
+function followHashtag(req, res, { user, params }) {
+  const tag = cleanHashtag(decodeURIComponent(String(params.tag || '')));
+  if (!tag) throw new HttpError(404, 'That hashtag is not valid.');
+  const row = hashtagByTag(tag);
+  if (!row) throw new HttpError(404, 'No posts use that hashtag yet.');
+  db.prepare('INSERT OR IGNORE INTO hashtag_follows (user_id, hashtag_id, created_at) VALUES (?, ?, ?)')
+    .run(user.id, row.id, now());
+  json(res, 200, { following: true, hashtag: hashtagView(row, user.id) });
+}
+
+function unfollowHashtag(req, res, { user, params }) {
+  const tag = cleanHashtag(decodeURIComponent(String(params.tag || '')));
+  if (!tag) throw new HttpError(404, 'That hashtag is not valid.');
+  const row = hashtagByTag(tag);
+  if (!row) throw new HttpError(404, 'No posts use that hashtag yet.');
+  db.prepare('DELETE FROM hashtag_follows WHERE user_id = ? AND hashtag_id = ?').run(user.id, row.id);
+  pruneHashtags();
+  json(res, 200, { following: false, hashtag: hashtagView(hashtagByTag(tag), user.id) });
+}
+
+/** Tags the viewer follows, newest follow first. */
+function listFollowedHashtags(_req, res, { user }) {
+  const rows = db
+    .prepare(
+      `SELECT h.id, h.tag, h.display,
+              (SELECT COUNT(*) FROM post_hashtags ph WHERE ph.hashtag_id = h.id) AS post_count
+         FROM hashtag_follows f JOIN hashtags h ON h.id = f.hashtag_id
+        WHERE f.user_id = ?
+        ORDER BY f.created_at DESC, h.tag ASC`,
+    )
+    .all(user.id);
+  json(res, 200, {
+    hashtags: rows.map((row) => ({ tag: row.tag, display: row.display || row.tag, postCount: Number(row.post_count) || 0, following: true })),
+  });
 }
 
 /** Reversible profile visibility: hide/show one of the owner's posts from their
@@ -2827,6 +3071,7 @@ async function updatePost(req, res, { user, params }) {
   db.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, preview_disabled = ? WHERE id = ?')
     .run(image, width, height, imageCrop, coverMediaId, coverCrop, caption, previewDisabled ? 1 : 0, id);
   syncMentions('post_mentions', 'post_id', id, caption, user.id, { postId: id });
+  syncPostHashtags(id, caption);
 
   if (replaced) {
     const oldKeys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
@@ -4822,6 +5067,12 @@ const routes = [
   ['GET', /^\/api\/me\/feed-prefs$/, true, getFeedPrefs],
   ['PUT', /^\/api\/me\/feed-prefs$/, true, setFeedPrefs],
   ['DELETE', /^\/api\/me\/feed-prefs$/, true, resetFeedPrefs],
+  ['GET', /^\/api\/hashtags\/trending$/, false, listTrendingHashtags],
+  ['GET', /^\/api\/hashtags\/search$/, false, searchHashtags],
+  ['GET', /^\/api\/me\/hashtag-follows$/, true, listFollowedHashtags],
+  ['GET', /^\/api\/hashtags\/([^/]+)$/, false, getHashtag],
+  ['POST', /^\/api\/hashtags\/([^/]+)\/follow$/, true, followHashtag],
+  ['DELETE', /^\/api\/hashtags\/([^/]+)\/follow$/, true, unfollowHashtag],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
   ['POST', /^\/api\/notifications\/(\d+)\/read$/, true, markNotificationRead],
@@ -4890,6 +5141,9 @@ const PARAM_KEYS = {
   removeCollaborator: ['id', 'username'],
   getExport: ['id'],
   downloadExport: ['id'],
+  getHashtag: ['tag'],
+  followHashtag: ['tag'],
+  unfollowHashtag: ['tag'],
 };
 
 /** Main API entry point. Returns true when the request was handled. */

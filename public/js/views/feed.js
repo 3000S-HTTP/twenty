@@ -13,6 +13,7 @@ const MODES = [
   { id: 'friends', label: 'feed.modeFriends', icon: 'people' },
   { id: 'media', label: 'feed.modeMedia', icon: 'image' },
   { id: 'text', label: 'feed.modeText', icon: 'chat' },
+  { id: 'tagged', label: 'feed.modeTagged', icon: 'hash' },
   { id: 'hidden_reposts', label: 'feed.modeNoReposts', icon: 'repost' },
 ];
 
@@ -32,6 +33,10 @@ export async function renderFeed(mount) {
   wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.6rem' } },
     el('h1', { class: 'page-title' }, icon('home'), t('nav.home')),
     el('div', { class: 'row' },
+      el('button', {
+        class: 'icon-btn', type: 'button', 'aria-label': t('hashtag.title'), title: t('hashtag.title'),
+        onClick: () => navigate('/tag'),
+      }, icon('hash')),
       settingsBtn,
       el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
         icon('plus', 'sm'), t('profile.newPost')),
@@ -91,6 +96,7 @@ export async function renderFeed(mount) {
       friends: ['people', 'feed.emptyFriends'],
       media: ['image', 'feed.emptyMedia'],
       text: ['chat', 'feed.emptyText'],
+      tagged: ['hash', 'feed.emptyTagged'],
       hidden_reposts: ['repost', 'feed.emptyNoReposts'],
       latest: ['image', 'feed.nothing'],
     };

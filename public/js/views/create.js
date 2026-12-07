@@ -8,6 +8,7 @@ import { applyCrop } from '../crop.js';
 import { buildPollComposer } from '../poll.js';
 import { openMultiUserPicker } from '../components.js';
 import { createUploadManager } from '../upload-manager.js';
+import { hashtagSuggest } from '../hashtag-suggest.js';
 import { formatBytes } from '../media.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
@@ -74,6 +75,7 @@ export async function renderCreate(mount) {
   });
 
   const caption = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '500', placeholder: t('create.captionPlaceholder') });
+  const captionSuggest = hashtagSuggest(caption);
   let previewDisabled = false;
   const photoPreviewToggle = el('input', { type: 'checkbox', id: 'photo-preview-toggle' });
   const photoPreviewLabel = el('label', { class: 'hint preview-toggle', for: 'photo-preview-toggle' },
@@ -112,6 +114,7 @@ export async function renderCreate(mount) {
 
   /* ---- note mode ---- */
   const noteInput = el('textarea', { class: 'note-input content-input', dir: 'auto', maxlength: '280', placeholder: t('create.notePlaceholder') });
+  const noteSuggest = hashtagSuggest(noteInput);
   const notePreviewToggle = el('input', { type: 'checkbox', id: 'note-preview-toggle' });
   const notePreviewLabel = el('label', { class: 'hint preview-toggle', for: 'note-preview-toggle' },
     notePreviewToggle, el('span', { text: t('create.disablePreview') }));
@@ -351,6 +354,7 @@ export async function renderCreate(mount) {
       el('div', { class: 'field mt' },
         el('label', { text: t('create.caption') }),
         caption,
+        captionSuggest,
         photoPreviewLabel,
       ),
       extrasPanel(),
@@ -653,6 +657,7 @@ export async function renderCreate(mount) {
       el('div', { class: 'field' },
         el('label', { text: t('create.note') }),
         noteInput,
+        noteSuggest,
         noteCount,
         notePreviewLabel,
       ),

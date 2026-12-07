@@ -601,6 +601,35 @@ CREATE TABLE IF NOT EXISTS export_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_export_jobs_user ON export_jobs(user_id, created_at DESC);
 
+-- Hashtags. A tag is recognized from post captions and gets its own discovery
+-- page. `tag` is the normalized lookup key (see shared/hashtags.js), `display`
+-- keeps the first spelling seen. Follows are private to each user and never
+-- generate notifications. All additive: existing posts keep working untouched.
+CREATE TABLE IF NOT EXISTS hashtags (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tag          TEXT NOT NULL UNIQUE,
+  display      TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS post_hashtags (
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  hashtag_id INTEGER NOT NULL REFERENCES hashtags(id) ON DELETE CASCADE,
+  PRIMARY KEY (post_id, hashtag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_post_hashtags_tag  ON post_hashtags(hashtag_id, post_id);
+CREATE INDEX IF NOT EXISTS idx_post_hashtags_post ON post_hashtags(post_id);
+
+CREATE TABLE IF NOT EXISTS hashtag_follows (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  hashtag_id INTEGER NOT NULL REFERENCES hashtags(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, hashtag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_hashtag_follows_user ON hashtag_follows(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hashtag_follows_tag  ON hashtag_follows(hashtag_id);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

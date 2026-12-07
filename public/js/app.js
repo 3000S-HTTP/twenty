@@ -18,6 +18,7 @@ import { renderFriends } from './views/friends.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
 import { renderDeactivated } from './views/deactivated.js';
+import { renderHashtag } from './views/hashtag.js';
 import { APP_VERSION, openWhatsNew } from './whats-new.js';
 
 const app = document.getElementById('app');
@@ -231,6 +232,7 @@ async function route() {
     if (first === 'u') return await renderProfile(main, { username: decodeURIComponent(second || state.user.username) });
     if (first === 'profile') return await renderProfile(main, { username: state.user.username });
     if (first === 'p') return await renderPost(main, { id: second });
+    if (first === 'tag') return await renderHashtag(main, { tag: second ? decodeURIComponent(second) : null });
     return renderNotFound(main);
   } catch (error) {
     console.error(error);

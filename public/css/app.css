@@ -3948,3 +3948,81 @@ body.chat-open .messages-layout .bubbles {
 
 /* The hidden attribute must always win over author display rules. */
 [hidden] { display: none !important; }
+
+
+/* ---------- Hashtags ----------------------------------------------------- */
+
+/* An inline tag inside a caption, comment or message. Colored like a link,
+   underlined only on hover/focus so dense captions stay readable. */
+.hashtag {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  unicode-bidi: plaintext;
+}
+.hashtag:hover,
+.hashtag:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---- discovery + tag page ---- */
+.hashtag-section { margin-top: 1.2rem; }
+.hashtag-section .section-title {
+  display: flex; align-items: center; gap: .4rem;
+  font-size: 1rem; margin-bottom: .6rem;
+}
+.hashtag-section .section-title .pixel-icon { width: 1.1rem; height: 1.1rem; color: var(--accent); }
+
+.hashtag-list { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.hashtag-chip {
+  display: inline-flex; align-items: center; gap: .5rem;
+  max-width: 100%; padding: .4rem .6rem; min-height: 2.4rem;
+  background: var(--card); color: var(--ink);
+  border: var(--bw) solid var(--line); border-radius: var(--radius);
+  text-decoration: none; cursor: pointer;
+}
+.hashtag-chip:hover { border-color: var(--accent); }
+.hashtag-chip-tag { font-family: var(--font-pixel); font-weight: 600; overflow-wrap: anywhere; }
+.hashtag-chip-count { color: var(--muted); font-size: .8rem; }
+.hashtag-chip .hashtag-follow { margin-inline-start: .2rem; }
+
+.hashtag-search { position: relative; margin: .5rem 0 .2rem; }
+.hashtag-search-row {
+  display: flex; align-items: center; gap: .5rem;
+  padding: .45rem .6rem; color: var(--muted);
+  background: var(--card); border: var(--bw) solid var(--line); border-radius: var(--radius);
+}
+.hashtag-search-row input {
+  flex: 1; min-width: 0; border: 0; background: none;
+  color: var(--ink); font: inherit;
+}
+.hashtag-search-row input:focus { outline: none; }
+.hashtag-results { margin-top: .6rem; }
+.hashtag-results[hidden] { display: none; }
+
+.hashtag-header { padding: 1rem 1.1rem; display: flex; align-items: center; }
+.hashtag-header-body {
+  display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; width: 100%;
+}
+.hashtag-header-tag { font-family: var(--font-display); font-size: 1.5rem; overflow-wrap: anywhere; }
+.hashtag-header-stats { color: var(--muted); font-size: .85rem; }
+
+/* ---- composer type-ahead ---- */
+.hashtag-suggest {
+  display: flex; flex-direction: column;
+  margin-top: .35rem; overflow: hidden;
+  background: var(--card); border: var(--bw) solid var(--line); border-radius: var(--radius);
+}
+.hashtag-suggest[hidden] { display: none; }
+.hashtag-suggest-row {
+  display: flex; align-items: center; gap: .5rem; width: 100%;
+  padding: .45rem .6rem; border: 0; background: none; cursor: pointer;
+  color: var(--ink); font: inherit; text-align: start;
+}
+.hashtag-suggest-row:hover,
+.hashtag-suggest-row.is-active { background: var(--card-2); }
+.hashtag-suggest-tag { font-family: var(--font-pixel); font-weight: 600; overflow-wrap: anywhere; }
+.hashtag-suggest-count { margin-inline-start: auto; color: var(--muted); font-size: .78rem; }
+.hashtag-suggest-hint { display: inline-flex; margin-inline-start: .3rem; color: var(--muted); }
+.hashtag-suggest-hint .pixel-icon { width: .9rem; height: .9rem; }
