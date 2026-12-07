@@ -458,6 +458,77 @@ export function renderSettings(mount) {
       }
     })();
 
+    /* ---- download your data ---- */
+    {
+      const status = el('p', { class: 'hint', role: 'status', 'aria-live': 'polite', text: t('export.hint') });
+      const requestBtn = el('button', { class: 'btn', type: 'button' }, icon('download', 'sm'), t('export.request'));
+      const downloadBtn = el('button', { class: 'btn btn-primary', type: 'button', hidden: true },
+        icon('download', 'sm'), t('export.download'));
+      let current = null;
+
+      const paint = (job) => {
+        current = job;
+        downloadBtn.hidden = !job || job.status !== 'ready';
+        if (!job) return;
+        if (job.status === 'ready') {
+          const when = new Date(job.expiresAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+          status.textContent = t('export.ready', { time: when });
+          downloadBtn.disabled = false;
+        } else if (job.status === 'expired') {
+          status.textContent = t('export.expired');
+          downloadBtn.hidden = true;
+        } else if (job.status === 'failed') {
+          status.textContent = t('export.failed');
+          downloadBtn.hidden = true;
+        } else {
+          status.textContent = t('export.working');
+          downloadBtn.hidden = true;
+        }
+      };
+
+      requestBtn.addEventListener('click', async () => {
+        requestBtn.disabled = true;
+        downloadBtn.hidden = true;
+        status.textContent = t('export.working');
+        try {
+          const { export: job } = await api.requestExport();
+          paint(job);
+          toast(t('export.readyToast'), 'success');
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          requestBtn.disabled = false;
+        }
+      });
+
+      downloadBtn.addEventListener('click', async () => {
+        if (!current) return;
+        downloadBtn.disabled = true;
+        try {
+          const { blob, filename } = await api.exportDownload(current.id);
+          const link = document.createElement('a');
+          const url = URL.createObjectURL(blob);
+          link.href = url;
+          link.download = filename;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          toast(t('export.downloaded'), 'success');
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          downloadBtn.disabled = false;
+        }
+      });
+
+      body.appendChild(card('download', 'export.title', [
+        status,
+        el('p', { class: 'hint', text: t('export.privacy') }),
+        el('div', { class: 'row' }, el('div', { class: 'spacer' }), requestBtn, downloadBtn),
+      ]));
+    }
+
     /* ---- temporarily deactivate (reversible, not deletion) ---- */
     if (!user.isCreator) {
       const password = el('input', { type: 'password', autocomplete: 'current-password', placeholder: t('deactivate.password') });

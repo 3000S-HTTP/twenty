@@ -3644,3 +3644,45 @@ Object.assign(fr, {
   'deactivate.reactivateFailed': 'Impossible de réactiver. Réessayez.',
   'deactivate.logout': 'Se déconnecter',
 });
+/* ---- Data export ----------------------------------------------------- */
+Object.assign(en, {
+  'export.title': 'Download your data',
+  'export.hint': 'Create a ZIP archive of your own posts, comments, reactions, friendships, messages you sent, saved items and media. Links expire after 15 minutes.',
+  'export.privacy': 'Only you can download it. It never includes your password, login tokens, push secrets, or other people\u2019s private data.',
+  'export.request': 'Create archive',
+  'export.download': 'Download ZIP',
+  'export.working': 'Preparing your archive\u2026',
+  'export.ready': 'Your archive is ready. The link is valid until {time}.',
+  'export.readyToast': 'Archive ready to download.',
+  'export.downloaded': 'Download started.',
+  'export.expired': 'That link expired. Create a fresh archive.',
+  'export.failed': 'The archive could not be prepared. Try again.',
+});
+
+Object.assign(fa, {
+  'export.title': 'دانلود داده\u200cهایت',
+  'export.hint': 'یک فایل ZIP از پست\u200cها، نظرها، واکنش\u200cها، دوستی\u200cها، پیام\u200cهای ارسالی، آیتم\u200cهای ذخیره\u200cشده و رسانه\u200cهای خودت بساز. لینک بعد از ۱۵ دقیقه منقضی می\u200cشود.',
+  'export.privacy': 'فقط خودت می\u200cتوانی دانلودش کنی. گذرواژه، توکن ورود، کلیدهای اعلان و داده\u200cهای خصوصی دیگران هرگز در آن نیست.',
+  'export.request': 'ساخت آرشیو',
+  'export.download': 'دانلود ZIP',
+  'export.working': 'در حال آماده\u200cسازی آرشیو\u2026',
+  'export.ready': 'آرشیو آماده است. لینک تا {time} معتبر است.',
+  'export.readyToast': 'آرشیو برای دانلود آماده است.',
+  'export.downloaded': 'دانلود شروع شد.',
+  'export.expired': 'این لینک منقضی شد. آرشیو تازه بساز.',
+  'export.failed': 'آرشیو آماده نشد. دوباره تلاش کن.',
+});
+
+Object.assign(fr, {
+  'export.title': 'Télécharger vos données',
+  'export.hint': 'Créez une archive ZIP de vos publications, commentaires, réactions, amitiés, messages envoyés, éléments enregistrés et médias. Les liens expirent après 15 minutes.',
+  'export.privacy': 'Vous seul pouvez la télécharger. Elle ne contient jamais votre mot de passe, vos jetons de connexion, vos secrets de notification ni les données privées d\u2019autrui.',
+  'export.request': 'Créer l\u2019archive',
+  'export.download': 'Télécharger le ZIP',
+  'export.working': 'Préparation de votre archive\u2026',
+  'export.ready': 'Votre archive est prête. Le lien est valable jusqu\u2019à {time}.',
+  'export.readyToast': 'Archive prête à télécharger.',
+  'export.downloaded': 'Téléchargement lancé.',
+  'export.expired': 'Ce lien a expiré. Créez une nouvelle archive.',
+  'export.failed': 'L\u2019archive n\u2019a pas pu être préparée. Réessayez.',
+});

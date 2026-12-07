@@ -585,6 +585,22 @@ CREATE TABLE IF NOT EXISTS release_views (
   PRIMARY KEY (user_id, version)
 );
 
+-- Owner-only data export jobs. Only metadata is stored; the ZIP is rebuilt
+-- from the owner's rows on download, so an export can never leak stale copies
+-- of data that was deleted afterwards.
+CREATE TABLE IF NOT EXISTS export_jobs (
+  id            TEXT PRIMARY KEY,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status        TEXT NOT NULL DEFAULT 'ready',
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL,
+  size_bytes    INTEGER NOT NULL DEFAULT 0,
+  entry_count   INTEGER NOT NULL DEFAULT 0,
+  downloaded_at INTEGER,
+  error         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_export_jobs_user ON export_jobs(user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

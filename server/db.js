@@ -703,6 +703,19 @@ CREATE TABLE IF NOT EXISTS pinned_comments (
   PRIMARY KEY (post_id, comment_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pinned_comments_post ON pinned_comments(post_id, created_at);
+
+CREATE TABLE IF NOT EXISTS export_jobs (
+  id            TEXT PRIMARY KEY,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status        TEXT NOT NULL DEFAULT 'ready',
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER NOT NULL,
+  size_bytes    INTEGER NOT NULL DEFAULT 0,
+  entry_count   INTEGER NOT NULL DEFAULT 0,
+  downloaded_at INTEGER,
+  error         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_export_jobs_user ON export_jobs(user_id, created_at DESC);
 `);
 
 seedDatabase(db);

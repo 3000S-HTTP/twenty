@@ -90,6 +90,25 @@ export const api = {
   deleteAccount: (data) => request('DELETE', '/api/me', data),
   deactivateAccount: (password) => request('POST', '/api/me/deactivate', { password }),
   reactivateAccount: () => request('POST', '/api/me/reactivate'),
+  requestExport: () => request('POST', '/api/me/exports'),
+  exportStatus: (id) => request('GET', `/api/me/exports/${id}`),
+  exportDownload: async (id) => {
+    let response;
+    try {
+      response = await fetch(`/api/me/exports/${id}/download`, { credentials: 'same-origin' });
+    } catch {
+      throw new ApiError('You appear to be offline.', 0);
+    }
+    if (!response.ok) {
+      let data = {};
+      try { data = await response.json(); } catch { data = {}; }
+      throw new ApiError(localizeError(data.error || 'Something went wrong.'), response.status);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('content-disposition') || '';
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return { blob, filename: match ? match[1] : 'twenty-export.zip' };
+  },
 
   searchUsers: (q) => request('GET', `/api/users${qs({ q })}`),
   profile: (username) => request('GET', `/api/users/${encodeURIComponent(username)}`),

@@ -1,5 +1,6 @@
 import { join, basename } from 'node:path';
-import { writeFileSync, unlinkSync, statSync } from 'node:fs';
+import { writeFileSync, readFileSync, unlinkSync, statSync } from 'node:fs';
+import { buildZip, collectExport } from '../shared/export.js';
 import {
   HttpError,
   USERNAME_RE,
@@ -1108,6 +1109,114 @@ async function deactivateAccount(req, res, { user }) {
 function reactivateAccount(_req, res, { user }) {
   db.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').run(user.id);
   json(res, 200, { ok: true, user: publicUser(userRow(user.id), user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Owner-only data export                                              */
+/* ------------------------------------------------------------------ */
+
+const EXPORT_TTL = 15 * 60 * 1000; // download links are short-lived
+const MAX_EXPORT_BYTES = 60 * 1024 * 1024;
+
+const exportRows = (sql, params = []) => db.prepare(sql).all(...params);
+
+/** Read one of the requesting user's uploads from the dev uploads folder. */
+function exportBlob(key) {
+  try {
+    const file = join(UPLOAD_DIR, basename(key));
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > MAX_EXPORT_BYTES) return null;
+    return new Uint8Array(readFileSync(file));
+  } catch {
+    return null;
+  }
+}
+
+function exportView(row) {
+  return {
+    id: row.id,
+    status: row.status,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    sizeBytes: row.size_bytes || 0,
+    entryCount: row.entry_count || 0,
+    downloadedAt: row.downloaded_at || null,
+    error: row.error || '',
+  };
+}
+
+function createExport(_req, res, { user }) {
+  const stamp = now();
+  // Lazy housekeeping: expire mistakes and drop very old job rows. The export
+  // data itself is never stored, so there is nothing else to clean up.
+  db.prepare(
+    "UPDATE export_jobs SET status = 'expired' WHERE user_id = ? AND status IN ('ready', 'failed') AND expires_at <= ?",
+  ).run(user.id, stamp);
+  db.prepare('DELETE FROM export_jobs WHERE user_id = ? AND created_at < ?').run(
+    user.id,
+    stamp - 7 * 24 * 60 * 60 * 1000,
+  );
+  const id = randomToken(24);
+  const expiresAt = stamp + EXPORT_TTL;
+  db.prepare(
+    'INSERT INTO export_jobs (id, user_id, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+  ).run(id, user.id, 'ready', stamp, expiresAt);
+  json(res, 201, {
+    export: exportView({
+      id, status: 'ready', created_at: stamp, expires_at: expiresAt, size_bytes: 0,
+      entry_count: 0, downloaded_at: null, error: '',
+    }),
+  });
+}
+
+function getExport(_req, res, { user, params }) {
+  const row = db.prepare('SELECT * FROM export_jobs WHERE id = ? AND user_id = ?').get(params.id, user.id);
+  if (!row) throw new HttpError(404, 'That export does not exist.');
+  if (row.status === 'ready' && Number(row.expires_at) <= now()) {
+    db.prepare("UPDATE export_jobs SET status = 'expired' WHERE id = ?").run(row.id);
+    row.status = 'expired';
+  }
+  json(res, 200, { export: exportView(row) });
+}
+
+async function downloadExport(_req, res, { user, params }) {
+  const row = db.prepare('SELECT * FROM export_jobs WHERE id = ? AND user_id = ?').get(params.id, user.id);
+  if (!row) throw new HttpError(404, 'That export does not exist.');
+  if (Number(row.expires_at) <= now()) {
+    db.prepare("UPDATE export_jobs SET status = 'expired' WHERE id = ?").run(row.id);
+    throw new HttpError(410, 'This download link expired. Request a fresh export.');
+  }
+  let archive;
+  let count = 0;
+  try {
+    const { entries } = await collectExport({
+      userId: user.id,
+      q: exportRows,
+      blob: exportBlob,
+      maxBytes: MAX_EXPORT_BYTES,
+    });
+    archive = await buildZip(entries);
+    count = entries.length;
+    db.prepare(
+      "UPDATE export_jobs SET status = 'ready', size_bytes = ?, entry_count = ?, downloaded_at = ?, error = '' WHERE id = ?",
+    ).run(archive.length, count, now(), row.id);
+  } catch (error) {
+    db.prepare("UPDATE export_jobs SET status = 'failed', error = ? WHERE id = ?").run(
+      String(error.message || 'Export failed.').slice(0, 300),
+      row.id,
+    );
+    throw error;
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const filename = `twenty-${String(user.username).replace(/[^A-Za-z0-9_-]/g, '')}-${day}.zip`;
+  res.writeHead(200, {
+    'content-type': 'application/zip',
+    'content-disposition': `attachment; filename="${filename}"`,
+    'content-length': archive.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(Buffer.from(archive));
 }
 
 async function forgot(req, res) {
@@ -4784,6 +4893,9 @@ const routes = [
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
   ['POST', /^\/api\/me\/deactivate$/, true, deactivateAccount],
   ['POST', /^\/api\/me\/reactivate$/, true, reactivateAccount],
+  ['POST', /^\/api\/me\/exports$/, true, createExport],
+  ['GET', /^\/api\/me\/exports\/([A-Za-z0-9]+)$/, true, getExport],
+  ['GET', /^\/api\/me\/exports\/([A-Za-z0-9]+)\/download$/, true, downloadExport],
   ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
   ['PUT', /^\/api\/me\/status$/, true, setStatus],
   ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
@@ -4858,6 +4970,8 @@ const PARAM_KEYS = {
   addCollaborators: ['id'],
   respondCollaboration: ['id'],
   removeCollaborator: ['id', 'username'],
+  getExport: ['id'],
+  downloadExport: ['id'],
 };
 
 /** Main API entry point. Returns true when the request was handled. */

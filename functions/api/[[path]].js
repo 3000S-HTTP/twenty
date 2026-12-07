@@ -7,6 +7,8 @@
  * (../server), so the same frontend works against either backend.
  */
 
+import { buildZip, collectExport } from '../../shared/export.js';
+
 const SESSION_COOKIE = 'pg_session';
 /* While deactivated, only these endpoints stay available so the owner can see
  * their state, log out, or reactivate. Everything else is refused centrally. */
@@ -1237,6 +1239,139 @@ async function deactivateAccount(request, env, { user }) {
 async function reactivateAccount(_request, env, { user }) {
   await env.DB.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').bind(user.id).run();
   return json(200, { ok: true, user: publicUser(await userRow(env, user.id), user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Owner-only data export                                              */
+/* ------------------------------------------------------------------ */
+
+const EXPORT_TTL = 15 * 60 * 1000;
+const MAX_EXPORT_BYTES = 60 * 1024 * 1024;
+
+const exportRows = async (env, sql, params = []) =>
+  (await env.DB.prepare(sql).bind(...params).all()).results || [];
+
+async function exportBlob(env, key) {
+  const single = await env.DB.prepare('SELECT bytes FROM uploads WHERE key = ?').bind(key).first();
+  const asBytes = (value) => {
+    if (!value) return null;
+    if (value instanceof Uint8Array) return value;
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (Array.isArray(value)) return new Uint8Array(value);
+    return null;
+  };
+  const direct = asBytes(single && single.bytes);
+  if (direct) return direct;
+  const parts = await env.DB.prepare('SELECT bytes FROM upload_parts WHERE key = ? ORDER BY part')
+    .bind(key)
+    .all();
+  const chunks = (parts.results || []).map((row) => asBytes(row.bytes)).filter(Boolean);
+  if (!chunks.length) return null;
+  const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  if (size > MAX_EXPORT_BYTES) return null;
+  const joined = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return joined;
+}
+
+function exportView(row) {
+  return {
+    id: row.id,
+    status: row.status,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    sizeBytes: row.size_bytes || 0,
+    entryCount: row.entry_count || 0,
+    downloadedAt: row.downloaded_at || null,
+    error: row.error || '',
+  };
+}
+
+async function createExport(_request, env, { user }) {
+  const stamp = Date.now();
+  await env.DB.prepare(
+    "UPDATE export_jobs SET status = 'expired' WHERE user_id = ? AND status IN ('ready', 'failed') AND expires_at <= ?",
+  )
+    .bind(user.id, stamp)
+    .run();
+  await env.DB.prepare('DELETE FROM export_jobs WHERE user_id = ? AND created_at < ?')
+    .bind(user.id, stamp - 7 * 24 * 60 * 60 * 1000)
+    .run();
+  const id = randomToken(24);
+  const expiresAt = stamp + EXPORT_TTL;
+  await env.DB.prepare(
+    'INSERT INTO export_jobs (id, user_id, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(id, user.id, 'ready', stamp, expiresAt)
+    .run();
+  return json(201, {
+    export: exportView({
+      id, status: 'ready', created_at: stamp, expires_at: expiresAt, size_bytes: 0,
+      entry_count: 0, downloaded_at: null, error: '',
+    }),
+  });
+}
+
+async function getExport(_request, env, { user, params }) {
+  const row = await env.DB.prepare('SELECT * FROM export_jobs WHERE id = ? AND user_id = ?')
+    .bind(params.id, user.id)
+    .first();
+  if (!row) throw new HttpError(404, 'That export does not exist.');
+  if (row.status === 'ready' && Number(row.expires_at) <= Date.now()) {
+    await env.DB.prepare("UPDATE export_jobs SET status = 'expired' WHERE id = ?").bind(row.id).run();
+    row.status = 'expired';
+  }
+  return json(200, { export: exportView(row) });
+}
+
+async function downloadExport(_request, env, { user, params }) {
+  const row = await env.DB.prepare('SELECT * FROM export_jobs WHERE id = ? AND user_id = ?')
+    .bind(params.id, user.id)
+    .first();
+  if (!row) throw new HttpError(404, 'That export does not exist.');
+  if (Number(row.expires_at) <= Date.now()) {
+    await env.DB.prepare("UPDATE export_jobs SET status = 'expired' WHERE id = ?").bind(row.id).run();
+    throw new HttpError(410, 'This download link expired. Request a fresh export.');
+  }
+  let archive;
+  let count = 0;
+  try {
+    const { entries } = await collectExport({
+      userId: user.id,
+      q: (sql, values) => exportRows(env, sql, values),
+      blob: (key) => exportBlob(env, key),
+      maxBytes: MAX_EXPORT_BYTES,
+    });
+    archive = await buildZip(entries);
+    count = entries.length;
+    await env.DB.prepare(
+      "UPDATE export_jobs SET status = 'ready', size_bytes = ?, entry_count = ?, downloaded_at = ?, error = '' WHERE id = ?",
+    )
+      .bind(archive.length, count, Date.now(), row.id)
+      .run();
+  } catch (error) {
+    await env.DB.prepare("UPDATE export_jobs SET status = 'failed', error = ? WHERE id = ?")
+      .bind(String(error.message || 'Export failed.').slice(0, 300), row.id)
+      .run();
+    throw error;
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const filename = `twenty-${String(user.username).replace(/[^A-Za-z0-9_-]/g, '')}-${day}.zip`;
+  return new Response(archive, {
+    status: 200,
+    headers: {
+      'content-type': 'application/zip',
+      'content-disposition': `attachment; filename="${filename}"`,
+      'content-length': String(archive.length),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
 }
 
 async function forgot(request, env) {
@@ -5013,6 +5148,9 @@ const routes = [
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
   ['POST', /^\/api\/me\/deactivate$/, true, deactivateAccount],
   ['POST', /^\/api\/me\/reactivate$/, true, reactivateAccount],
+  ['POST', /^\/api\/me\/exports$/, true, createExport],
+  ['GET', /^\/api\/me\/exports\/([A-Za-z0-9]+)$/, true, getExport],
+  ['GET', /^\/api\/me\/exports\/([A-Za-z0-9]+)\/download$/, true, downloadExport],
   ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
   ['PUT', /^\/api\/me\/status$/, true, setStatus],
   ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
@@ -5087,6 +5225,8 @@ const PARAM_KEYS = {
   addCollaborators: ['id'],
   respondCollaboration: ['id'],
   removeCollaborator: ['id', 'username'],
+  getExport: ['id'],
+  downloadExport: ['id'],
 };
 
 async function route(request, env, context) {
