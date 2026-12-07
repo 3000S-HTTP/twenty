@@ -27,6 +27,13 @@
         root.dataset.theme = theme;
       } catch (e) {}
       try {
+        var knownDensity = { comfortable: 1, compact: 1 };
+        var density = localStorage.getItem('twenty_density');
+        // Unknown or missing density falls back to the roomy default.
+        if (!knownDensity[density]) density = 'comfortable';
+        root.dataset.density = density;
+      } catch (e) {}
+      try {
         if (localStorage.getItem('twenty_lang') === 'fa') {
           root.lang = 'fa';
           root.dir = 'rtl';

@@ -891,7 +891,7 @@ function favoriteCard(favorite, all, isMe, reload) {
         onClick: () => moveFavorite(favorite, all, 1, reload),
       }, icon('chevronDown', 'sm')),
       el('button', {
-        class: 'icon-btn plain', type: 'button', title: t('action.edit'), 'aria-label': t('favorites.edit'),
+        class: 'icon-btn plain', type: 'button', title: t('favorites.edit'), 'aria-label': t('favorites.edit'),
         onClick: () => openFavoriteEditor({ favorite, onSaved: reload }),
       }, icon('pencil', 'sm')),
       el('button', {

@@ -4190,3 +4190,27 @@ body.chat-open .messages-layout .bubbles {
 @media (max-width: 520px) {
   .favorites-row { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
 }
+
+/* ---------- layout density ----------------------------------------- */
+
+/* Comfortable is the default and needs no rules: the base styles are already
+   roomy. Compact tightens the vertical rhythm of the main surfaces so more
+   content fits on one screen, especially on small phones. Nothing is hidden
+   and no data changes; only spacing, padding and gaps get smaller. */
+[data-density='compact'] .post { margin-bottom: .7rem; }
+[data-density='compact'] .post-head { padding: .45rem .6rem; gap: .5rem; }
+[data-density='compact'] .post-body { padding: .05rem .6rem .55rem; gap: .25rem; }
+[data-density='compact'] .post-actions { padding: .4rem .55rem .15rem; gap: .25rem; }
+[data-density='compact'] .post-grid { gap: .4rem; }
+[data-density='compact'] .comments { gap: .55rem; }
+[data-density='compact'] .comment .bubble { padding: .4rem .55rem; }
+[data-density='compact'] .comment-replies { gap: .45rem; margin-top: .4rem; }
+[data-density='compact'] .stack { gap: .7rem; }
+[data-density='compact'] .settings-card { padding: .95rem; gap: .65rem; }
+[data-density='compact'] .choice-row { gap: .5rem; }
+[data-density='compact'] .conv-item { padding: .5rem .6rem; }
+[data-density='compact'] .grid-head { margin-bottom: .5rem; }
+[data-density='compact'] .profile-favorites { padding: .8rem 1rem; }
+[data-density='compact'] .favorites-row { gap: .45rem; }
+
+.settings-label.density-label { margin-top: .4rem; }

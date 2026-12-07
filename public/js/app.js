@@ -4,6 +4,7 @@ import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifi
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
+import { initDensity } from './density.js';
 import { initContentTypography } from './text.js';
 import { themeCrest, themeBand, themePersianBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
@@ -272,6 +273,7 @@ function maybeShowWhatsNew() {
 
 async function boot() {
   initTheme();
+  initDensity();
   applyDocumentLanguage();
   initContentTypography();
   // Push notifications were removed. Unregister any service worker left behind

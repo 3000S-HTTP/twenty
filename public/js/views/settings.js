@@ -3,6 +3,7 @@ import { state, emit, setUser, navigate } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
+import { DENSITIES, getDensity, setDensity } from '../density.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { openEditProfile } from '../components.js';
 import { openVersionHistory } from '../release-history.js';
@@ -21,6 +22,30 @@ export function renderSettings(mount) {
   const body = el('div', { class: 'settings-wrap' });
   wrap.append(body);
   mount.appendChild(wrap);
+
+  /** The Comfortable / Compact segmented control. Purely a device preference. */
+  function densityRow() {
+    const row = el('div', { class: 'choice-row', role: 'group', 'aria-label': t('settings.density') });
+    for (const option of DENSITIES) {
+      const active = getDensity() === option.id;
+      const button = el('button', {
+        class: `choice-option${active ? ' active' : ''}`,
+        type: 'button',
+        'aria-pressed': String(active),
+      },
+        icon(option.id === 'compact' ? 'list' : 'images', 'sm'),
+        el('span', { text: t(option.labelKey) }),
+        active ? icon('check', 'sm') : null,
+      );
+      button.addEventListener('click', () => {
+        if (getDensity() === option.id) return;
+        setDensity(option.id);
+        paint();
+      });
+      row.appendChild(button);
+    }
+    return row;
+  }
 
   function paint() {
     clear(body);
@@ -66,6 +91,9 @@ export function renderSettings(mount) {
       getTheme() === 'persian'
         ? el('p', { class: 'hint persian-hint' }, icon('ornament', 'sm'), t('settings.persianHint'))
         : null,
+      el('span', { class: 'settings-label density-label', text: t('settings.density') }),
+      densityRow(),
+      el('p', { class: 'hint', text: t('settings.densityHint') }),
     ]));
 
     /* ---- reaction style ---- */

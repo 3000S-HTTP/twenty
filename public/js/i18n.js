@@ -3892,3 +3892,23 @@ Object.assign(fr, {
   'favorites.emptyCategory': 'Rien ici pour le moment.',
   'favorites.emptyOwn': 'Composez une courte liste des albums, films, livres, jeux, artistes et citations que vous aimez.',
 });
+
+/* ---- Layout density ---------------------------------------------- */
+Object.assign(en, {
+  'settings.density': 'Density',
+  'settings.densityHint': 'Compact fits more on screen; Comfortable adds breathing room. Saved on this device only.',
+  'density.comfortable': 'Comfortable',
+  'density.compact': 'Compact',
+});
+Object.assign(fa, {
+  'settings.density': 'چیدمان',
+  'settings.densityHint': 'حالت فشرده چیزهای بیشتری را در صفحه جای می‌دهد؛ حالت راحت فضای بیشتری می‌بخشد. فقط روی همین دستگاه ذخیره می‌شود.',
+  'density.comfortable': 'راحت',
+  'density.compact': 'فشرده',
+});
+Object.assign(fr, {
+  'settings.density': 'Densité',
+  'settings.densityHint': 'Compact affiche plus d’éléments à l’écran ; Confortable laisse plus d’espace. Enregistré sur cet appareil uniquement.',
+  'density.comfortable': 'Confortable',
+  'density.compact': 'Compact',
+});
