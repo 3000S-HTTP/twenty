@@ -136,7 +136,9 @@ export const api = {
   setComments: (id, enabled) => request('PATCH', `/api/posts/${id}/comments`, { enabled }),
   comments: (id) => request('GET', `/api/posts/${id}/comments`),
   addComment: (id, body, parentId) => request('POST', `/api/posts/${id}/comments`, parentId ? { body, parentId } : { body }),
-  likeComment: (id, liked) => request('POST', `/api/comments/${id}/like`, { liked }),
+  likeComment: (id, liked, reaction) => request('POST', `/api/comments/${id}/like`, reaction ? { liked, reaction } : { liked }),
+  commentReactions: (id, params) => request('GET', `/api/comments/${id}/reactions${qs(params)}`),
+  pinComment: (id, pinned) => request('POST', `/api/comments/${id}/pin`, { pinned }),
   deleteComment: (id) => request('DELETE', `/api/comments/${id}`),
 
   conversations: () => request('GET', '/api/conversations'),

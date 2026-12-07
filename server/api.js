@@ -31,6 +31,8 @@ const MAX_PRONOUN_LENGTH = 24;
 const MAX_PROFILE_LINK_LENGTH = 300;
 const MAX_NOTE_LENGTH = 280;
 const MAX_PINNED = 5;
+/* A post may highlight at most three of its comments at the top. */
+const MAX_PINNED_COMMENTS = 3;
 
 /* Profile status limits. The text is short on purpose; visibility and expiry
  * are always validated here, never trusted from the client. */
@@ -2930,6 +2932,18 @@ function listPostLikes(_req, res, { user, params, url }) {
   });
 }
 
+/** The reaction types comments accept. Mirrors the Direct-message set. */
+const REACTION_IDS = new Set(['heart', 'star', 'sparkle', 'thumbsUp']);
+
+function commentReactionCounts(value) {
+  try {
+    const parsed = JSON.parse(value || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function commentView(row) {
   return {
     id: row.id,
@@ -2940,6 +2954,9 @@ function commentView(row) {
     createdAt: row.created_at,
     likeCount: Number(row.like_count) || 0,
     liked: !!row.liked,
+    myReaction: row.my_reaction || null,
+    reactionCounts: commentReactionCounts(row.reaction_counts),
+    pinned: !!Number(row.pinned || 0),
     author: {
       id: row.user_id,
       username: row.username,
@@ -2955,7 +2972,12 @@ function commentView(row) {
 const COMMENT_SELECT = `
   SELECT c.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
-    EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked
+    EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked,
+    (SELECT cl3.reaction FROM comment_likes cl3 WHERE cl3.comment_id = c.id AND cl3.user_id = ?) AS my_reaction,
+    (SELECT json_group_object(reaction, n) FROM (
+        SELECT reaction, COUNT(*) AS n FROM comment_likes WHERE comment_id = c.id GROUP BY reaction
+     )) AS reaction_counts,
+    EXISTS(SELECT 1 FROM pinned_comments pc WHERE pc.comment_id = c.id) AS pinned
   FROM comments c JOIN users u ON u.id = c.user_id
 `;
 
@@ -2963,7 +2985,7 @@ function listComments(req, res, { user, params }) {
   const id = toStringId(params.id);
   const rows = db
     .prepare(`${COMMENT_SELECT} WHERE c.post_id = ? ORDER BY c.id ASC`)
-    .all(user ? user.id : 0, id);
+    .all(user ? user.id : 0, user ? user.id : 0, id);
   json(res, 200, { comments: rows.map(commentView) });
 }
 
@@ -3002,34 +3024,98 @@ async function addComment(req, res, { user, params }) {
     notify(parent.user_id, user.id, 'reply', { postId: id, commentId, body: text });
   }
 
-  const row = db.prepare(`${COMMENT_SELECT} WHERE c.id = ?`).get(user.id, commentId);
+  const row = db.prepare(`${COMMENT_SELECT} WHERE c.id = ?`).get(user.id, user.id, commentId);
   json(res, 201, { comment: commentView(row) });
 }
 
+/** Live totals for one comment: count, the viewer's own reaction and the
+ *  per-type breakdown. One query, no per-user scan. */
+function commentReactionSummary(commentId, viewerId) {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n,
+        (SELECT reaction FROM comment_likes WHERE comment_id = ? AND user_id = ?) AS mine,
+        (SELECT json_group_object(reaction, c) FROM (
+           SELECT reaction, COUNT(*) AS c FROM comment_likes WHERE comment_id = ? GROUP BY reaction
+        )) AS counts
+       FROM comment_likes WHERE comment_id = ?`,
+    )
+    .get(commentId, viewerId, commentId, commentId);
+  return {
+    likeCount: Number(row.n) || 0,
+    myReaction: row.mine || null,
+    reactionCounts: commentReactionCounts(row.counts),
+  };
+}
+
+/** Add, change or remove the viewer's reaction to a comment. One row per user
+ *  per comment; the reaction replaces the previous one. Notifies the comment
+ *  author once per change (never for a self-reaction or a repeat). */
 async function toggleCommentLike(req, res, { user, params }) {
   const id = toStringId(params.id);
   const comment = db.prepare('SELECT id, user_id, post_id FROM comments WHERE id = ?').get(id);
   if (!comment) throw new HttpError(404, 'That comment is gone.');
 
   let desired = null;
+  let reaction = null;
   if ((req.headers['content-type'] || '').includes('application/json')) {
     const body = await readJson(req);
     if (typeof body.liked === 'boolean') desired = body.liked;
+    if (typeof body.reaction === 'string' && REACTION_IDS.has(body.reaction)) reaction = body.reaction;
   }
-  const existing = db.prepare('SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ?').get(id, user.id);
+  const existing = db.prepare('SELECT reaction FROM comment_likes WHERE comment_id = ? AND user_id = ?').get(id, user.id);
   const liked = desired === null ? !existing : desired;
 
-  if (liked && !existing) {
-    db.prepare('INSERT INTO comment_likes (comment_id, user_id, created_at) VALUES (?, ?, ?)').run(id, user.id, now());
-    db.prepare(`DELETE FROM notifications WHERE type = 'comment_like' AND actor_id = ? AND comment_id = ?`).run(user.id, id);
-    notify(comment.user_id, user.id, 'comment_like', { postId: comment.post_id, commentId: id });
-  } else if (!liked && existing) {
+  if (liked) {
+    const next = reaction || (existing && existing.reaction) || 'heart';
+    // A repeat of the exact same reaction changes nothing and never re-notifies.
+    if (!existing || existing.reaction !== next) {
+      db.prepare(
+        `INSERT INTO comment_likes (comment_id, user_id, reaction, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(comment_id, user_id) DO UPDATE SET reaction = excluded.reaction, created_at = excluded.created_at`,
+      ).run(id, user.id, next, now());
+      db.prepare(`DELETE FROM notifications WHERE type = 'comment_like' AND actor_id = ? AND comment_id = ?`).run(user.id, id);
+      notify(comment.user_id, user.id, 'comment_like', { postId: comment.post_id, commentId: id });
+    }
+  } else if (existing) {
     db.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?').run(id, user.id);
     db.prepare(`DELETE FROM notifications WHERE type = 'comment_like' AND actor_id = ? AND comment_id = ?`).run(user.id, id);
   }
 
-  const likeCount = db.prepare('SELECT COUNT(*) AS n FROM comment_likes WHERE comment_id = ?').get(id).n;
-  json(res, 200, { liked, likeCount: Number(likeCount) || 0 });
+  json(res, 200, { liked, ...commentReactionSummary(id, user.id) });
+}
+
+/** Newest-first, cursor-paginated list of the people who reacted to a comment,
+ *  with the reaction each one chose. Only the public identity is exposed. */
+function listCommentReactions(_req, res, { user, params, url }) {
+  const id = toStringId(params.id);
+  const comment = db.prepare('SELECT id FROM comments WHERE id = ?').get(id);
+  if (!comment) throw new HttpError(404, 'That comment is gone.');
+  const requested = Number(url.searchParams.get('limit'));
+  const limit = Number.isInteger(requested) && requested > 0
+    ? Math.min(requested, MAX_LIKES_PAGE_SIZE) : LIKES_PAGE_SIZE;
+  const total = Number(db.prepare('SELECT COUNT(*) AS n FROM comment_likes WHERE comment_id = ?').get(id).n) || 0;
+  const cursor = parseLikesCursor(url.searchParams.get('cursor'));
+  const where = cursor
+    ? 'cl.comment_id = ? AND (cl.created_at < ? OR (cl.created_at = ? AND cl.user_id < ?))'
+    : 'cl.comment_id = ?';
+  const args = cursor ? [id, cursor.at, cursor.at, cursor.id] : [id];
+  const rows = db.prepare(
+    `SELECT cl.user_id, cl.reaction, cl.created_at, u.username, u.display_name, u.avatar, u.avatar_crop,
+            u.is_creator, u.deleted_at
+       FROM comment_likes cl JOIN users u ON u.id = cl.user_id
+      WHERE ${where}
+      ORDER BY cl.created_at DESC, cl.user_id DESC
+      LIMIT ?`,
+  ).all(...args, limit + 1);
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const last = page[page.length - 1];
+  json(res, 200, {
+    users: page.map((row) => ({ ...likeUserView(row), reaction: row.reaction || 'heart' })),
+    total,
+    nextCursor: hasMore && last ? `${last.created_at}.${last.user_id}` : null,
+  });
 }
 
 function deleteComment(req, res, { user, params }) {
@@ -3061,9 +3147,47 @@ function deleteComment(req, res, { user, params }) {
   }
   const marks = doomed.map(() => '?').join(', ');
   db.prepare(`DELETE FROM comment_likes WHERE comment_id IN (${marks})`).run(...doomed);
+  db.prepare(`DELETE FROM pinned_comments WHERE comment_id IN (${marks})`).run(...doomed);
   db.prepare(`DELETE FROM notifications WHERE comment_id IN (${marks})`).run(...doomed);
   db.prepare(`DELETE FROM comments WHERE id IN (${marks})`).run(...doomed);
   json(res, 200, { ok: true, deleted: doomed });
+}
+
+/** Pin or unpin one comment on a post. Only the post owner may do this; a
+ *  collaborator is not the owner and is refused. At most MAX_PINNED_COMMENTS
+ *  are kept per post, and the row points at the existing comment (never a copy). */
+async function setCommentPin(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = db
+    .prepare('SELECT c.id, c.post_id, p.user_id AS post_owner FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.id = ?')
+    .get(id);
+  if (!row) throw new HttpError(404, 'That comment is gone.');
+  if (row.post_owner !== user.id) throw new HttpError(403, 'Only the post owner can pin comments.');
+
+  let desired = true;
+  if ((req.headers['content-type'] || '').includes('application/json')) {
+    const body = await readJson(req);
+    if (typeof body.pinned === 'boolean') desired = body.pinned;
+  }
+
+  const already = db.prepare('SELECT 1 AS x FROM pinned_comments WHERE post_id = ? AND comment_id = ?').get(row.post_id, id);
+  if (desired && !already) {
+    const count = db.prepare('SELECT COUNT(*) AS n FROM pinned_comments WHERE post_id = ?').get(row.post_id).n;
+    if (Number(count) >= MAX_PINNED_COMMENTS) {
+      throw new HttpError(400, `You can pin at most ${MAX_PINNED_COMMENTS} comments.`);
+    }
+    db.prepare('INSERT INTO pinned_comments (post_id, comment_id, pinned_by, created_at) VALUES (?, ?, ?, ?)').run(
+      row.post_id,
+      id,
+      user.id,
+      now(),
+    );
+  } else if (!desired && already) {
+    db.prepare('DELETE FROM pinned_comments WHERE post_id = ? AND comment_id = ?').run(row.post_id, id);
+  }
+
+  const pinnedCount = db.prepare('SELECT COUNT(*) AS n FROM pinned_comments WHERE post_id = ?').get(row.post_id).n;
+  json(res, 200, { id, pinned: desired, pinnedCount: Number(pinnedCount) || 0 });
 }
 
 async function setPostComments(req, res, { user, params }) {
@@ -4584,6 +4708,8 @@ const routes = [
   ['GET', /^\/api\/posts\/(\d+)\/comments$/, false, listComments],
   ['POST', /^\/api\/posts\/(\d+)\/comments$/, true, addComment],
   ['POST', /^\/api\/comments\/(\d+)\/like$/, true, toggleCommentLike],
+  ['GET', /^\/api\/comments\/(\d+)\/reactions$/, true, listCommentReactions],
+  ['POST', /^\/api\/comments\/(\d+)\/pin$/, true, setCommentPin],
   ['DELETE', /^\/api\/comments\/(\d+)$/, true, deleteComment],
   ['POST', /^\/api\/songs$/, true, createSong],
   ['DELETE', /^\/api\/songs\/(\d+)$/, true, deleteSong],
@@ -4668,6 +4794,8 @@ const PARAM_KEYS = {
   listComments: ['id'],
   addComment: ['id'],
   toggleCommentLike: ['id'],
+  listCommentReactions: ['id'],
+  setCommentPin: ['id'],
   deleteComment: ['id'],
   deleteSong: ['id'],
   listMessages: ['id'],

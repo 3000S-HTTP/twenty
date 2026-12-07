@@ -3413,3 +3413,36 @@ Object.assign(fr, {
   'whatsNew.v70.persianTitle': 'Persan affiné',
   'whatsNew.v70.persianBody': 'La typographie persane, la mise en page de droite à gauche et l’interface des notifications ont été améliorées.',
 });
+/* ---- Pinned comments and comment reactions --------------------------- */
+Object.assign(en, {
+  'post.commentReactions': 'Comment reactions',
+  'post.whoReacted': 'See who reacted',
+  'post.pinComment': 'Pin comment',
+  'post.unpinComment': 'Unpin comment',
+  'post.commentPinned': 'Comment pinned.',
+  'post.commentUnpinned': 'Comment unpinned.',
+  'post.pinnedComment': 'Pinned',
+  'post.pinnedComments': 'Pinned comments',
+});
+
+Object.assign(fa, {
+  'post.commentReactions': 'واکنش‌ها به نظر',
+  'post.whoReacted': 'ببین چه کسی واکنش داد',
+  'post.pinComment': 'سنجاق‌کردن نظر',
+  'post.unpinComment': 'برداشتن سنجاق',
+  'post.commentPinned': 'نظر سنجاق شد.',
+  'post.commentUnpinned': 'سنجاق نظر برداشته شد.',
+  'post.pinnedComment': 'سنجاق‌شده',
+  'post.pinnedComments': 'نظرهای سنجاق‌شده',
+});
+
+Object.assign(fr, {
+  'post.commentReactions': 'Réactions au commentaire',
+  'post.whoReacted': 'Voir qui a réagi',
+  'post.pinComment': 'Épingler le commentaire',
+  'post.unpinComment': 'Désépingler',
+  'post.commentPinned': 'Commentaire épinglé.',
+  'post.commentUnpinned': 'Commentaire désépinglé.',
+  'post.pinnedComment': 'Épinglé',
+  'post.pinnedComments': 'Commentaires épinglés',
+});

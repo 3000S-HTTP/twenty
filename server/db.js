@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS users (
   reset_token   TEXT,
   reset_expires INTEGER,
   deleted_at    INTEGER,
+  deactivated_at INTEGER,
   link_previews INTEGER NOT NULL DEFAULT 1,
   mention_notifications INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL
@@ -111,6 +112,7 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE TABLE IF NOT EXISTS comment_likes (
   comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reaction   TEXT NOT NULL DEFAULT 'heart',
   created_at INTEGER NOT NULL,
   PRIMARY KEY (comment_id, user_id)
 );
@@ -507,6 +509,16 @@ if (!userColumns.some((column) => column.name === 'link_previews')) {
 if (!userColumns.some((column) => column.name === 'mention_notifications')) {
   db.exec('ALTER TABLE users ADD COLUMN mention_notifications INTEGER NOT NULL DEFAULT 1');
 }
+// A reversible "temporarily away" flag, kept separate from the permanent
+// deleted_at marker. NULL means the account is active.
+if (!userColumns.some((column) => column.name === 'deactivated_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN deactivated_at INTEGER');
+}
+// Comment reactions reuse comment_likes; older rows default to a heart.
+const commentLikeColumns = db.prepare('PRAGMA table_info(comment_likes)').all();
+if (!commentLikeColumns.some((column) => column.name === 'reaction')) {
+  db.exec("ALTER TABLE comment_likes ADD COLUMN reaction TEXT NOT NULL DEFAULT 'heart'");
+}
 
 // Older databases predate message replies and edits.
 const messageColumns = db.prepare('PRAGMA table_info(messages)').all();
@@ -682,6 +694,15 @@ CREATE TABLE IF NOT EXISTS release_views (
   viewed_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, version)
 );
+
+CREATE TABLE IF NOT EXISTS pinned_comments (
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  pinned_by  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (post_id, comment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pinned_comments_post ON pinned_comments(post_id, created_at);
 `);
 
 seedDatabase(db);

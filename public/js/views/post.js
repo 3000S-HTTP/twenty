@@ -1,5 +1,5 @@
 import {
-  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, authorName, confirmDialog,
+  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, authorName, confirmDialog, openModal,
 } from '../ui.js';
 import { api } from '../api.js';
 import { state, navigate } from '../store.js';
@@ -7,6 +7,7 @@ import { postCard } from '../postcard.js';
 import { openMultiUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
 import { renderRichText } from '../rich.js';
+import { REACTIONS } from '../reactions.js';
 
 export async function renderPost(mount, { id }) {
   const wrap = el('div', { class: 'container' });
@@ -148,54 +149,125 @@ export async function renderPost(mount, { id }) {
     renderComments();
   }
 
-  function commentLikeControl(comment) {
-    let liked = !!comment.liked;
-    let likeCount = Number(comment.likeCount) || 0;
-    let busy = false;
+  const reactionLabel = (id) => {
+    const entry = REACTIONS.find((r) => r.id === id);
+    return entry ? t(entry.labelKey) : t('post.commentReactions');
+  };
 
-    const btn = el('button', { type: 'button', class: 'comment-action' });
-    function paintLike() {
-      btn.classList.toggle('liked', liked);
-      btn.setAttribute('aria-pressed', String(liked));
-      btn.setAttribute('aria-label', t(liked ? 'post.unlikeComment' : 'post.likeComment'));
-      btn.setAttribute('title', t(liked ? 'post.unlikeComment' : 'post.likeComment'));
+  /** A paginated list of the people who reacted to one comment, with the
+   *  reaction each chose. Only the public identity is shown. */
+  function openCommentReactors(comment) {
+    openModal((box, close) => {
+      box.appendChild(el('div', { class: 'modal-head' },
+        el('h2', {}, icon('heart', 'sm'), ' ', t('post.whoReacted')),
+        el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close')),
+      ));
+      const list = el('div', { class: 'likes-list user-list' });
+      const more = el('button', { class: 'btn btn-block likes-more', type: 'button' }, t('likes.loadMore'));
+      box.append(list, more);
+      let cursor = null;
+      let done = false;
+      let loading = false;
+      const row = (user) => el('div', { class: 'user-row frame' },
+        avatar(user, 40),
+        el('div', { class: 'who' },
+          user.deleted
+            ? el('span', { class: 'name', text: authorName(user) })
+            : el('a', { class: 'name', href: `#/u/${encodeURIComponent(user.username)}`, text: authorName(user) }),
+          user.deleted ? null : el('span', { class: 'handle', text: `@${user.username}` }),
+        ),
+        el('div', { class: 'spacer' }),
+        el('span', { class: 'reaction-badge', title: reactionLabel(user.reaction) }, icon(user.reaction || 'heart', 'sm')),
+      );
+      async function load() {
+        if (loading || done) return;
+        loading = true;
+        more.disabled = true;
+        list.appendChild(spinner());
+        try {
+          const data = await api.commentReactions(comment.id, { cursor, limit: 30 });
+          list.querySelector('.center-load')?.remove();
+          for (const user of data.users) list.appendChild(row(user));
+          cursor = data.nextCursor;
+          done = !data.nextCursor;
+        } catch (error) {
+          list.querySelector('.center-load')?.remove();
+          toast(error.message, 'error');
+        } finally {
+          loading = false;
+          more.disabled = false;
+          more.style.display = done ? 'none' : '';
+        }
+      }
+      more.addEventListener('click', load);
+      load();
+    });
+  }
+
+  /** The compact reaction control under a comment: the viewer's own reaction
+   *  (or a heart) plus the total. Tapping opens the reaction picker. */
+  function commentLikeControl(comment) {
+    const btn = el('button', { type: 'button', class: 'comment-action reaction-action' });
+    function paint() {
+      const mine = comment.myReaction || null;
+      const count = Number(comment.likeCount) || 0;
+      btn.classList.toggle('liked', !!mine);
+      btn.setAttribute('aria-pressed', String(!!mine));
+      btn.setAttribute('aria-label', t('post.commentReactions'));
+      btn.setAttribute('title', t('post.commentReactions'));
       clear(btn);
-      btn.appendChild(icon('heart', 'sm'));
-      if (likeCount > 0) {
+      btn.appendChild(icon(mine || 'heart', 'sm'));
+      if (count > 0) {
         btn.appendChild(el('span', {
           class: 'comment-like-count',
-          text: t(likeCount === 1 ? 'post.commentLikesOne' : 'post.commentLikesMany', {
-            count: formatNumber(likeCount),
-          }),
+          text: t(count === 1 ? 'post.commentLikesOne' : 'post.commentLikesMany', { count: formatNumber(count) }),
         }));
       }
     }
-    paintLike();
+    paint();
 
-    btn.addEventListener('click', async () => {
+    let busy = false;
+    btn.addEventListener('click', () => {
       if (busy) return;
-      busy = true;
-      const prevLiked = liked;
-      const prevCount = likeCount;
-      liked = !liked;
-      likeCount = Math.max(0, likeCount + (liked ? 1 : -1));
-      paintLike();
-      btn.disabled = true;
-      try {
-        const result = await api.likeComment(comment.id, liked);
-        liked = !!result.liked;
-        likeCount = Number(result.likeCount) || 0;
-        comment.liked = liked;
-        comment.likeCount = likeCount;
-      } catch (error) {
-        liked = prevLiked;
-        likeCount = prevCount;
-        toast(error.message, 'error');
-      } finally {
-        busy = false;
-        btn.disabled = false;
-        paintLike();
-      }
+      openModal((box, close) => {
+        box.appendChild(el('div', { class: 'modal-head' },
+          el('h2', {}, icon('heart', 'sm'), ' ', t('post.commentReactions')),
+        ));
+        const row = el('div', { class: 'reaction-picker' });
+        for (const reaction of REACTIONS) {
+          const mine = comment.myReaction === reaction.id;
+          const pick = el('button', {
+            class: `reaction-pick${mine ? ' active' : ''}`, type: 'button',
+            'aria-label': t(reaction.labelKey), title: t(reaction.labelKey),
+          }, icon(reaction.icon));
+          pick.addEventListener('click', async () => {
+            close();
+            if (busy) return;
+            busy = true;
+            btn.disabled = true;
+            try {
+              const result = await api.likeComment(comment.id, mine ? false : true, mine ? undefined : reaction.id);
+              comment.liked = !!result.liked;
+              comment.likeCount = Number(result.likeCount) || 0;
+              comment.myReaction = result.myReaction || null;
+              comment.reactionCounts = result.reactionCounts || {};
+              paint();
+            } catch (error) {
+              toast(error.message, 'error');
+            } finally {
+              busy = false;
+              btn.disabled = false;
+            }
+          });
+          row.appendChild(pick);
+        }
+        box.appendChild(row);
+        if ((Number(comment.likeCount) || 0) > 0) {
+          const link = el('button', { class: 'btn sm mt', type: 'button' }, icon('people', 'sm'), t('post.whoReacted'));
+          link.addEventListener('click', () => { close(); openCommentReactors(comment); });
+          box.appendChild(link);
+        }
+      });
     });
     return btn;
   }
@@ -203,6 +275,7 @@ export async function renderPost(mount, { id }) {
   function commentNode(comment, isReply) {
     const canDelete = state.user
       && (state.user.id === comment.author.id || state.user.id === post.author.id);
+    const canPin = state.user && state.user.id === post.author.id;
     const target = comment.parentId ? byId.get(comment.parentId) : null;
 
     const body = el('div', { class: 'comment-body', dir: 'auto' }, renderRichText(comment.body));
@@ -225,6 +298,26 @@ export async function renderPost(mount, { id }) {
         onClick: () => beginReply(comment),
       }, icon('reply', 'sm'), t('post.reply')));
     }
+    if (canPin) {
+      const pinBtn = el('button', {
+        class: `comment-action${comment.pinned ? ' active' : ''}`, type: 'button',
+        'aria-label': t(comment.pinned ? 'post.unpinComment' : 'post.pinComment'),
+        title: t(comment.pinned ? 'post.unpinComment' : 'post.pinComment'),
+        onClick: async () => {
+          pinBtn.disabled = true;
+          try {
+            const result = await api.pinComment(comment.id, !comment.pinned);
+            comment.pinned = !!result.pinned;
+            toast(t(comment.pinned ? 'post.commentPinned' : 'post.commentUnpinned'), 'success');
+            renderComments();
+          } catch (error) {
+            toast(error.message, 'error');
+            pinBtn.disabled = false;
+          }
+        },
+      }, icon('pin', 'sm'));
+      actions.appendChild(pinBtn);
+    }
 
     bubble.appendChild(el('div', { class: 'comment-meta' },
       el('span', { class: 'name-row' },
@@ -236,6 +329,9 @@ export async function renderPost(mount, { id }) {
               text: displayName(comment.author),
             }),
         creatorBadge(comment.author),
+        comment.pinned
+          ? el('span', { class: 'pin-badge', title: t('post.pinnedComment') }, icon('pin', 'sm'))
+          : null,
       ),
       el('span', { text: timeAgo(comment.createdAt) }),
       canDelete ? el('button', {
@@ -298,6 +394,20 @@ export async function renderPost(mount, { id }) {
     if (!comments.length) {
       commentsList.appendChild(el('p', { class: 'muted', text: t('post.noComments') }));
       return;
+    }
+    // Pinned comments get a compact quick-access section at the top. They are
+    // the same objects as the chronological list below, so no record is copied.
+    const pinned = comments.filter((comment) => comment.pinned);
+    if (pinned.length) {
+      const section = el('div', { class: 'pinned-comments' });
+      section.appendChild(el('div', { class: 'pinned-comments-head' },
+        icon('pin', 'sm'),
+        el('span', { text: t('post.pinnedComments') }),
+      ));
+      for (const comment of pinned) {
+        section.appendChild(commentNode(comment, !!(comment.parentId && byId.has(comment.parentId))));
+      }
+      commentsList.appendChild(section);
     }
     // A reply whose parent disappeared is promoted to the top level so it is
     // never hidden; normal replies only appear inside their thread root.

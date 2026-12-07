@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS users (
   reset_token   TEXT,
   reset_expires INTEGER,
   deleted_at    INTEGER,
+  deactivated_at INTEGER,
   link_previews INTEGER NOT NULL DEFAULT 1,
   mention_notifications INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL
@@ -136,6 +137,7 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE TABLE IF NOT EXISTS comment_likes (
   comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reaction   TEXT NOT NULL DEFAULT 'heart',
   created_at INTEGER NOT NULL,
   PRIMARY KEY (comment_id, user_id)
 );
@@ -559,6 +561,18 @@ CREATE TABLE IF NOT EXISTS post_contexts (
 CREATE INDEX IF NOT EXISTS idx_post_collab_user ON post_collaborators(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_post_collab_post ON post_collaborators(post_id, status);
 CREATE INDEX IF NOT EXISTS idx_notifs_user_unread ON notifications(user_id, read_at, id DESC);
+
+-- Pinned comments. A pin points at an existing comment (never a copy), so the
+-- comment keeps its place, time and replies. Deleting the comment or the post
+-- removes the pin automatically. At most a small, fixed number per post.
+CREATE TABLE IF NOT EXISTS pinned_comments (
+  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  pinned_by  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (post_id, comment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pinned_comments_post ON pinned_comments(post_id, created_at);
 
 -- Per-account record of which release announcements ("What's new") a user has
 -- acknowledged. One row per (user, version). This only remembers which release

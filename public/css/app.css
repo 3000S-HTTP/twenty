@@ -3860,3 +3860,24 @@ button.status-bubble { cursor: pointer; }
   .whatsnew-body { max-height: 52vh; }
   .whatsnew-title { font-size: 1rem; }
 }
+
+/* ---------- Pinned comments and comment reactions ---------------------- */
+.pinned-comments {
+  border: 2px solid var(--accent); border-radius: var(--radius);
+  padding: .5rem; margin-bottom: .8rem; background: var(--card-2);
+}
+.pinned-comments-head {
+  display: flex; align-items: center; gap: .35rem; margin-bottom: .35rem;
+  font-family: var(--font-pixel); font-size: .76rem; font-weight: 700;
+  letter-spacing: var(--track); text-transform: uppercase; color: var(--accent);
+}
+.pinned-comments .comment { background: transparent; }
+.pin-badge { display: inline-flex; align-items: center; color: var(--accent); }
+.pin-badge .pixel-icon { width: .85rem; height: .85rem; }
+.comment-action.active { color: var(--accent); border-color: var(--accent); }
+.reaction-action.liked { color: var(--accent); }
+.reaction-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2rem; height: 2rem; border: 2px solid var(--line); border-radius: 4px; color: var(--muted);
+}
+.reaction-badge .pixel-icon { width: 1rem; height: 1rem; }
