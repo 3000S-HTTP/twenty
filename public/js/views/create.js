@@ -10,6 +10,7 @@ import { openMultiUserPicker } from '../components.js';
 import { createUploadManager } from '../upload-manager.js';
 import { hashtagSuggest } from '../hashtag-suggest.js';
 import { formatBytes } from '../media.js';
+import { articleToolbar } from '../article.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -41,8 +42,9 @@ export async function renderCreate(mount) {
   const tabs = el('div', { class: 'tabs' });
   const photoTab = el('button', { type: 'button' }, icon('image', 'sm'), ' ', t('create.photo'));
   const noteTab = el('button', { type: 'button' }, icon('pencil', 'sm'), ' ', t('create.note'));
+  const articleTab = el('button', { type: 'button' }, icon('article', 'sm'), ' ', t('create.article'));
   const pollTab = el('button', { type: 'button' }, icon('poll', 'sm'), ' ', t('create.poll'));
-  tabs.append(photoTab, noteTab, pollTab);
+  tabs.append(photoTab, noteTab, articleTab, pollTab);
 
   const stage = el('div', { class: 'frame', style: { padding: '1rem' } });
   wrap.append(tabs, stage);
@@ -140,7 +142,57 @@ export async function renderCreate(mount) {
 
   photoTab.addEventListener('click', () => { if (mode !== 'photo') { mode = 'photo'; paint(); } });
   noteTab.addEventListener('click', () => { if (mode !== 'note') { mode = 'note'; paint(); } });
+  articleTab.addEventListener('click', () => { if (mode !== 'article') { mode = 'article'; paint(); } });
   pollTab.addEventListener('click', () => { if (mode !== 'poll') { mode = 'poll'; paint(); } });
+
+  /* ---- article mode ---- */
+  const articleTitleInput = el('input', {
+    class: 'content-input', type: 'text', dir: 'auto', maxlength: '120',
+    placeholder: t('article.titlePlaceholder'),
+  });
+  const articleBodyInput = el('textarea', {
+    class: 'content-input article-input', dir: 'auto', rows: '14',
+    placeholder: t('article.bodyPlaceholder'),
+  });
+  const articleToolbarNode = articleToolbar(articleBodyInput);
+  const articleError = el('div');
+  const articleShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button', disabled: true }, icon('send', 'sm'), t('article.publish'));
+  let articleBusy = false;
+
+  const syncArticle = () => {
+    if (!articleBusy) articleShareBtn.disabled = !articleBodyInput.value.trim();
+  };
+  articleBodyInput.addEventListener('input', syncArticle);
+
+  articleShareBtn.addEventListener('click', async () => {
+    const body = articleBodyInput.value.trim();
+    if (!body || articleBusy) {
+      if (!body) articleError.replaceChildren(el('div', { class: 'form-error', text: t('article.emptyBody') }));
+      return;
+    }
+    articleBusy = true;
+    articleShareBtn.disabled = true;
+    clear(articleShareBtn);
+    articleShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
+    try {
+      const { post } = await api.createArticle(
+        { title: articleTitleInput.value.trim(), body: articleBodyInput.value },
+        metaPayload(),
+      );
+      toast(t('article.published'), 'success');
+      articleTitleInput.value = '';
+      articleBodyInput.value = '';
+      syncArticle();
+      navigate(post ? `/p/${post.id}` : '/');
+    } catch (error) {
+      articleError.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+      clear(articleShareBtn);
+      articleShareBtn.append(icon('send', 'sm'), t('article.publish'));
+    } finally {
+      articleBusy = false;
+      syncArticle();
+    }
+  });
 
   /* ---- poll mode ---- */
   const pollComposer = buildPollComposer({
@@ -291,9 +343,11 @@ export async function renderCreate(mount) {
   function paint() {
     photoTab.classList.toggle('active', mode === 'photo');
     noteTab.classList.toggle('active', mode === 'note');
+    articleTab.classList.toggle('active', mode === 'article');
     pollTab.classList.toggle('active', mode === 'poll');
     clear(stage);
     if (mode === 'note') paintNote();
+    else if (mode === 'article') paintArticle();
     else if (mode === 'poll') paintPoll();
     else paintPhoto();
   }
@@ -677,6 +731,29 @@ export async function renderCreate(mount) {
       pollComposer.node,
     );
     setTimeout(() => pollComposer.focus(), 0);
+  }
+
+  function paintArticle() {
+    syncArticle();
+    stage.append(
+      el('p', { class: 'hint', text: t('article.composeHint') }),
+      el('div', { class: 'field' },
+        el('label', { text: t('article.titleLabel') }),
+        articleTitleInput,
+      ),
+      el('div', { class: 'field' },
+        el('label', { text: t('article.bodyLabel') }),
+        articleToolbarNode,
+        articleBodyInput,
+      ),
+      extrasPanel(),
+      articleError,
+      el('div', { class: 'note-foot' },
+        el('span', { class: 'hint', text: t('article.bodyHint') }),
+        articleShareBtn,
+      ),
+    );
+    setTimeout(() => articleBodyInput.focus(), 0);
   }
 
   /* ---- note handling ---- */

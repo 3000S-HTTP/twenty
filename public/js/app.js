@@ -177,6 +177,8 @@ async function route() {
   // Views opt into a locked, full-height layout themselves; start clean so a
   // previous conversation can never leak that state into another route.
   document.body.classList.remove('chat-open');
+  // Distraction-free reading is a per-visit toggle, never carried across routes.
+  document.body.classList.remove('reading-focus');
   // Persian Vintage uses a calm parchment ground on profile pages instead of
   // the tiled carpet used across the rest of the theme (see app.css). This is
   // presentation only — no stored preference or user data changes.

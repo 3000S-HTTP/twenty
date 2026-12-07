@@ -176,6 +176,7 @@ export const api = {
   updateProfileWithProgress: (form, onProgress, options = {}) =>
     uploadWithProgress('/api/me', form, onProgress, { method: 'PATCH', signal: options.signal }),
   createNote: (caption, previewDisabled, meta) => request('POST', '/api/posts', { caption, previewDisabled: !!previewDisabled, ...(meta || {}) }),
+  createArticle: (article, meta) => request('POST', '/api/posts', { article, ...(meta || {}) }),
   createPollPost: (poll, meta) => request('POST', '/api/posts', { poll, ...(meta || {}) }),
   editPost: (id, data) => request('PATCH', `/api/posts/${id}`, data),
   deletePost: (id) => request('DELETE', `/api/posts/${id}`),

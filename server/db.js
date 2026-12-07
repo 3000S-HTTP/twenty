@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS posts (
   cover_media_id   INTEGER,
   cover_crop       TEXT NOT NULL DEFAULT '',
   caption          TEXT NOT NULL DEFAULT '',
+  -- Long-form articles reuse the post row (same id, likes and comments) and
+  -- carry their structured body as safe line markup. Empty on every note/photo.
+  article_title    TEXT NOT NULL DEFAULT '',
+  article_body     TEXT NOT NULL DEFAULT '',
   comments_enabled INTEGER NOT NULL DEFAULT 1,
   preview_disabled INTEGER NOT NULL DEFAULT 0,
   hidden_from_profile INTEGER NOT NULL DEFAULT 0,
@@ -588,6 +592,15 @@ if (!postColumns.some((column) => column.name === 'cover_media_id')) {
 }
 if (!postColumns.some((column) => column.name === 'cover_crop')) {
   db.exec("ALTER TABLE posts ADD COLUMN cover_crop TEXT NOT NULL DEFAULT ''");
+}
+// Long-form articles: a normal post row that also carries a title and a safe,
+// structured body. Empty for every existing note/photo/poll, so old rows and
+// old code both keep working unchanged.
+if (!postColumns.some((column) => column.name === 'article_title')) {
+  db.exec("ALTER TABLE posts ADD COLUMN article_title TEXT NOT NULL DEFAULT ''");
+}
+if (!postColumns.some((column) => column.name === 'article_body')) {
+  db.exec("ALTER TABLE posts ADD COLUMN article_body TEXT NOT NULL DEFAULT ''");
 }
 
 const postMediaColumns = db.prepare('PRAGMA table_info(post_media)').all();

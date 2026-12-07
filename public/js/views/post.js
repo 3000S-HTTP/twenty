@@ -31,10 +31,12 @@ export async function renderPost(mount, { id }) {
   }
 
   const card = postCard(post, {
+    full: !!post.article,
     onDeleted: () => navigate('/'),
     onCommentsChange: (enabled) => syncComposer(enabled),
   });
   content.replaceChildren(card);
+  if (post.article) content.insertBefore(buildReadingBar(), card);
 
   // Count a real open of the post. The server ignores the author's own views
   // and only grows the number once per viewer per 24 hours.
@@ -58,7 +60,7 @@ export async function renderPost(mount, { id }) {
   /* Comments                                                            */
   /* ------------------------------------------------------------------ */
 
-  const commentsBox = el('section', { class: 'frame', style: { padding: '1rem', marginTop: '1rem' } });
+  const commentsBox = el('section', { class: 'frame comments-section', style: { padding: '1rem', marginTop: '1rem' } });
   const headingCount = el('span', { class: 'muted comment-heading-count' });
   commentsBox.appendChild(el('h2', { class: 'grid-title' },
     icon('chat'), t('post.comments'), headingCount));
@@ -477,6 +479,25 @@ export async function renderPost(mount, { id }) {
     clear(commentsList);
     commentsList.appendChild(el('p', { class: 'muted', text: error.message }));
   }
+}
+
+/** The reader's distraction-free control. It only toggles a body class that
+ *  hides the app chrome; the route change clears it, so it never leaks. */
+function buildReadingBar() {
+  const btn = el('button', {
+    class: 'btn sm btn-ghost reading-toggle', type: 'button',
+  }, icon('maximize', 'sm'), t('article.focusOn'));
+  const sync = () => {
+    const on = document.body.classList.contains('reading-focus');
+    btn.replaceChildren(icon(on ? 'minimize' : 'maximize', 'sm'), t(on ? 'article.focusOff' : 'article.focusOn'));
+    btn.setAttribute('aria-pressed', String(on));
+  };
+  btn.addEventListener('click', () => {
+    document.body.classList.toggle('reading-focus');
+    sync();
+  });
+  sync();
+  return el('div', { class: 'reading-bar' }, btn);
 }
 
 /** Owner-only insights for one post. It starts collapsed so a slow network

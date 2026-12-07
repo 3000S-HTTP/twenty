@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS posts (
   cover_media_id   INTEGER,
   cover_crop       TEXT NOT NULL DEFAULT '',
   caption          TEXT NOT NULL DEFAULT '',
+  -- Long-form articles reuse the post row (same id, likes and comments) and
+  -- carry their structured body as safe line markup. Empty on every note/photo.
+  article_title    TEXT NOT NULL DEFAULT '',
+  article_body     TEXT NOT NULL DEFAULT '',
   comments_enabled INTEGER NOT NULL DEFAULT 1,
   preview_disabled INTEGER NOT NULL DEFAULT 0,
   hidden_from_profile INTEGER NOT NULL DEFAULT 0,

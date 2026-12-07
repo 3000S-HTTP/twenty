@@ -9,6 +9,7 @@ import { openCropEditor, cropPayload } from './imgedit.js';
 import { renderRichText, firstUrl, getLinkPreview } from './rich.js';
 import { pollWidget } from './poll.js';
 import { openLikesModal } from './components.js';
+import { articlePreview, renderArticle, editArticleDialog } from './article.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -734,10 +735,11 @@ function editPostDialog(post) {
 }
 
 /** A single post card used by the feed, profiles and post pages. */
-export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange } = {}) {
+export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange, full = false } = {}) {
   const card = el('article', { class: 'post frame' });
   const isPoll = !!post.pollId;
-  const isNote = !post.image && !isPoll;
+  const isArticle = !!post.article;
+  const isNote = !post.image && !isPoll && !isArticle;
   const slides = postSlides(post);
   const isCarousel = slides.length > 1;
 
@@ -856,7 +858,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   const editButton = () => {
     const btn = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('card.edit'), title: t('card.edit') }, icon('pencil'));
     btn.addEventListener('click', async () => {
-      const updated = await editPostDialog(post);
+      const updated = isArticle ? await editArticleDialog(post) : await editPostDialog(post);
       if (updated) applyUpdate(updated);
     });
     return btn;
@@ -902,6 +904,10 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     post.caption = updated.caption;
     post.coverCrop = updated.coverCrop;
     post.coverMediaId = updated.coverMediaId;
+    if (updated.article !== undefined) {
+      post.article = updated.article;
+      paintArticle();
+    }
     if (updated.spoiler !== undefined) post.spoiler = updated.spoiler;
     if (updated.collaborators !== undefined) post.collaborators = updated.collaborators;
     if (updated.context !== undefined) {
@@ -1111,6 +1117,24 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     ? withSpoiler(note, { label: spoilerLabelText(post), key: sessionKey(post.id, 'note') })
     : note;
 
+  // A long-form post renders as a preview card in feeds and as the full,
+  // typographic reader on the post page. The same post row, likes and comments
+  // back both views.
+  const articleSlot = isArticle ? el('div', { class: `article-slot${full ? ' article-full' : ''}` }) : null;
+  function paintArticle() {
+    if (!articleSlot) return;
+    clear(articleSlot);
+    if (full) {
+      articleSlot.appendChild(el('h1', {
+        class: 'article-title', dir: 'auto', text: post.article.title || t('article.untitled'),
+      }));
+      articleSlot.appendChild(renderArticle(post.article.body));
+    } else {
+      articleSlot.appendChild(articlePreview(post));
+    }
+  }
+  paintArticle();
+
   const actions = el('div', { class: 'post-actions' }, likeBtn, commentBtn, repostBtn, shareBtn);
 
   const captionSlot = el('div', { class: 'caption-slot' });
@@ -1153,7 +1177,8 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     el('p', { class: 'post-time', text: fullDate(post.createdAt) }),
   );
 
-  if (isNote) card.append(pinnedBadge, head, noteNode, actions, body);
+  if (isArticle) card.append(pinnedBadge, head, articleSlot, actions, body);
+  else if (isNote) card.append(pinnedBadge, head, noteNode, actions, body);
   else if (isPoll) {
     // Tapping the poll body opens the post; tapping an option or the vote
     // button is handled by the widget itself and never navigates.
@@ -1176,6 +1201,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
 export function gridItem(post, { reposted = false, onClick } = {}) {
   const isNote = !post.image;
   const isPoll = !!post.pollId;
+  if (post.article) return articleGridItem(post, { reposted });
   const slides = postSlides(post);
   const covered = (post.spoiler && post.spoiler.enabled) || (slides[0] && slides[0].spoiler);
   const linkUrl = isNote && !isPoll ? firstUrl(post.caption) : null;
@@ -1214,11 +1240,40 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
   );
 }
 
-function domainOf(url) {
-  try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return url; }
+/** Square article tile for the profile grid. Opens the internal reader. */
+function articleGridItem(post, { reposted = false } = {}) {
+  return el('button', {
+    class: 'grid-item grid-article',
+    type: 'button',
+    'aria-label': post.article.title || t('article.untitled'),
+    onClick: () => navigate(`/p/${post.id}`),
+  },
+    el('span', { class: 'grid-article-body' },
+      el('span', { class: 'grid-article-icon' }, icon('article')),
+      el('span', { class: 'grid-article-title', dir: 'auto', text: post.article.title || t('article.untitled') }),
+      el('span', { class: 'grid-article-tag' }, icon('pencil', 'sm'), t('article.label')),
+    ),
+    reposted
+      ? el('span', {
+          class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label'),
+        }, icon('repost', 'sm'))
+      : null,
+    el('span', { class: 'grid-overlay' },
+      el('span', {
+        class: 'grid-like-count',
+        onClick: (event) => {
+          event.stopPropagation();
+          openLikesModal(post.id);
+        },
+      }, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
+      el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
+    ),
+  );
 }
 
-function monogramOf(value) {
+function domainOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return url; }
+}function monogramOf(value) {
   const text = String(value || '').replace(/^www\./i, '').trim();
   return text ? text[0].toUpperCase() : '?';
 }

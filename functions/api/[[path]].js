@@ -52,6 +52,24 @@ const MAX_COLLABORATORS = 10;
 const MAX_CONTEXT_STORY = 1000;
 const MAX_CONTEXT_PLACE = 120;
 
+/* Long-form articles. The body is structured, safe line markup (headings,
+ * quotes, lists, paragraphs with inline bold/italic/code/link) stored as plain
+ * text — never HTML — and bounded so one post stays small. */
+const MAX_ARTICLE_TITLE = 120;
+const MAX_ARTICLE_BODY = 20000;
+
+/** Normalize an article body without ever interpreting it as HTML: CRLF to LF,
+ *  strip NUL and stray control characters, collapse blank runs, trim, clamp. */
+function normalizeArticleBody(value) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim();
+  return text.slice(0, MAX_ARTICLE_BODY);
+}
+
 /** Direct-message reaction set. Kept separate from post/comment likes, and
  *  never includes the retired "smile". */
 const MESSAGE_REACTIONS = ['heart', 'star', 'sparkle', 'thumbsUp'];
@@ -446,6 +464,9 @@ function postView(row, pinnedId = null) {
     coverMediaId: cover && cover.id !== null ? cover.id : null,
     coverCrop: row.cover_crop ? cropValue(row.cover_crop) : (cover ? cover.crop : null),
     caption: row.caption || '',
+    article: row.article_body
+      ? { title: row.article_title || '', body: row.article_body }
+      : null,
     createdAt: row.created_at,
     commentsEnabled: row.comments_enabled === undefined || row.comments_enabled === null
       ? true
@@ -2678,6 +2699,9 @@ async function createPost(request, env, { user }) {
   let contextMemoryAt = null;
   let contextSongId = null;
   let collaboratorNames = [];
+  // Long-form article fields; empty for every note/photo/poll.
+  let articleTitle = '';
+  let articleBody = '';
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image. A poll carries its own content, so a caption is
@@ -2695,7 +2719,11 @@ async function createPost(request, env, { user }) {
     contextMemoryAt = parseMemoryAt(body.contextMemoryAt);
     contextSongId = await sanitizeContextSongId(env, user.id, body.contextSongId);
     collaboratorNames = asList(body.collaborators);
-    if (!caption && !pollInput) throw new HttpError(400, 'A note cannot be empty.');
+    if (body.article && typeof body.article === 'object') {
+      articleTitle = clampText(body.article.title, MAX_ARTICLE_TITLE);
+      articleBody = normalizeArticleBody(body.article.body ?? body.article.content);
+    }
+    if (!caption && !pollInput && !articleBody) throw new HttpError(400, 'A note cannot be empty.');
   } else if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
     const gallery = form.getAll('images').filter((file) => file && typeof file !== 'string' && file.size > 0);
@@ -2774,9 +2802,9 @@ async function createPost(request, env, { user }) {
   let postId;
   try {
     const result = await env.DB.prepare(
-      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, comments_enabled, preview_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, article_title, article_body, comments_enabled, preview_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
     )
-      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, previewDisabled ? 1 : 0, createdAt)
+      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, articleTitle, articleBody, previewDisabled ? 1 : 0, createdAt)
       .run();
     postId = result.meta.last_row_id;
     await syncMentions(env, 'post_mentions', 'post_id', postId, caption, user.id, { postId });
@@ -3150,6 +3178,10 @@ async function updatePost(request, env, { user, params }) {
   let contextSongId = existingCtx ? (existingCtx.song_id ?? null) : null;
   let metaTouched = false;
   let mediaSpoilerList = null;
+  // Article fields default to whatever the row already has, so a caption-only
+  // edit never disturbs a long-form post; they change only when sent.
+  let articleTitle = row.article_title || '';
+  let articleBody = row.article_body || '';
 
   const applyPresentation = async (get) => {
     const spoilerValue = get('spoiler');
@@ -3228,10 +3260,20 @@ async function updatePost(request, env, { user, params }) {
     const body = await readJson(request);
     if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
     if (body.previewDisabled !== undefined) previewDisabled = !!body.previewDisabled;
+    if (body.article !== undefined) {
+      if (body.article && typeof body.article === 'object') {
+        articleTitle = clampText(body.article.title, MAX_ARTICLE_TITLE);
+        articleBody = normalizeArticleBody(body.article.body ?? body.article.content);
+      } else {
+        // Sending an explicit null clears the article, leaving a plain note.
+        articleTitle = '';
+        articleBody = '';
+      }
+    }
     await applyPresentation((key) => (key in body ? body[key] : undefined));
   }
 
-  if (!image && !caption) throw new HttpError(400, 'A note cannot be empty.');
+  if (!image && !caption && !articleBody) throw new HttpError(400, 'A note cannot be empty.');
 
   const mediaRows = await env.DB.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')
     .bind(id)
@@ -3275,8 +3317,8 @@ async function updatePost(request, env, { user, params }) {
       .run();
   }
 
-  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, preview_disabled = ? WHERE id = ?')
-    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, previewDisabled ? 1 : 0, id)
+  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, article_title = ?, article_body = ?, preview_disabled = ? WHERE id = ?')
+    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, articleTitle, articleBody, previewDisabled ? 1 : 0, id)
     .run();
   await syncMentions(env, 'post_mentions', 'post_id', id, caption, user.id, { postId: id });
   await syncPostHashtags(env, id, caption);
