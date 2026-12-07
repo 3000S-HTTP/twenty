@@ -49,11 +49,33 @@ const qs = (params) => {
 };
 
 /** Upload with real progress events (fetch cannot report upload progress). */
-function uploadWithProgress(path, form, onProgress) {
+function uploadWithProgress(path, form, onProgress, options = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', path);
+    xhr.open(options.method || 'POST', path);
     xhr.withCredentials = true;
+    let settled = false;
+    const succeed = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const failWith = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const failure = (message, status = 0) => new ApiError(localizeError(message), status);
+    const abortError = () => {
+      const error = new ApiError('Upload cancelled.', 0);
+      error.name = 'AbortError';
+      return error;
+    };
+    const signal = options.signal;
+    if (signal && signal.aborted) {
+      failWith(abortError());
+      return;
+    }
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
     });
@@ -64,12 +86,24 @@ function uploadWithProgress(path, form, onProgress) {
       } catch {
         data = {};
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new ApiError(localizeError(data.error || 'Something went wrong.'), xhr.status));
+      if (xhr.status >= 200 && xhr.status < 300) succeed(data);
+      else failWith(failure(data.error || 'Something went wrong.', xhr.status));
     });
-    xhr.addEventListener('error', () => reject(new ApiError('You appear to be offline.', 0)));
-    xhr.addEventListener('abort', () => reject(new ApiError('Upload cancelled.', 0)));
-    xhr.send(form);
+    xhr.addEventListener('error', () => failWith(failure('You appear to be offline.')));
+    xhr.addEventListener('abort', () => failWith(abortError()));
+    if (signal) {
+      const onAbort = () => {
+        try { xhr.abort(); } catch { /* ignore */ }
+        failWith(abortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      xhr.addEventListener('loadend', () => signal.removeEventListener('abort', onAbort));
+    }
+    try {
+      xhr.send(form);
+    } catch (error) {
+      failWith(failure(error?.message || 'Something went wrong.'));
+    }
   });
 }
 
@@ -131,7 +165,10 @@ export const api = {
   feed: ({ before, limit, mode, reposts, order } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),
-  createPostWithProgress: (form, onProgress) => uploadWithProgress('/api/posts', form, onProgress),
+  createPostWithProgress: (form, onProgress, options = {}) =>
+    uploadWithProgress('/api/posts', form, onProgress, { method: 'POST', signal: options.signal }),
+  updateProfileWithProgress: (form, onProgress, options = {}) =>
+    uploadWithProgress('/api/me', form, onProgress, { method: 'PATCH', signal: options.signal }),
   createNote: (caption, previewDisabled, meta) => request('POST', '/api/posts', { caption, previewDisabled: !!previewDisabled, ...(meta || {}) }),
   createPollPost: (poll, meta) => request('POST', '/api/posts', { poll, ...(meta || {}) }),
   editPost: (id, data) => request('PATCH', `/api/posts/${id}`, data),

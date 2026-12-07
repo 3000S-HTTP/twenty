@@ -2025,11 +2025,13 @@ async function listFriends(_request, env, { user, params }) {
     `SELECT u.* FROM friendships f JOIN users u
        ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
      WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
-       AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+       AND u.deactivated_at IS NULL
      ORDER BY f.updated_at DESC LIMIT 500`,
   )
     .bind(target.id, target.id, target.id)
     .all();
+  // Deleted accounts stay visible here on purpose: a stale friendship must be
+  // removable. They are marked deleted by withRelation/publicUser.
   return json(200, { users: await withRelation(env, rows.results || [], user ? user.id : null) });
 }
 

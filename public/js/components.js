@@ -5,6 +5,8 @@ import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t } from './i18n.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
 import { applyCrop } from './crop.js';
+import { createUploadManager } from './upload-manager.js';
+import { formatBytes } from './media.js';
 
 /** A compact row describing a user, used in search results and pickers. */
 export function userRow(user, { action } = {}) {
@@ -371,6 +373,8 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
       clear(body);
       const user = state.user;
       let avatarFile = null;
+      let avatarOriginalSize = 0;
+      let avatarController = null;
       let avatarCrop = user.avatarCrop || null;
       let previewUrl = user.avatar;
 
@@ -400,6 +404,7 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
           const crop = await openCropEditor({ src: objectUrl, crop: null, title: t('crop.avatarTitle'), round: true });
           if (!crop) { URL.revokeObjectURL(objectUrl); fileInput.value = ''; return; }
           avatarFile = new File([blob], 'avatar.' + (blob.type.split('/')[1] || 'jpg'), { type: blob.type });
+          avatarOriginalSize = file.size;
           avatarCrop = crop;
           if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
           previewUrl = objectUrl;
@@ -439,8 +444,18 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
 
       const errorBox = el('div');
       const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('action.save'));
+      const avatarQueue = createUploadManager({
+        items: [],
+        onCancel: () => {
+          if (avatarController) avatarController.abort();
+        },
+        onRetry: () => {
+          if (!saveBtn.disabled) saveBtn.click();
+        },
+      });
 
       saveBtn.addEventListener('click', async () => {
+        if (saveBtn.disabled) return;
         saveBtn.disabled = true;
         saveBtn.textContent = t('action.saving');
         const form = new FormData();
@@ -450,16 +465,47 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
         form.append('link', linkInput.value);
         form.append('avatarCrop', cropPayload(avatarCrop));
         if (avatarFile) form.append('avatar', avatarFile);
+        if (avatarFile) {
+          avatarQueue.setItems([{
+            id: 'avatar',
+            name: avatarFile.name,
+            size: avatarFile.size,
+            note: avatarOriginalSize > avatarFile.size
+              ? t('upload.compressedFrom', {
+                  from: formatBytes(avatarOriginalSize), to: formatBytes(avatarFile.size),
+                })
+              : t('upload.originalSize', { size: formatBytes(avatarFile.size) }),
+          }]);
+          avatarQueue.show();
+          avatarQueue.start();
+          avatarController = new AbortController();
+        }
         try {
-          const { user: updated } = await api.updateProfile(form);
+          let updated;
+          if (avatarFile) {
+            ({ user: updated } = await api.updateProfileWithProgress(
+              form,
+              (ratio) => avatarQueue.progress(ratio),
+              { signal: avatarController.signal },
+            ));
+            avatarQueue.done();
+          } else {
+            ({ user: updated } = await api.updateProfile(form));
+          }
           setUser(updated);
           toast(t('comp.profileUpdated'), 'success');
           close();
           onSaved?.(updated);
         } catch (error) {
+          if (avatarFile) {
+            if (error && error.name === 'AbortError') avatarQueue.cancelled();
+            else avatarQueue.fail(error.message);
+          }
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
           saveBtn.disabled = false;
           saveBtn.textContent = t('action.save');
+        } finally {
+          avatarController = null;
         }
       });
 
@@ -500,6 +546,7 @@ export function openEditProfile(onSaved, { tab: initialTab = 'profile' } = {}) {
         ),
         el('div', { class: 'field' }, el('label', { text: t('comp.pronouns') }), pronounsInput, pronounList, el('span', { class: 'hint', text: t('comp.pronounsHint') })),
         el('div', { class: 'field' }, el('label', { text: t('comp.profileLink') }), linkInput, el('span', { class: 'hint', text: t('comp.profileLinkHint') })),
+        avatarQueue.node,
         errorBox,
         el('div', { class: 'modal-actions' }, saveBtn),
       );

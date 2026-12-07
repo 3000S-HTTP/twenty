@@ -3919,3 +3919,106 @@ button.status-bubble { cursor: pointer; }
 .deactivated-icon .pixel-icon { width: 1.5rem; height: 1.5rem; }
 .deactivated-title { font-size: 1.2rem; margin: 0 0 .4rem; }
 .deactivated-actions { display: flex; gap: .6rem; justify-content: center; margin-top: 1.1rem; flex-wrap: wrap; }
+
+/* ---------- Upload queue ---------------------------------------------- */
+.upload-queue {
+  margin-top: .8rem;
+  padding: .7rem;
+  border: 2px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+}
+.upload-queue[hidden] { display: none; }
+.upload-queue-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .5rem;
+  flex-wrap: wrap;
+  margin-bottom: .45rem;
+}
+.upload-queue-title { font-size: .9rem; }
+.upload-queue-summary { font-size: .75rem; color: var(--muted); }
+.upload-queue-list {
+  list-style: none;
+  margin: 0 0 .5rem;
+  padding: 0;
+  display: grid;
+  gap: .35rem;
+  max-height: 11rem;
+  overflow-y: auto;
+}
+.upload-queue-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "dot name state"
+    "dot note state";
+  column-gap: .5rem;
+  align-items: center;
+  padding: .3rem .45rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--card-2);
+}
+.upload-queue-dot {
+  grid-area: dot;
+  width: .55rem;
+  height: .55rem;
+  border: 2px solid var(--line);
+  background: var(--muted);
+}
+.upload-queue-name {
+  grid-area: name;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .84rem;
+}
+.upload-queue-note {
+  grid-area: note;
+  font-size: .72rem;
+  color: var(--muted);
+}
+.upload-queue-item-state {
+  grid-area: state;
+  font-size: .72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.upload-queue-item.state-uploading .upload-queue-dot,
+.upload-queue-item.state-done .upload-queue-dot { background: var(--accent); border-color: var(--accent); }
+.upload-queue-item.state-failed .upload-queue-dot { background: var(--danger); border-color: var(--danger); }
+.upload-queue-item.state-cancelled .upload-queue-dot { background: transparent; border-style: dashed; }
+.upload-queue-meter {
+  height: 6px;
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  overflow: hidden;
+}
+.upload-queue-meter[hidden] { display: none; }
+.upload-queue-bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+  transition: width .15s linear;
+}
+.upload-queue-foot {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  flex-wrap: wrap;
+  margin-top: .45rem;
+}
+.upload-queue-status { margin: 0; font-size: .8rem; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) {
+  .upload-queue-bar { transition: none; }
+}
+
+/* Buttons keep their own display, so [hidden] needs to win here. */
+.upload-queue [hidden] { display: none !important; }
+
+/* The hidden attribute must always win over author display rules. */
+[hidden] { display: none !important; }

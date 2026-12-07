@@ -3686,3 +3686,70 @@ Object.assign(fr, {
   'export.expired': 'Ce lien a expiré. Créez une nouvelle archive.',
   'export.failed': 'L\u2019archive n\u2019a pas pu être préparée. Réessayez.',
 });
+/* ---- Upload manager -------------------------------------------------- */
+Object.assign(en, {
+  'upload.title': 'Upload queue',
+  'upload.files': '{count} files · {size}',
+  'upload.cancel': 'Cancel upload',
+  'upload.cancelling': 'Cancelling\u2026',
+  'upload.retry': 'Retry',
+  'upload.uploading': 'Uploading\u2026',
+  'upload.progress': 'Uploading\u2026 {percent}%',
+  'upload.done': 'Upload complete.',
+  'upload.failed': 'Upload failed.',
+  'upload.cancelled': 'Upload cancelled. Retry when you are ready.',
+  'upload.compressedFrom': 'Compressed {from} \u2192 {to}',
+  'upload.originalSize': '{size}',
+  'upload.itemReady': 'Ready',
+  'upload.itemUploading': 'Uploading',
+  'upload.itemDone': 'Uploaded',
+  'upload.itemFailed': 'Not sent',
+  'upload.itemCancelled': 'Cancelled',
+  'upload.unnamed': 'File',
+});
+
+Object.assign(fa, {
+  'upload.title': 'صف بارگذاری',
+  'upload.files': '{count} فایل · {size}',
+  'upload.cancel': 'لغو بارگذاری',
+  'upload.cancelling': 'در حال لغو\u2026',
+  'upload.retry': 'تلاش دوباره',
+  'upload.uploading': 'در حال بارگذاری\u2026',
+  'upload.progress': 'در حال بارگذاری\u2026 {percent}٪',
+  'upload.done': 'بارگذاری کامل شد.',
+  'upload.failed': 'بارگذاری ناموفق بود.',
+  'upload.cancelled': 'بارگذاری لغو شد. هر وقت آماده بودی دوباره تلاش کن.',
+  'upload.compressedFrom': 'فشرده شد {from} \u2192 {to}',
+  'upload.originalSize': '{size}',
+  'upload.itemReady': 'آماده',
+  'upload.itemUploading': 'در حال ارسال',
+  'upload.itemDone': 'ارسال شد',
+  'upload.itemFailed': 'ارسال نشد',
+  'upload.itemCancelled': 'لغو شد',
+  'upload.unnamed': 'فایل',
+});
+
+Object.assign(fr, {
+  'upload.title': 'File d\u2019envoi',
+  'upload.files': '{count} fichiers · {size}',
+  'upload.cancel': 'Annuler l\u2019envoi',
+  'upload.cancelling': 'Annulation\u2026',
+  'upload.retry': 'Réessayer',
+  'upload.uploading': 'Envoi\u2026',
+  'upload.progress': 'Envoi\u2026 {percent} %',
+  'upload.done': 'Envoi terminé.',
+  'upload.failed': 'L\u2019envoi a échoué.',
+  'upload.cancelled': 'Envoi annulé. Réessayez quand vous voulez.',
+  'upload.compressedFrom': 'Compressé {from} \u2192 {to}',
+  'upload.originalSize': '{size}',
+  'upload.itemReady': 'Prêt',
+  'upload.itemUploading': 'Envoi',
+  'upload.itemDone': 'Envoyé',
+  'upload.itemFailed': 'Non envoyé',
+  'upload.itemCancelled': 'Annulé',
+  'upload.unnamed': 'Fichier',
+});
+/* ---- Upload queue singular ------------------------------------------- */
+Object.assign(en, { 'upload.filesOne': '{count} file · {size}' });
+Object.assign(fa, { 'upload.filesOne': '{count} فایل · {size}' });
+Object.assign(fr, { 'upload.filesOne': '{count} fichier · {size}' });

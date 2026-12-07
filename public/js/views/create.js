@@ -7,6 +7,8 @@ import { openCropEditor, cropPayload } from '../imgedit.js';
 import { applyCrop } from '../crop.js';
 import { buildPollComposer } from '../poll.js';
 import { openMultiUserPicker } from '../components.js';
+import { createUploadManager } from '../upload-manager.js';
+import { formatBytes } from '../media.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -16,6 +18,18 @@ function uploadName(item) {
   const type = item.blob.type;
   const ext = type === 'image/png' ? 'png' : type === 'image/gif' ? 'gif' : type === 'image/webp' ? 'webp' : 'jpg';
   return `upload.${ext}`;
+}
+
+/** Content fingerprint so the same picture is never queued twice, even when a
+ *  browser or a share sheet hands us a fresh name/timestamp for it. */
+async function fingerprint(blob, fallback) {
+  try {
+    if (!globalThis.crypto?.subtle) return fallback;
+    const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  } catch {
+    return fallback;
+  }
 }
 
 export async function renderCreate(mount) {
@@ -42,6 +56,15 @@ export async function renderCreate(mount) {
 
   /* ---- shared bits ---- */
   const errorBox = el('div');
+  let uploadController = null;
+  /** Real aggregate progress only; no per-file byte guessing and no pause. */
+  const uploadQueue = createUploadManager({
+    items: [],
+    onCancel: () => {
+      if (uploadController) uploadController.abort();
+    },
+    onRetry: () => submitPhotos(),
+  });
 
   /* ---- photo mode ---- */
   const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only', multiple: true });
@@ -63,12 +86,7 @@ export async function renderCreate(mount) {
     paint();
   });
 
-  const progressBar = el('span');
-  const progressStatus = el('p', { class: 'upload-status' });
-  const progressWrap = el('div', { class: 'mt', style: { display: 'none' } },
-    el('div', { class: 'upload-meter' }, progressBar),
-    progressStatus,
-  );
+  /* The upload queue's node is created once and re-appended across repaints. */
 
   const drop = el('div', {
     class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': t('create.chooseAria'),
@@ -337,7 +355,7 @@ export async function renderCreate(mount) {
       ),
       extrasPanel(),
       errorBox,
-      progressWrap,
+      uploadQueue.node,
       el('div', { class: 'row wrap' }, photoShareBtn, photoCancelBtn),
     );
     if (!uploading) setTimeout(() => caption.focus(), 0);
@@ -509,10 +527,18 @@ export async function renderCreate(mount) {
           toast(t('create.tooLarge'), 'error');
           continue;
         }
+        const hash = await fingerprint(optimized.blob, key);
+        if (selected.some((item) => item.hash === hash)) {
+          toast(t('create.duplicate'), 'error');
+          continue;
+        }
         selected.push({
           ...optimized,
           name: file.name,
           size: optimized.blob.size,
+          originalSize: file.size,
+          compressed: optimized.blob.size < file.size,
+          hash,
           key,
           url: URL.createObjectURL(optimized.blob),
           crop: null,
@@ -545,18 +571,7 @@ export async function renderCreate(mount) {
     }
   }
 
-  photoShareBtn.addEventListener('click', async () => {
-    if (!selected.length || uploading) return;
-    uploading = true;
-    errorBox.replaceChildren();
-    progressWrap.style.display = '';
-    progressBar.style.width = '0%';
-    progressStatus.textContent = t('create.uploadProgress', { percent: formatNumber(0) });
-    clear(photoShareBtn);
-    photoShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
-    photoShareBtn.disabled = true;
-    photoCancelBtn.disabled = true;
-
+  function buildPhotoForm() {
     const form = new FormData();
     if (selected.length === 1) {
       form.append('image', selected[0].blob, uploadName(selected[0]));
@@ -582,26 +597,55 @@ export async function renderCreate(mount) {
     form.append('contextMemoryAt', meta.contextMemoryAt);
     form.append('contextSongId', meta.contextSongId);
     form.append('collaborators', JSON.stringify(meta.collaborators));
+    return form;
+  }
 
+  async function submitPhotos() {
+    if (!selected.length || uploading) return;
+    uploading = true;
+    errorBox.replaceChildren();
+    uploadQueue.setItems(selected.map((item) => ({
+      id: item.key,
+      name: item.name,
+      size: item.size,
+      note: item.compressed && item.originalSize
+        ? t('upload.compressedFrom', { from: formatBytes(item.originalSize), to: formatBytes(item.size) })
+        : t('upload.originalSize', { size: formatBytes(item.size) }),
+    })));
+    uploadQueue.show();
+    uploadQueue.start();
+    clear(photoShareBtn);
+    photoShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
+    photoShareBtn.disabled = true;
+    photoCancelBtn.disabled = true;
+
+    uploadController = new AbortController();
     try {
-      await api.createPostWithProgress(form, (ratio) => {
-        const percent = Math.round(ratio * 100);
-        progressBar.style.width = `${percent}%`;
-        progressStatus.textContent = t('create.uploadProgress', { percent: formatNumber(percent) });
+      await api.createPostWithProgress(buildPhotoForm(), (ratio) => uploadQueue.progress(ratio), {
+        signal: uploadController.signal,
       });
+      uploadQueue.done();
       toast(t(selected.length > 1 ? 'create.carouselPosted' : 'create.posted'), 'success');
       clearSelection();
       navigate('/');
     } catch (error) {
-      errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
-      progressWrap.style.display = 'none';
       uploading = false;
       clear(photoShareBtn);
       photoShareBtn.append(icon('send', 'sm'), t(selected.length > 1 ? 'create.carouselLabel' : 'create.share'));
       photoShareBtn.disabled = false;
       photoCancelBtn.disabled = false;
+      if (error && error.name === 'AbortError') {
+        uploadQueue.cancelled();
+      } else {
+        uploadQueue.fail(error.message);
+        errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+      }
+    } finally {
+      uploadController = null;
     }
-  });
+  }
+
+  photoShareBtn.addEventListener('click', submitPhotos);
 
   function paintNote() {
     syncNote();
