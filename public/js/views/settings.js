@@ -1,5 +1,5 @@
 import { el, icon, clear, avatar, creatorBadge, toast, spinner } from '../ui.js';
-import { state, emit, setUser } from '../store.js';
+import { state, emit, setUser, navigate } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
@@ -159,6 +159,12 @@ export function renderSettings(mount) {
     };
     body.appendChild(card('lock', 'settings.privacy', [
       el('p', { class: 'hint', text: t('settings.privacyHint') }),
+      el('div', { class: 'settings-row' },
+        el('span', { class: 'settings-label', text: t('privacy.title') }),
+        el('div', { class: 'spacer' }),
+        el('button', { class: 'btn sm', type: 'button', onClick: () => navigate('/privacy') },
+          icon('lock', 'sm'), t('privacy.open')),
+      ),
       privacyToggle('readReceipts', 'settings.readReceipts', 'settings.readReceiptsHint'),
       privacyToggle('typingIndicators', 'settings.typingIndicators', 'settings.typingIndicatorsHint'),
       privacyToggle('linkPreviews', 'settings.linkPreviews', 'settings.linkPreviewsHint'),

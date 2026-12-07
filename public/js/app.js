@@ -13,6 +13,7 @@ import { renderMessages } from './views/messages.js';
 import { renderProfile } from './views/profile.js';
 import { renderPost } from './views/post.js';
 import { renderSettings } from './views/settings.js';
+import { renderPrivacy } from './views/privacy.js';
 import { renderFriends } from './views/friends.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
@@ -211,6 +212,7 @@ async function route() {
   try {
     if (!first) return await renderFeed(main);
     if (first === 'settings') return renderSettings(main);
+  if (first === 'privacy') return renderPrivacy(main);
     if (first === 'create') return await renderCreate(main);
     if (first === 'messages') return await renderMessages(main, { id: second });
     if (first === 'friends') return await renderFriends(main);
