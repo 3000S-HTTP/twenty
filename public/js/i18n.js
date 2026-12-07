@@ -3593,3 +3593,54 @@ Object.assign(fr, {
   'privacy.tipPreviews': 'Les aperçus de liens sont activés, donc les liens peuvent récupérer un aperçu depuis le site lié.',
   'privacy.tipMutes': 'Vous avez {count} comptes masqués. Leurs publications sont cachées de votre fil.',
 });
+/* ---- Account deactivation -------------------------------------------- */
+Object.assign(en, {
+  'deactivate.title': 'Deactivate account',
+  'deactivate.hint': 'Take a break without deleting anything. Your profile and posts are hidden from others, you are signed out, and nobody can message you. Your posts, comments, messages, friendships and media are kept, and you can reactivate any time by signing in again.',
+  'deactivate.password': 'Your password',
+  'deactivate.action': 'Deactivate account',
+  'deactivate.needPassword': 'Enter your password first.',
+  'deactivate.confirmTitle': 'Deactivate your account?',
+  'deactivate.confirmMessage': 'Your profile and posts will be hidden, you will be signed out, and others cannot message you. Nothing is deleted, and you can reactivate by signing in again.',
+  'deactivate.done': 'Account deactivated.',
+  'deactivate.screenTitle': 'Your account is deactivated',
+  'deactivate.screenBody': 'You are signed out and your profile is hidden. Your posts, messages, friendships and media are saved. Reactivate to come back.',
+  'deactivate.reactivate': 'Reactivate account',
+  'deactivate.reactivated': 'Welcome back.',
+  'deactivate.reactivateFailed': 'Could not reactivate. Try again.',
+  'deactivate.logout': 'Log out',
+});
+
+Object.assign(fa, {
+  'deactivate.title': 'غیرفعال‌کردن حساب',
+  'deactivate.hint': 'بدون حذف هیچ‌چیز استراحت کن. پروفایل و پست‌هایت از دید دیگران پنهان می‌شود، از حساب خارج می‌شوی و کسی نمی‌تواند به تو پیام بدهد. پست‌ها، نظرها، پیام‌ها، دوستی‌ها و رسانه‌هایت نگه داشته می‌شوند و هر زمان با ورود دوباره می‌توانی حساب را فعال کنی.',
+  'deactivate.password': 'گذرواژه‌ات',
+  'deactivate.action': 'غیرفعال‌کردن حساب',
+  'deactivate.needPassword': 'اول گذرواژه‌ات را وارد کن.',
+  'deactivate.confirmTitle': 'حسابت غیرفعال شود؟',
+  'deactivate.confirmMessage': 'پروفایل و پست‌هایت پنهان می‌شوند، از حساب خارج می‌شوی و دیگران نمی‌توانند به تو پیام بدهند. هیچ‌چیز حذف نمی‌شود و با ورود دوباره می‌توانی فعالش کنی.',
+  'deactivate.done': 'حساب غیرفعال شد.',
+  'deactivate.screenTitle': 'حساب تو غیرفعال است',
+  'deactivate.screenBody': 'از حساب خارج شده‌ای و پروفایلت پنهان است. پست‌ها، پیام‌ها، دوستی‌ها و رسانه‌هایت ذخیره شده‌اند. برای بازگشت، حساب را فعال کن.',
+  'deactivate.reactivate': 'فعال‌کردن حساب',
+  'deactivate.reactivated': 'خوش برگشتی.',
+  'deactivate.reactivateFailed': 'فعال‌سازی ممکن نشد. دوباره تلاش کن.',
+  'deactivate.logout': 'خروج',
+});
+
+Object.assign(fr, {
+  'deactivate.title': 'Désactiver le compte',
+  'deactivate.hint': 'Faites une pause sans rien supprimer. Votre profil et vos publications sont masqués, vous êtes déconnecté et personne ne peut vous écrire. Vos publications, commentaires, messages, amitiés et médias sont conservés, et vous pouvez réactiver à tout moment en vous reconnectant.',
+  'deactivate.password': 'Votre mot de passe',
+  'deactivate.action': 'Désactiver le compte',
+  'deactivate.needPassword': 'Saisissez d’abord votre mot de passe.',
+  'deactivate.confirmTitle': 'Désactiver votre compte ?',
+  'deactivate.confirmMessage': 'Votre profil et vos publications seront masqués, vous serez déconnecté et les autres ne pourront plus vous écrire. Rien n’est supprimé, et vous pouvez réactiver en vous reconnectant.',
+  'deactivate.done': 'Compte désactivé.',
+  'deactivate.screenTitle': 'Votre compte est désactivé',
+  'deactivate.screenBody': 'Vous êtes déconnecté et votre profil est masqué. Vos publications, messages, amitiés et médias sont conservés. Réactivez pour revenir.',
+  'deactivate.reactivate': 'Réactiver le compte',
+  'deactivate.reactivated': 'Bon retour.',
+  'deactivate.reactivateFailed': 'Impossible de réactiver. Réessayez.',
+  'deactivate.logout': 'Se déconnecter',
+});

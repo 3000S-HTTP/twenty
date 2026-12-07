@@ -8,6 +8,9 @@
  */
 
 const SESSION_COOKIE = 'pg_session';
+/* While deactivated, only these endpoints stay available so the owner can see
+ * their state, log out, or reactivate. Everything else is refused centrally. */
+const DEACTIVATION_ROUTES = new Set(['/api/auth/me', '/api/auth/logout', '/api/me/reactivate']);
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const PBKDF2_ITERATIONS = 100000;
 // D1 caps a single row (and therefore a BLOB) at 2,000,000 bytes. Uploads are
@@ -238,6 +241,7 @@ function publicUser(row, viewerId) {
     deleted: !!row.deleted_at,
     // Privacy toggles are only ever exposed to their owner.
     ...(viewerId === row.id ? {
+      deactivated: !!row.deactivated_at,
       readReceipts: row.read_receipts === undefined || row.read_receipts === null
         ? true : !!Number(row.read_receipts),
       typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
@@ -1215,6 +1219,26 @@ async function markReleaseSeen(request, env, { user }) {
   return json(200, { ok: true, releaseSeen: await listReleaseSeen(env, user.id) });
 }
 
+/* ------------------------------------------------------------------ */
+/* Account deactivation (reversible, separate from deletion)           */
+/* ------------------------------------------------------------------ */
+
+async function deactivateAccount(request, env, { user }) {
+  const body = await readJson(request);
+  const password = String(body.password ?? '');
+  if (!(await verifyPassword(password, user.password_salt, user.password_hash))) {
+    throw new HttpError(400, 'Your password is not correct.');
+  }
+  await env.DB.prepare('UPDATE users SET deactivated_at = ? WHERE id = ?').bind(Date.now(), user.id).run();
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+  return json(200, { ok: true, deactivated: true }, { 'set-cookie': clearedCookie() });
+}
+
+async function reactivateAccount(_request, env, { user }) {
+  await env.DB.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').bind(user.id).run();
+  return json(200, { ok: true, user: publicUser(await userRow(env, user.id), user.id) });
+}
+
 async function forgot(request, env) {
   const body = await readJson(request);
   const email = clampText(body.email, 120).toLowerCase();
@@ -1513,12 +1537,12 @@ async function searchUsers(_request, env, { user, url }) {
   const q = clampText(url.searchParams.get('q'), 40);
   const rows = q
     ? await env.DB.prepare(
-        `SELECT * FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ? AND deleted_at IS NULL
+        `SELECT * FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL
          ORDER BY username LIMIT 20`,
       )
         .bind(`%${q}%`, `%${q}%`, user ? user.id : 0)
         .all()
-    : await env.DB.prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 20')
+    : await env.DB.prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL ORDER BY id DESC LIMIT 20')
         .bind(user ? user.id : 0)
         .all();
   return json(200, { users: await withRelation(env, rows.results || [], user ? user.id : null) });
@@ -1526,7 +1550,7 @@ async function searchUsers(_request, env, { user, url }) {
 
 async function getProfile(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
-  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
   const rows = await env.DB.prepare(
     `${POST_SELECT} WHERE p.hidden_from_profile = 0 AND (
@@ -1774,7 +1798,7 @@ async function isMuted(env, viewerId, targetId) {
  */
 async function addFriend(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
-  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot add yourself.');
 
   const existing = await env.DB.prepare(
@@ -1866,6 +1890,7 @@ async function listFriends(_request, env, { user, params }) {
     `SELECT u.* FROM friendships f JOIN users u
        ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
      WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
+       AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
      ORDER BY f.updated_at DESC LIMIT 500`,
   )
     .bind(target.id, target.id, target.id)
@@ -1877,7 +1902,7 @@ async function listFriends(_request, env, { user, params }) {
 async function listFriendRequests(_request, env, { user }) {
   const rows = await env.DB.prepare(
     `SELECT u.* FROM friendships f JOIN users u ON u.id = f.requester_id
-     WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL
+     WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
      ORDER BY f.created_at DESC LIMIT 200`,
   )
     .bind(user.id)
@@ -2205,6 +2230,7 @@ async function listPosts(_request, env, { user, url }) {
   // ---- posts ----
   const postClauses = [];
   const postParams = [viewer, viewer];
+  postClauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
   if (viewer) {
     postClauses.push(mutedAuthorClause('p.user_id'));
     postParams.push(viewer, stamp);
@@ -2233,6 +2259,8 @@ async function listPosts(_request, env, { user, url }) {
   // ---- reposts (hidden when the viewer muted the resharer or the author) ----
   const repostClauses = [];
   const repostParams = [viewer, viewer];
+  repostClauses.push('r.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  repostClauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
   if (viewer) {
     repostClauses.push(mutedAuthorClause('r.user_id'));
     repostParams.push(viewer, stamp);
@@ -3475,7 +3503,7 @@ async function openConversation(request, env, { user }) {
   const body = await readJson(request);
   const username = clampText(body.username, 20);
   const other = await userByName(env, username);
-  if (!other) throw new HttpError(404, 'No user with that name.');
+  if (!other || other.deleted_at || other.deactivated_at) throw new HttpError(404, 'No user with that name.');
   if (other.id === user.id) {
     // Opening a chat with yourself resolves to your private Saved Messages.
     const row = await ensureSelfConversation(env, user.id);
@@ -3570,6 +3598,12 @@ async function sendMessage(request, env, { user, params }) {
     .bind(id, user.id, user.id)
     .first();
   if (!conv) throw new HttpError(404, 'Conversation not found.');
+  // A deactivated account cannot receive new messages. Existing history is kept.
+  const otherId = conv.user_a === user.id ? conv.user_b : conv.user_a;
+  if (otherId !== user.id) {
+    const other = await userRow(env, otherId);
+    if (!other || other.deleted_at || other.deactivated_at) throw new HttpError(403, 'This account is not available.');
+  }
   const body = await readJson(request);
   const text = clampText(body.body, 2000);
   const attachment = await normalizeAttachment(env, body.attachment);
@@ -4977,6 +5011,8 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['POST', /^\/api\/me\/deactivate$/, true, deactivateAccount],
+  ['POST', /^\/api\/me\/reactivate$/, true, reactivateAccount],
   ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
   ['PUT', /^\/api\/me\/status$/, true, setStatus],
   ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
@@ -5064,6 +5100,11 @@ async function route(request, env, context) {
   }
 
   const { user } = await currentUser(request, env);
+
+  // A deactivated account may only read its own state, reactivate, or log out.
+  if (user && user.deactivated_at && !DEACTIVATION_ROUTES.has(pathname)) {
+    return json(403, { error: 'This account is deactivated. Reactivate it to continue.' });
+  }
 
   for (const [method, pattern, needsAuth, handler] of routes) {
     if (request.method !== method) continue;

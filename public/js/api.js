@@ -88,6 +88,8 @@ export const api = {
   changeUsername: (username) => request('PATCH', '/api/me/username', { username }),
   reorderProfile: (order) => request('POST', '/api/me/profile-order', { order }),
   deleteAccount: (data) => request('DELETE', '/api/me', data),
+  deactivateAccount: (password) => request('POST', '/api/me/deactivate', { password }),
+  reactivateAccount: () => request('POST', '/api/me/reactivate'),
 
   searchUsers: (q) => request('GET', `/api/users${qs({ q })}`),
   profile: (username) => request('GET', `/api/users/${encodeURIComponent(username)}`),

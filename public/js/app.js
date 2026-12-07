@@ -17,6 +17,7 @@ import { renderPrivacy } from './views/privacy.js';
 import { renderFriends } from './views/friends.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
+import { renderDeactivated } from './views/deactivated.js';
 import { APP_VERSION, openWhatsNew } from './whats-new.js';
 
 const app = document.getElementById('app');
@@ -192,6 +193,16 @@ async function route() {
     return;
   }
 
+  // A temporarily deactivated account only sees the reactivation screen.
+  if (state.user.deactivated) {
+    clear(app);
+    shellNavRefs = [];
+    const mount = el('div');
+    app.appendChild(mount);
+    renderDeactivated(mount);
+    return;
+  }
+
   if (AUTH_ROUTES.includes(parts[0])) {
     history.replaceState(null, '', '#/');
     return route();
@@ -241,6 +252,7 @@ function markReleaseSeen() {
 }
 
 function maybeShowWhatsNew() {
+  if (state.user && state.user.deactivated) return;
   let seen = null;
   try { seen = localStorage.getItem(WHATS_NEW_KEY); } catch { /* storage may be blocked */ }
   if (seen === APP_VERSION || releaseSeenRemotely() || whatsNewShowing) return;

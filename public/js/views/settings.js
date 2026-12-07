@@ -1,4 +1,4 @@
-import { el, icon, clear, avatar, creatorBadge, toast, spinner } from '../ui.js';
+import { el, icon, clear, avatar, creatorBadge, toast, spinner, confirmDialog } from '../ui.js';
 import { state, emit, setUser, navigate } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { api } from '../api.js';
@@ -457,6 +457,41 @@ export function renderSettings(mount) {
         mutedList.appendChild(el('p', { class: 'muted', text: error.message }));
       }
     })();
+
+    /* ---- temporarily deactivate (reversible, not deletion) ---- */
+    if (!user.isCreator) {
+      const password = el('input', { type: 'password', autocomplete: 'current-password', placeholder: t('deactivate.password') });
+      const deactivateBtn = el('button', { class: 'btn', type: 'button' }, icon('pause', 'sm'), t('deactivate.action'));
+      deactivateBtn.addEventListener('click', async () => {
+        if (!password.value) { toast(t('deactivate.needPassword'), 'error'); return; }
+        const ok = await confirmDialog({
+          title: t('deactivate.confirmTitle'),
+          message: t('deactivate.confirmMessage'),
+          confirmLabel: t('deactivate.action'),
+          cancelLabel: t('action.cancel'),
+          danger: true,
+        });
+        if (!ok) return;
+        deactivateBtn.disabled = true;
+        try {
+          await api.deactivateAccount(password.value);
+          toast(t('deactivate.done'), 'success');
+          emit('logout');
+        } catch (error) {
+          toast(error.message, 'error');
+          deactivateBtn.disabled = false;
+          password.value = '';
+        }
+      });
+      body.appendChild(card('pause', 'deactivate.title', [
+        el('p', { class: 'hint', text: t('deactivate.hint') }),
+        el('div', { class: 'field' },
+          el('label', { text: t('deactivate.password') }),
+          password,
+        ),
+        el('div', { class: 'row' }, el('div', { class: 'spacer' }), deactivateBtn),
+      ]));
+    }
 
     /* ---- danger zone ---- */
     if (user.isCreator) {

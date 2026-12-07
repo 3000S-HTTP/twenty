@@ -21,6 +21,9 @@ import * as sse from './sse.js';
 
 const SESSION_COOKIE = 'pg_session';
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
+/* While deactivated, only these endpoints stay available so the owner can see
+ * their state, log out, or reactivate. Everything else is refused centrally. */
+const DEACTIVATION_ROUTES = new Set(['/api/auth/me', '/api/auth/logout', '/api/me/reactivate']);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5_000_000; // Songs are stored as files on the dev server.
@@ -102,6 +105,7 @@ function publicUser(row, viewerId) {
     deleted: !!row.deleted_at,
     // Privacy toggles are only ever exposed to their owner.
     ...(viewerId === row.id ? {
+      deactivated: !!row.deactivated_at,
       readReceipts: row.read_receipts === undefined || row.read_receipts === null
         ? true : !!Number(row.read_receipts),
       typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
@@ -1081,6 +1085,31 @@ async function markReleaseSeen(req, res, { user }) {
   json(res, 200, { ok: true, releaseSeen: listReleaseSeen(user.id) });
 }
 
+/* ------------------------------------------------------------------ */
+/* Account deactivation (reversible, separate from deletion)           */
+/* ------------------------------------------------------------------ */
+
+/** Temporarily deactivate the account. Requires the current password, hides
+ *  the account, and invalidates every session so no old token can keep acting.
+ *  Nothing is deleted: posts, comments, messages, friendships and media stay. */
+async function deactivateAccount(req, res, { user }) {
+  const body = await readJson(req);
+  const password = String(body.password ?? '');
+  if (!verifyPassword(password, user.password_salt, user.password_hash)) {
+    throw new HttpError(400, 'Your password is not correct.');
+  }
+  db.prepare('UPDATE users SET deactivated_at = ? WHERE id = ?').run(now(), user.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  endSession(req, res);
+  json(res, 200, { ok: true, deactivated: true });
+}
+
+/** Reactivate the same account. Safe to call more than once. */
+function reactivateAccount(_req, res, { user }) {
+  db.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').run(user.id);
+  json(res, 200, { ok: true, user: publicUser(userRow(user.id), user.id) });
+}
+
 async function forgot(req, res) {
   rateLimit(req, 'forgot', 10, 15 * 60 * 1000);
   const body = await readJson(req);
@@ -1410,19 +1439,19 @@ function searchUsers(req, res, { user, url }) {
     ? db
         .prepare(
           `SELECT * FROM users
-           WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ? AND deleted_at IS NULL
+           WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL
            ORDER BY username LIMIT 20`,
         )
         .all(`%${q}%`, `%${q}%`, user ? user.id : 0)
     : db
-        .prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 20')
+        .prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL ORDER BY id DESC LIMIT 20')
         .all(user ? user.id : 0);
   json(res, 200, { users: withRelation(rows, user ? user.id : null) });
 }
 
 function getProfile(req, res, { user, params }) {
   const target = userByName(params.username);
-  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
   const viewer = user ? user.id : null;
   const posts = db
     .prepare(
@@ -1647,7 +1676,7 @@ function isMuted(viewerId, targetId) {
  */
 async function addFriend(_req, res, { user, params }) {
   const target = userByName(params.username);
-  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot add yourself.');
 
   const existing = db
@@ -1733,6 +1762,7 @@ function listFriends(_req, res, { user, params }) {
       `SELECT u.* FROM friendships f JOIN users u
          ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
        WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
+         AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
        ORDER BY f.updated_at DESC LIMIT 500`,
     )
     .all(target.id, target.id, target.id);
@@ -1744,7 +1774,7 @@ function listFriendRequests(_req, res, { user }) {
   const rows = db
     .prepare(
       `SELECT u.* FROM friendships f JOIN users u ON u.id = f.requester_id
-       WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL
+       WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
        ORDER BY f.created_at DESC LIMIT 200`,
     )
     .all(user.id);
@@ -1759,7 +1789,7 @@ function listFriendRequests(_req, res, { user }) {
  *  unrelated to blocking — friendships, comments and messages are untouched. */
 async function muteUser(req, res, { user, params }) {
   const target = userByName(params.username);
-  if (!target || target.deleted_at) throw new HttpError(404, 'That profile does not exist.');
+  if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot mute yourself.');
   // An optional duration makes this a temporary mute; without one it stays
   // permanent, exactly as before.
@@ -2046,6 +2076,8 @@ function listPosts(req, res, { user, url }) {
   // ---- posts ----
   const postClauses = [];
   const postParams = [viewer, viewer]; // liked, reposted
+  // Deactivated accounts keep their posts, but they are hidden from the feed.
+  postClauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
   if (viewer) {
     postClauses.push(mutedAuthorClause('p.user_id'));
     postParams.push(viewer, stamp);
@@ -2076,6 +2108,8 @@ function listPosts(req, res, { user, url }) {
   // ---- reposts (hidden when the viewer muted the resharer or the author) ----
   const repostClauses = [];
   const repostParams = [viewer, viewer];
+  repostClauses.push('r.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  repostClauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
   if (viewer) {
     repostClauses.push(mutedAuthorClause('r.user_id'));
     repostParams.push(viewer, stamp);
@@ -3226,7 +3260,7 @@ async function openConversation(req, res, { user }) {
   const body = await readJson(req);
   const username = clampText(body.username, 20);
   const other = userByName(username);
-  if (!other) throw new HttpError(404, 'No user with that name.');
+  if (!other || other.deleted_at || other.deactivated_at) throw new HttpError(404, 'No user with that name.');
   if (other.id === user.id) {
     // Opening a chat with yourself resolves to your private Saved Messages.
     const row = ensureSelfConversation(user.id);
@@ -3317,6 +3351,12 @@ async function sendMessage(req, res, { user, params }) {
     .prepare('SELECT * FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
     .get(id, user.id, user.id);
   if (!conv) throw new HttpError(404, 'Conversation not found.');
+  // A deactivated account cannot receive new messages. Existing history is kept.
+  const otherId = conv.user_a === user.id ? conv.user_b : conv.user_a;
+  if (otherId !== user.id) {
+    const other = userRow(otherId);
+    if (!other || other.deleted_at || other.deactivated_at) throw new HttpError(403, 'This account is not available.');
+  }
   const body = await readJson(req);
   const text = clampText(body.body, 2000);
   const attachment = normalizeAttachment(body.attachment);
@@ -4742,6 +4782,8 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['POST', /^\/api\/me\/deactivate$/, true, deactivateAccount],
+  ['POST', /^\/api\/me\/reactivate$/, true, reactivateAccount],
   ['POST', /^\/api\/me\/release-seen$/, true, markReleaseSeen],
   ['PUT', /^\/api\/me\/status$/, true, setStatus],
   ['DELETE', /^\/api\/me\/status$/, true, deleteStatus],
@@ -4824,6 +4866,14 @@ export async function handleApi(req, res, url) {
   if (!pathname.startsWith('/api/')) return false;
 
   const { user } = currentUser(req);
+
+  // A deactivated account may only read its own state, reactivate, or log out.
+  // Its sessions are cleared on deactivation; this also blocks any fresh login
+  // from acting until the owner reactivates.
+  if (user && user.deactivated_at && !DEACTIVATION_ROUTES.has(pathname)) {
+    json(res, 403, { error: 'This account is deactivated. Reactivate it to continue.' });
+    return true;
+  }
 
   // Server-Sent Events stream lives outside the normal request/response cycle.
   if (pathname === '/api/events' && req.method === 'GET') {
