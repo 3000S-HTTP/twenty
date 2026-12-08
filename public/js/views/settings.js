@@ -55,8 +55,8 @@ export function renderSettings(mount) {
     for (const theme of THEMES) {
       const active = getTheme() === theme.id;
       const glyph = theme.id === 'iron' ? 'sword'
-        : theme.id === 'oled-white' ? 'sun'
-          : theme.id === 'oled-black' ? 'moon'
+        : theme.id === 'pride-white' ? 'sun'
+          : theme.id === 'pride-black' ? 'moon'
             : theme.id === 'christmas' || theme.id === 'persian' ? 'ornament'
               : null;
       const p = theme.preview;
@@ -128,11 +128,11 @@ export function renderSettings(mount) {
       getTheme() === 'persian'
         ? el('p', { class: 'hint persian-hint' }, icon('ornament', 'sm'), t('settings.persianHint'))
         : null,
-      getTheme() === 'oled-white'
-        ? el('p', { class: 'hint oled-hint' }, icon('sun', 'sm'), t('settings.oledWhiteHint'))
+      getTheme() === 'pride-white'
+        ? el('p', { class: 'hint pride-hint' }, icon('sun', 'sm'), t('settings.prideWhiteHint'))
         : null,
-      getTheme() === 'oled-black'
-        ? el('p', { class: 'hint oled-hint' }, icon('moon', 'sm'), t('settings.oledBlackHint'))
+      getTheme() === 'pride-black'
+        ? el('p', { class: 'hint pride-hint' }, icon('moon', 'sm'), t('settings.prideBlackHint'))
         : null,
       el('span', { class: 'settings-label density-label', text: t('settings.density') }),
       densityRow(),

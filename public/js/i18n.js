@@ -3913,22 +3913,22 @@ Object.assign(fr, {
   'density.compact': 'Compact',
 });
 
-/* ---- Version 7.0.5: OLED themes, denser Compact, fixes ---------------- */
+/* ---- Version 7.0.5: Pride themes, denser Compact, fixes ---------------- */
 Object.assign(en, {
   'settings.version': 'Version 7.0.5',
   'history.subtitle': 'From the first build to 7.0.5',
 
-  'history.v705.title': 'Version 7.0.5 — colourful OLED themes, a denser Compact mode and fixes',
-  'history.v705.summary': 'A focused update: two OLED themes with their own rainbow pixel identity and typography, a genuinely denser Compact layout, redesigned theme previews, and a round of fixes.',
-  'history.v705.p1': 'Adds OLED White, a bright white surface with a tall pixel face, and OLED Black, a true-black surface with a chunky arcade face; rainbow pixel details cover the whole app and your choice is remembered.',
+  'history.v705.title': 'Version 7.0.5 — colourful Pride themes, a denser Compact mode and fixes',
+  'history.v705.summary': 'A focused update: two Pride themes with their own rainbow pixel identity, a genuinely denser Compact layout, redesigned theme previews, and a round of fixes.',
+  'history.v705.p1': 'Adds Pride White, a bright white surface, and Pride Black, a true-black surface; rainbow pixel details cover the whole app and your choice is remembered.',
   'history.v705.p2': 'Compact mode is now meaningfully denser through cards, posts, comments, notifications, messages, profiles and settings, while text stays readable and phone touch targets keep their size.',
   'history.v705.p3': 'Redesigns every theme preview as a miniature post card that shows the real background, cards, accents and typography, and fixes layout, contrast and interaction issues found in an app-wide audit.',
 
   'whatsNew.v705.heading': "What's new in TWENTY 7.0.5",
-  'whatsNew.v705.lead': 'This update brings two colourful OLED themes, a much denser Compact layout and a set of fixes.',
+  'whatsNew.v705.lead': 'This update brings two colourful Pride themes, a much denser Compact layout and a set of fixes.',
   'whatsNew.v705.gThemes': 'New themes',
-  'whatsNew.v705.oledTitle': 'OLED White and OLED Black',
-  'whatsNew.v705.oledBody': 'Two distinct pixel-art identities: OLED White pairs a bright white canvas with a tall pixel face, OLED Black pairs true black with a chunky arcade face. Both use rainbow pixel details, cover every screen and remember your choice.',
+  'whatsNew.v705.prideTitle': 'Pride White and Pride Black',
+  'whatsNew.v705.prideBody': 'Two distinct pixel-art identities: Pride White pairs a bright white canvas with rainbow pixel details, Pride Black pairs true black with neon rainbow accents, and both now use the same TWENTY typography as every other theme. They cover every screen and remember your choice.',
   'whatsNew.v705.gLayout': 'Compact mode',
   'whatsNew.v705.compactTitle': 'A genuinely denser layout',
   'whatsNew.v705.compactBody': 'Compact now tightens posts, comments, notifications, messages, profiles, settings and cards, so more fits on screen while text stays readable.',
@@ -3936,27 +3936,27 @@ Object.assign(en, {
   'whatsNew.v705.fixesTitle': 'Bugs and polish',
   'whatsNew.v705.fixesBody': 'An app-wide audit fixed layout, contrast and interaction issues, the theme previews now show each theme accurately, and the version labels read 7.0.5 everywhere.',
 
-  'settings.theme.oledWhite': 'OLED White',
-  'settings.theme.oledBlack': 'OLED Black',
-  'settings.oledWhiteHint': 'A bright white surface with rainbow pixel details and a tall pixel face — made for white OLED screens.',
-  'settings.oledBlackHint': 'True black with neon rainbow pixel details and a chunky arcade face — made for OLED screens.',
+  'settings.theme.prideWhite': 'Pride White',
+  'settings.theme.prideBlack': 'Pride Black',
+  'settings.prideWhiteHint': 'A bright white surface with rainbow pixel details, using the shared TWENTY typography — made for bright, crisp screens.',
+  'settings.prideBlackHint': 'True black with neon rainbow pixel details, using the shared TWENTY typography — made for deep-black screens.',
 });
 
 Object.assign(fa, {
   'settings.version': 'نسخه ۷.۰.۵',
   'history.subtitle': 'از اولین ساخت تا 7.0.5',
 
-  'history.v705.title': 'نسخه 7.0.5 — پوسته‌های رنگارنگ OLED، حالت فشرده‌تر و رفع اشکال',
-  'history.v705.summary': 'یک به‌روزرسانی متمرکز: دو پوسته OLED با هویت پیکسلی رنگین‌کمانی و تایپوگرافی مستقل، چیدمان فشرده واقعاً متراکم‌تر، پیش‌نمایش‌های بازطراحی‌شده و مجموعه‌ای از رفع اشکال‌ها.',
-  'history.v705.p1': 'OLED White با سطح سفید روشن و فونت پیکسلی بلند، و OLED Black با سطح مشکی واقعی و فونت آرکید درشت اضافه شد؛ جزئیات پیکسلی رنگین‌کمانی کل برنامه را می‌پوشاند و انتخاب شما به یاد می‌ماند.',
+  'history.v705.title': 'نسخه 7.0.5 — پوسته‌های رنگارنگ پراید، حالت فشرده‌تر و رفع اشکال',
+  'history.v705.summary': 'یک به‌روزرسانی متمرکز: دو پوسته پراید با هویت پیکسلی رنگین‌کمانی و همان تایپوگرافی مشترک TWENTY، چیدمان فشرده واقعاً متراکم‌تر، پیش‌نمایش‌های بازطراحی‌شده و مجموعه‌ای از رفع اشکال‌ها.',
+  'history.v705.p1': 'Pride سفید با سطح سفید روشن و Pride مشکی با سطح مشکی واقعی اضافه شد؛ جزئیات پیکسلی رنگین‌کمانی کل برنامه را می‌پوشاند و انتخاب شما به یاد می‌ماند.',
   'history.v705.p2': 'حالت فشرده اکنون در کارت‌ها، پست‌ها، نظرها، اعلان‌ها، پیام‌ها، پروفایل و تنظیمات به‌مراتب متراکم‌تر است، در حالی که متن خوانا می‌ماند و اندازه لمس در گوشی حفظ می‌شود.',
   'history.v705.p3': 'همه پیش‌نمایش‌های پوسته به کارت پست مینیاتوری تبدیل شدند که پس‌زمینه، کارت‌ها، رنگ تأکید و تایپوگرافی واقعی هر پوسته را نشان می‌دهد؛ همچنین مشکلات چیدمان، کنتراست و تعامل در بازبینی سراسری برطرف شد.',
 
   'whatsNew.v705.heading': 'تازه‌های TWENTY 7.0.5',
-  'whatsNew.v705.lead': 'این به‌روزرسانی دو پوسته رنگارنگ OLED، چیدمان فشرده بسیار متراکم‌تر و مجموعه‌ای از رفع اشکال‌ها را به همراه دارد.',
+  'whatsNew.v705.lead': 'این به‌روزرسانی دو پوسته رنگارنگ پراید، چیدمان فشرده بسیار متراکم‌تر و مجموعه‌ای از رفع اشکال‌ها را به همراه دارد.',
   'whatsNew.v705.gThemes': 'پوسته‌های تازه',
-  'whatsNew.v705.oledTitle': 'OLED White و OLED Black',
-  'whatsNew.v705.oledBody': 'دو هویت متمایز پیکسلی: OLED White سطح سفید روشن را با یک فونت پیکسلی بلند ترکیب می‌کند و OLED Black مشکی واقعی را با فونت آرکید درشت. هر دو از جزئیات پیکسلی رنگین‌کمانی استفاده می‌کنند، همه صفحه‌ها را می‌پوشانند و انتخاب شما را نگه می‌دارند.',
+  'whatsNew.v705.prideTitle': 'پراید سفید و پراید مشکی',
+  'whatsNew.v705.prideBody': 'دو هویت متمایز پیکسلی: پراید سفید بوم سفید روشن را با جزئیات پیکسلی رنگین‌کمانی ترکیب می‌کند و پراید مشکی مشکی واقعی را با جزئیات نئونی رنگین‌کمانی؛ هر دو اکنون از همان تایپوگرافی مشترک TWENTY استفاده می‌کنند، همه صفحه‌ها را می‌پوشانند و انتخاب شما را نگه می‌دارند.',
   'whatsNew.v705.gLayout': 'حالت فشرده',
   'whatsNew.v705.compactTitle': 'چیدمانی واقعاً متراکم‌تر',
   'whatsNew.v705.compactBody': 'حالت فشرده اکنون پست‌ها، نظرها، اعلان‌ها، پیام‌ها، پروفایل، تنظیمات و کارت‌ها را جمع‌وجورتر می‌کند تا چیزهای بیشتری در صفحه جا شود، در حالی که متن خوانا می‌ماند.',
@@ -3964,27 +3964,27 @@ Object.assign(fa, {
   'whatsNew.v705.fixesTitle': 'اشکال‌ها و صیقل',
   'whatsNew.v705.fixesBody': 'یک بازبینی سراسری مشکلات چیدمان، کنتراست و تعامل را برطرف کرد، پیش‌نمایش پوسته‌ها اکنون هر پوسته را دقیق نشان می‌دهد و برچسب نسخه همه‌جا 7.0.5 است.',
 
-  'settings.theme.oledWhite': 'OLED سفید',
-  'settings.theme.oledBlack': 'OLED مشکی',
-  'settings.oledWhiteHint': 'سطح سفید روشن با جزئیات پیکسلی رنگین‌کمانی و فونت پیکسلی بلند — ساخته‌شده برای نمایشگرهای سفید OLED.',
-  'settings.oledBlackHint': 'مشکی واقعی با جزئیات نئونی رنگین‌کمانی و فونت آرکید درشت — ساخته‌شده برای نمایشگرهای OLED.',
+  'settings.theme.prideWhite': 'پراید سفید',
+  'settings.theme.prideBlack': 'پراید مشکی',
+  'settings.prideWhiteHint': 'سطح سفید روشن با جزئیات پیکسلی رنگین‌کمانی، با همان تایپوگرافی مشترک TWENTY — ساخته‌شده برای نمایشگرهای روشن و شفاف.',
+  'settings.prideBlackHint': 'مشکی واقعی با جزئیات نئونی رنگین‌کمانی، با همان تایپوگرافی مشترک TWENTY — ساخته‌شده برای نمایشگرهای مشکی عمیق.',
 });
 
 Object.assign(fr, {
   'settings.version': 'Version 7.0.5',
   'history.subtitle': 'Du premier build à la 7.0.5',
 
-  'history.v705.title': 'Version 7.0.5 — thèmes OLED colorés, mode Compact plus dense et corrections',
-  'history.v705.summary': 'Une mise à jour ciblée : deux thèmes OLED avec leur propre identité pixel arc-en-ciel et leur typographie, une mise en page Compact réellement plus dense, des aperçus redessinés et une série de corrections.',
-  'history.v705.p1': 'Ajoute OLED White, une surface blanche lumineuse avec une grande police pixel, et OLED Black, un noir pur avec une police arcade épaisse ; des détails pixel arc-en-ciel couvrent toute l’application et votre choix est mémorisé.',
+  'history.v705.title': 'Version 7.0.5 — thèmes Pride colorés, mode Compact plus dense et corrections',
+  'history.v705.summary': 'Une mise à jour ciblée : deux thèmes Pride avec leur propre identité pixel arc-en-ciel et la typographie partagée de TWENTY, une mise en page Compact réellement plus dense, des aperçus redessinés et une série de corrections.',
+  'history.v705.p1': 'Ajoute Pride White, une surface blanche lumineuse, et Pride Black, un noir pur ; des détails pixel arc-en-ciel couvrent toute l’application et votre choix est mémorisé.',
   'history.v705.p2': 'Le mode Compact est désormais nettement plus dense dans les cartes, publications, commentaires, notifications, messages, profils et réglages, tout en gardant un texte lisible et des cibles tactiles intactes sur téléphone.',
   'history.v705.p3': 'Redessine chaque aperçu de thème en une mini-carte de publication qui montre le vrai fond, les cartes, les accents et la typographie, et corrige des problèmes de mise en page, de contraste et d’interaction relevés lors d’un audit global.',
 
   'whatsNew.v705.heading': 'Nouveautés de TWENTY 7.0.5',
-  'whatsNew.v705.lead': 'Cette mise à jour apporte deux thèmes OLED colorés, une mise en page Compact bien plus dense et une série de corrections.',
+  'whatsNew.v705.lead': 'Cette mise à jour apporte deux thèmes Pride colorés, une mise en page Compact bien plus dense et une série de corrections.',
   'whatsNew.v705.gThemes': 'Nouveaux thèmes',
-  'whatsNew.v705.oledTitle': 'OLED White et OLED Black',
-  'whatsNew.v705.oledBody': 'Deux identités pixel distinctes : OLED White associe une toile blanche lumineuse à une grande police pixel, OLED Black associe le noir pur à une police arcade épaisse. Les deux utilisent des détails pixel arc-en-ciel, couvrent tous les écrans et mémorisent votre choix.',
+  'whatsNew.v705.prideTitle': 'Pride White et Pride Black',
+  'whatsNew.v705.prideBody': 'Deux identités pixel distinctes : Pride White associe une toile blanche lumineuse à des détails pixel arc-en-ciel, Pride Black associe le noir pur à des accents néon arc-en-ciel, et les deux adoptent désormais la même typographie TWENTY que tous les autres thèmes. Ils couvrent tous les écrans et mémorisent votre choix.',
   'whatsNew.v705.gLayout': 'Mode Compact',
   'whatsNew.v705.compactTitle': 'Une mise en page vraiment plus dense',
   'whatsNew.v705.compactBody': 'Compact resserre désormais les publications, commentaires, notifications, messages, profils, réglages et cartes pour afficher plus de contenu, tout en gardant un texte lisible.',
@@ -3992,8 +3992,8 @@ Object.assign(fr, {
   'whatsNew.v705.fixesTitle': 'Bugs et finitions',
   'whatsNew.v705.fixesBody': 'Un audit global a corrigé des problèmes de mise en page, de contraste et d’interaction, les aperçus de thèmes montrent désormais chaque thème fidèlement, et les libellés de version affichent 7.0.5 partout.',
 
-  'settings.theme.oledWhite': 'OLED blanc',
-  'settings.theme.oledBlack': 'OLED noir',
-  'settings.oledWhiteHint': 'Une surface blanche lumineuse avec des détails pixel arc-en-ciel et une grande police pixel — pensée pour les écrans OLED blancs.',
-  'settings.oledBlackHint': 'Un noir pur avec des détails néon arc-en-ciel et une police arcade épaisse — pensé pour les écrans OLED.',
+  'settings.theme.prideWhite': 'Pride blanc',
+  'settings.theme.prideBlack': 'Pride noir',
+  'settings.prideWhiteHint': 'Une surface blanche lumineuse avec des détails pixel arc-en-ciel, dans la typographie partagée de TWENTY — pensée pour les écrans clairs et nets.',
+  'settings.prideBlackHint': 'Un noir pur avec des détails néon arc-en-ciel, dans la typographie partagée de TWENTY — pensé pour les écrans au noir profond.',
 });

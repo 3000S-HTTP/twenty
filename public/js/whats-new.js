@@ -23,7 +23,7 @@ export const ANNOUNCEMENTS = {
       {
         titleKey: 'whatsNew.v705.gThemes',
         items: [
-          { icon: 'theme', titleKey: 'whatsNew.v705.oledTitle', bodyKey: 'whatsNew.v705.oledBody' },
+          { icon: 'theme', titleKey: 'whatsNew.v705.prideTitle', bodyKey: 'whatsNew.v705.prideBody' },
         ],
       },
       {

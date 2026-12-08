@@ -308,12 +308,13 @@ html[lang='fa'] {
   --persian-arch: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20shape-rendering%3D%27crispEdges%27%20viewBox%3D%270%200%2072%2072%27%3E%3Crect%20x%3D%2734%27%20y%3D%272%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%276%27%20width%3D%2712%27%20height%3D%276%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2734%27%20y%3D%276%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%2358b3aa%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2712%27%20width%3D%2724%27%20height%3D%276%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2710%27%20width%3D%2712%27%20height%3D%274%27%20fill%3D%27%2358b3aa%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2718%27%20width%3D%2740%27%20height%3D%276%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2716%27%20width%3D%2724%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2722%27%20width%3D%2740%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2710%27%20y%3D%2724%27%20width%3D%2752%27%20height%3D%2744%27%20fill%3D%27%232c2417%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2726%27%20width%3D%2744%27%20height%3D%2740%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2726%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2750%27%20y%3D%2726%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2734%27%20width%3D%276%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%2748%27%20y%3D%2734%27%20width%3D%276%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2730%27%20width%3D%2712%27%20height%3D%2712%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2732%27%20y%3D%2732%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2752%27%20width%3D%2736%27%20height%3D%274%27%20fill%3D%27%23a9713f%27%2F%3E%3Crect%20x%3D%2720%27%20y%3D%2756%27%20width%3D%2732%27%20height%3D%274%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2726%27%20y%3D%2760%27%20width%3D%2720%27%20height%3D%274%27%20fill%3D%27%23a9713f%27%2F%3E%3C%2Fsvg%3E");
 }
 
-/* OLED WHITE — a clean, bright all-white surface with near-black text and
-   hairline separators. Made for white-OLED panels: flat, uncluttered and
+/* PRIDE WHITE - a clean, bright all-white surface with near-black text and
+   hairline separators. Made for white panels: flat, uncluttered and
    high-contrast, so the hard pixel drop-shadows are switched off and borders
-   are reduced to subtle dividers. Palette and surface only; every other theme
-   is untouched. */
-[data-theme='oled-white'] {
+   are reduced to subtle dividers. It uses the shared TWENTY typography; its
+   identity comes from rainbow pixel accents, not a separate face. Palette and
+   surface only; every other theme is untouched. */
+[data-theme='pride-white'] {
   color-scheme: light;
   --bg: #ffffff;
   --bg-2: #eceef2;
@@ -334,11 +335,9 @@ html[lang='fa'] {
   --glow: #9aa2af;
   --like: #d92d3a;
   --bw: 2px;
-  /* OLED White identity: a tall, airy pixel face and a saturated rainbow that
-     is used only for hairlines, pixel corners and active-state accents. */
-  --font-display: 'Jersey 10', 'Silkscreen', 'RooyinFree', ui-monospace, monospace;
-  --font-pixel: 'Jersey 10', 'RooyinFree', 'Pixelify Sans', sans-serif;
-  --track: .035em;
+  /* Pride White identity: a saturated rainbow used only for hairlines, pixel
+     corners and active-state accents. Typography is inherited from :root so it
+     matches every other theme exactly. */
   --rb-1: #ff3d6e;
   --rb-2: #ff9f1c;
   --rb-3: #ffd60a;
@@ -354,14 +353,16 @@ html[lang='fa'] {
     var(--rb-1) 0 12.5%, var(--rb-2) 12.5% 25%, var(--rb-3) 25% 37.5%,
     var(--rb-4) 37.5% 50%, var(--rb-5) 50% 62.5%, var(--rb-6) 62.5% 75%,
     var(--rb-7) 75% 87.5%, var(--rb-1) 87.5% 100%);
-  --oled-glow: rgba(111, 91, 240, .18);
-  --oled-rainbow-size: 64px;
+  --pride-glow: rgba(111, 91, 240, .18);
+  --pride-rainbow-size: 64px;
 }
 
-/* OLED BLACK — a true #000000 ground with dark-grey surfaces, light text and
+/* PRIDE BLACK - a true #000000 ground with dark-grey surfaces, light text and
    subtle separators. The accent is an almost-white tone so primary buttons and
-   active states read with maximum contrast on black. Palette only. */
-[data-theme='oled-black'] {
+   active states read with maximum contrast on black. It uses the shared TWENTY
+   typography; its identity comes from neon rainbow accents, not a separate
+   face. Palette only. */
+[data-theme='pride-black'] {
   color-scheme: dark;
   --bg: #000000;
   --bg-2: #0c0c0e;
@@ -382,11 +383,9 @@ html[lang='fa'] {
   --glow: #e8c66a;
   --like: #ff5f6d;
   --bw: 2px;
-  /* OLED Black identity: a chunky arcade face and neon rainbow details that
-     glow gently against true black. */
-  --font-display: 'Silkscreen', 'Pixelify Sans', 'RooyinFree', ui-monospace, monospace;
-  --font-pixel: 'Silkscreen', 'RooyinFree', 'Pixelify Sans', sans-serif;
-  --track: 0;
+  /* Pride Black identity: neon rainbow details that glow gently against true
+     black. Typography is inherited from :root so it matches every other theme
+     exactly. */
   --rb-1: #ff3d81;
   --rb-2: #ff9f1c;
   --rb-3: #ffe14d;
@@ -402,21 +401,21 @@ html[lang='fa'] {
     var(--rb-1) 0 12.5%, var(--rb-2) 12.5% 25%, var(--rb-3) 25% 37.5%,
     var(--rb-4) 37.5% 50%, var(--rb-5) 50% 62.5%, var(--rb-6) 62.5% 75%,
     var(--rb-7) 75% 87.5%, var(--rb-1) 87.5% 100%);
-  --oled-glow: rgba(61, 201, 255, .4);
-  --oled-rainbow-size: 64px;
+  --pride-glow: rgba(61, 201, 255, .4);
+  --pride-rainbow-size: 64px;
 }
 
-/* Text selection on the OLED themes follows the accent so it always contrasts,
-   and the settings hint for each OLED theme uses a quiet accent. */
-[data-theme='oled-white'] ::selection { background: var(--accent); color: var(--accent-ink); }
-[data-theme='oled-black'] ::selection { background: var(--accent); color: var(--accent-ink); }
-/* OLED panels want a genuinely flat ground: drop the app-wide 24px graph-paper
+/* Text selection on the Pride themes follows the accent so it always contrasts,
+   and the settings hint for each Pride theme uses a quiet accent. */
+[data-theme='pride-white'] ::selection { background: var(--accent); color: var(--accent-ink); }
+[data-theme='pride-black'] ::selection { background: var(--accent); color: var(--accent-ink); }
+/* Pride panels want a genuinely flat ground: drop the app-wide 24px graph-paper
    grid so the field is truly pure white / true black instead of a visible
    pattern. Other themes keep their grid untouched. */
-[data-theme='oled-white'] body,
-[data-theme='oled-black'] body { background-image: none; }
-.oled-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }
-.oled-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; color: var(--accent); }
+[data-theme='pride-white'] body,
+[data-theme='pride-black'] body { background-image: none; }
+.pride-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }
+.pride-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; color: var(--accent); }
 
 * { box-sizing: border-box; }
 
@@ -2360,37 +2359,37 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
   width: .35rem; height: .35rem; background: var(--pv-accent);
   box-shadow: 3px -3px 0 var(--pv-accent-2);
 }
-/* OLED previews: true white/black grounds, a rainbow hairline, multicolour
-   pixel corners and the theme's own pixel face. */
-.theme-option[data-theme-id='oled-white'] .theme-preview,
-.theme-option[data-theme-id='oled-black'] .theme-preview { padding-top: .58rem; }
-.theme-option[data-theme-id='oled-white'] .theme-preview {
+/* Pride previews: true white/black grounds, a rainbow hairline, multicolour
+   pixel corners and the shared TWENTY typography. */
+.theme-option[data-theme-id='pride-white'] .theme-preview,
+.theme-option[data-theme-id='pride-black'] .theme-preview { padding-top: .58rem; }
+.theme-option[data-theme-id='pride-white'] .theme-preview {
   --pv-rainbow: linear-gradient(90deg, #ff3d6e 0 12.5%, #ff9f1c 12.5% 25%, #ffd60a 25% 37.5%, #2fbf71 37.5% 50%, #2496e8 50% 62.5%, #6f5bf0 62.5% 75%, #c94de0 75% 87.5%, #ff3d6e 87.5% 100%);
 }
-.theme-option[data-theme-id='oled-black'] .theme-preview {
+.theme-option[data-theme-id='pride-black'] .theme-preview {
   --pv-rainbow: linear-gradient(90deg, #ff3d81 0 12.5%, #ff9f1c 12.5% 25%, #ffe14d 25% 37.5%, #39e58c 37.5% 50%, #3dc9ff 50% 62.5%, #8b7bff 62.5% 75%, #e05cff 75% 87.5%, #ff3d81 87.5% 100%);
 }
-.theme-option[data-theme-id='oled-white'] .theme-preview::before,
-.theme-option[data-theme-id='oled-black'] .theme-preview::before {
+.theme-option[data-theme-id='pride-white'] .theme-preview::before,
+.theme-option[data-theme-id='pride-black'] .theme-preview::before {
   content: ''; position: absolute; inset-block-start: 0; inset-inline: 0; height: 4px;
   background: var(--pv-rainbow);
 }
-.theme-option[data-theme-id='oled-white'] .theme-preview::after,
-.theme-option[data-theme-id='oled-black'] .theme-preview::after {
+.theme-option[data-theme-id='pride-white'] .theme-preview::after,
+.theme-option[data-theme-id='pride-black'] .theme-preview::after {
   content: ''; position: absolute; inset-block-end: 4px; inset-inline-end: 4px;
   width: 4px; height: 4px; background: #ff3d81;
   box-shadow: 6px 0 0 #ffd60a, 12px 0 0 #3dc9ff, 0 6px 0 #39e58c;
 }
-.theme-option[data-theme-id='oled-black'] .theme-preview::after { filter: drop-shadow(0 0 4px rgba(61, 201, 255, .55)); }
-.theme-option[data-theme-id='oled-white'] .pv-title,
-.theme-option[data-theme-id='oled-black'] .pv-title {
+.theme-option[data-theme-id='pride-black'] .theme-preview::after { filter: drop-shadow(0 0 4px rgba(61, 201, 255, .55)); }
+.theme-option[data-theme-id='pride-white'] .pv-title,
+.theme-option[data-theme-id='pride-black'] .pv-title {
   align-self: flex-start; padding-bottom: 2px; line-height: 1.05;
   background-image: var(--pv-rainbow); background-repeat: no-repeat;
   background-size: 100% 2px; background-position: bottom left;
 }
-.theme-option[data-theme-id='oled-black'] .pv-title { color: #fff; text-shadow: 0 0 6px rgba(139, 123, 255, .55); }
-.theme-option[data-theme-id='oled-white'] .theme-label .pixel-icon { color: #2496e8; }
-.theme-option[data-theme-id='oled-black'] .theme-label .pixel-icon { color: #3dc9ff; }
+.theme-option[data-theme-id='pride-black'] .pv-title { color: #fff; text-shadow: 0 0 6px rgba(139, 123, 255, .55); }
+.theme-option[data-theme-id='pride-white'] .theme-label .pixel-icon { color: #2496e8; }
+.theme-option[data-theme-id='pride-black'] .theme-label .pixel-icon { color: #3dc9ff; }
 .theme-label { display: flex; align-items: center; justify-content: space-between; gap: .3rem; font-family: var(--font-pixel); font-size: .82rem; line-height: 1.35; }
 .theme-label .pixel-icon { width: .9rem; height: .9rem; color: var(--accent); }
 
@@ -3554,8 +3553,8 @@ body.chat-open .messages-layout .bubbles {
 [data-theme='christmas'] { --link: var(--yellow); --link-on-accent: var(--yellow); }
 [data-theme='iron'] { --link: var(--accent); --link-on-accent: var(--cherry); }
 [data-theme='persian'] { --link: var(--accent); --link-on-accent: var(--glow); }
-[data-theme='oled-white'] { --link: #1e5fb0; --link-on-accent: #bcd6ff; }
-[data-theme='oled-black'] { --link: #8ec5ff; --link-on-accent: #0a3a6b; }
+[data-theme='pride-white'] { --link: #1e5fb0; --link-on-accent: #bcd6ff; }
+[data-theme='pride-black'] { --link: #8ec5ff; --link-on-accent: #0a3a6b; }
 
 .rich-link, .mention { color: var(--link); }
 .mention { font-weight: 700; }
@@ -4516,79 +4515,79 @@ body.chat-open .messages-layout .bubbles {
 
 .settings-label.density-label { margin-top: .4rem; }
 /* ==========================================================================
-   OLED identity — rainbow pixel language (OLED White / OLED Black only)
+   Pride identity - rainbow pixel language (Pride White / Pride Black only)
    --------------------------------------------------------------------------
-   The two OLED themes share a colourful pixel-art language: a sliding rainbow
+   The two Pride themes share a colourful pixel-art language: a sliding rainbow
    hairline on the shell, multicolour pixel corners on cards, rainbow
    separators, and rainbow active/primary states. The decorations are scoped
-   with [data-theme^='oled'], so every other theme keeps its own identity. */
+   with [data-theme^='pride'], so every other theme keeps its own identity. */
 
-@keyframes oled-rainbow-slide {
+@keyframes pride-rainbow-slide {
   from { background-position: 0 0; }
-  to { background-position: var(--oled-rainbow-size) 0; }
+  to { background-position: var(--pride-rainbow-size) 0; }
 }
 
 /* Shell: the top bar and the mobile tab bar carry a thin animated rainbow. */
-[data-theme^='oled'] .topbar { border-bottom: 0; }
-[data-theme^='oled'] .topbar::after {
+[data-theme^='pride'] .topbar { border-bottom: 0; }
+[data-theme^='pride'] .topbar::after {
   content: ''; position: absolute; inset-inline: 0; bottom: 0; height: 4px;
   background-image: var(--rainbow);
-  background-size: var(--oled-rainbow-size) 100%;
+  background-size: var(--pride-rainbow-size) 100%;
   background-repeat: repeat-x;
-  animation: oled-rainbow-slide 12s linear infinite;
+  animation: pride-rainbow-slide 12s linear infinite;
   pointer-events: none;
 }
-[data-theme^='oled'] .mobile-nav { border-top: 0; }
-[data-theme^='oled'] .mobile-nav::before {
+[data-theme^='pride'] .mobile-nav { border-top: 0; }
+[data-theme^='pride'] .mobile-nav::before {
   content: ''; position: absolute; inset-inline: 0; top: 0; height: 3px;
   background-image: var(--rainbow);
-  background-size: var(--oled-rainbow-size) 100%;
+  background-size: var(--pride-rainbow-size) 100%;
   background-repeat: repeat-x;
-  animation: oled-rainbow-slide 12s linear infinite;
+  animation: pride-rainbow-slide 12s linear infinite;
   pointer-events: none;
 }
 
 /* Brand: a pixel rainbow rule under the wordmark, plus a rainbow logo frame. */
-[data-theme^='oled'] .brand { position: relative; }
-[data-theme^='oled'] .brand::after {
+[data-theme^='pride'] .brand { position: relative; }
+[data-theme^='pride'] .brand::after {
   content: ''; position: absolute; inset-inline: 0; bottom: -5px; height: 2px;
   background-image: var(--rainbow);
-  background-size: var(--oled-rainbow-size) 100%;
+  background-size: var(--pride-rainbow-size) 100%;
   background-repeat: repeat-x;
   opacity: .9;
 }
-[data-theme^='oled'] .brand .logo-badge { border-image: var(--rainbow) 1; }
+[data-theme^='pride'] .brand .logo-badge { border-image: var(--rainbow) 1; }
 
 /* Page headings get a tall rainbow pixel spine before the icon. */
-[data-theme^='oled'] .page-title::before {
+[data-theme^='pride'] .page-title::before {
   content: ''; flex: none; width: 5px; height: 1.05em;
   background-image: var(--rainbow-v);
-  box-shadow: 2px 2px 0 var(--oled-glow);
+  box-shadow: 2px 2px 0 var(--pride-glow);
 }
 
 /* Cards: a 3px rainbow rule along the top edge and a four-colour pixel corner.
    The rule is a positioned layer so an opaque child header cannot hide it. */
-[data-theme^='oled'] .frame { position: relative; }
-[data-theme^='oled'] .frame::before {
+[data-theme^='pride'] .frame { position: relative; }
+[data-theme^='pride'] .frame::before {
   content: ''; position: absolute; inset-inline: 0; top: 0; height: 3px;
   background-image: var(--rainbow);
   pointer-events: none; z-index: 2;
 }
-[data-theme^='oled'] .frame::after {
+[data-theme^='pride'] .frame::after {
   content: ''; position: absolute; top: 0; inset-inline-end: 0;
   width: 4px; height: 4px; background: var(--rb-1);
   box-shadow: -4px 0 0 var(--rb-3), -8px 0 0 var(--rb-5), 0 4px 0 var(--rb-7);
   pointer-events: none; z-index: 2;
 }
-[dir='rtl'][data-theme^='oled'] .frame::after {
+[dir='rtl'][data-theme^='pride'] .frame::after {
   box-shadow: 4px 0 0 var(--rb-3), 8px 0 0 var(--rb-5), 0 4px 0 var(--rb-7);
 }
 /* Quoted reposts sit inside another card; they do not need a second rule. */
-[data-theme^='oled'] .repost-embed .frame::before,
-[data-theme^='oled'] .repost-embed .frame::after { display: none; }
+[data-theme^='pride'] .repost-embed .frame::before,
+[data-theme^='pride'] .repost-embed .frame::after { display: none; }
 
 /* Post headers end in a hairline rainbow instead of a flat rule. */
-[data-theme^='oled'] .post-head {
+[data-theme^='pride'] .post-head {
   border-bottom-color: transparent;
   background-image: var(--rainbow);
   background-size: 100% 2px;
@@ -4597,49 +4596,49 @@ body.chat-open .messages-layout .bubbles {
 }
 
 /* Threaded comments: the reply spine becomes a vertical rainbow. */
-[data-theme^='oled'] .comment-replies {
+[data-theme^='pride'] .comment-replies {
   border-inline-start-color: transparent;
   border-image: var(--rainbow-v) 1;
 }
 
 /* Navigation: the active tab is underlined by a moving rainbow. */
-[data-theme^='oled'] .nav-item.active { border-color: transparent; }
-[data-theme^='oled'] .nav-item.active::after {
+[data-theme^='pride'] .nav-item.active { border-color: transparent; }
+[data-theme^='pride'] .nav-item.active::after {
   content: ''; position: absolute; inset-inline: .35rem; bottom: 0; height: 3px;
   background-image: var(--rainbow);
   background-size: 42px 100%;
   background-repeat: repeat-x;
 }
-[data-theme^='oled'] .mobile-nav .nav-item.active::after { inset-inline: .2rem; height: 2px; }
+[data-theme^='pride'] .mobile-nav .nav-item.active::after { inset-inline: .2rem; height: 2px; }
 
 /* Primary buttons and selected choices get a rainbow base edge. */
-[data-theme^='oled'] .btn-primary,
-[data-theme^='oled'] .choice-option.active,
-[data-theme^='oled'] .reaction-option.active {
+[data-theme^='pride'] .btn-primary,
+[data-theme^='pride'] .choice-option.active,
+[data-theme^='pride'] .reaction-option.active {
   background-image: var(--rainbow);
   background-size: 100% 3px;
   background-repeat: no-repeat;
   background-position: bottom left;
 }
-[data-theme^='oled'] .btn-primary:hover { background-image: var(--rainbow); }
+[data-theme^='pride'] .btn-primary:hover { background-image: var(--rainbow); }
 
 /* Focused fields echo the same rainbow hairline. */
-[data-theme^='oled'] input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):focus,
-[data-theme^='oled'] textarea:focus,
-[data-theme^='oled'] select:focus {
+[data-theme^='pride'] input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):focus,
+[data-theme^='pride'] textarea:focus,
+[data-theme^='pride'] select:focus {
   background-image: var(--rainbow);
   background-size: 100% 2px;
   background-repeat: no-repeat;
   background-position: bottom left;
 }
 
-/* Profile portrait: a double rainbow ring on top of the OLED ground. */
-[data-theme^='oled'] .profile-head .avatar {
+/* Profile portrait: a double rainbow ring on top of the Pride ground. */
+[data-theme^='pride'] .profile-head .avatar {
   box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--rb-5), 0 0 0 7px var(--rb-1);
 }
 
-/* The OLED note in Settings gets a small rainbow pixel swatch. */
-[data-theme^='oled'] .oled-hint::before {
+/* The Pride note in Settings gets a small rainbow pixel swatch. */
+[data-theme^='pride'] .pride-hint::before {
   content: ''; flex: none; width: 14px; height: 4px;
   background-image: var(--rainbow);
   background-size: 14px 100%;
@@ -4647,26 +4646,26 @@ body.chat-open .messages-layout .bubbles {
 
 /* Popover menus and toasts carry the same rainbow language: the @-mention
    autocomplete gets a full pixel-rainbow frame, and toasts a top hairline. */
-[data-theme^='oled'] .mention-menu {
+[data-theme^='pride'] .mention-menu {
   border-radius: 0;
   border-image: var(--rainbow) 1;
 }
-[data-theme^='oled'] .toast { position: relative; }
-[data-theme^='oled'] .toast::before {
+[data-theme^='pride'] .toast { position: relative; }
+[data-theme^='pride'] .toast::before {
   content: ''; position: absolute; inset-inline: 0; top: 0; height: 2px;
   background-image: var(--rainbow);
   pointer-events: none;
 }
 
 /* Unread notifications get a rainbow spine on the leading edge. */
-[data-theme^='oled'] .notif-item { position: relative; }
-[data-theme^='oled'] .notif-item.unread::before {
+[data-theme^='pride'] .notif-item { position: relative; }
+[data-theme^='pride'] .notif-item.unread::before {
   content: ''; position: absolute; inset-inline-start: 0; top: 0; bottom: 0; width: 3px;
   background-image: var(--rainbow-v);
   pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-theme^='oled'] .topbar::after,
-  [data-theme^='oled'] .mobile-nav::before { animation: none; }
+  [data-theme^='pride'] .topbar::after,
+  [data-theme^='pride'] .mobile-nav::before { animation: none; }
 }

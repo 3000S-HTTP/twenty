@@ -2,8 +2,8 @@
  * Theme switching. Ten explicit choices — light, dark, monochrome,
  * monochrome-dark, amber (a warm retro-terminal look), Iron Silver (a
  * gothic-knight pixel-chrome theme), Christmas (a cozy evergreen palette),
- * Persian Vintage (aged parchment, lapis and terracotta), OLED White (a clean,
- * bright white surface) and OLED Black (a true-black OLED surface). The array
+ * Persian Vintage (aged parchment, lapis and terracotta), Pride White (a clean,
+ * bright white surface) and Pride Black (a true-black surface). The array
  * order is the selector order: it fills a two-column grid row by row, so it
  * must stay exact.
  *
@@ -17,10 +17,9 @@ const STORAGE_KEY = 'twenty_theme';
 /* Every entry also carries a small preview palette. The Settings selector
    paints a miniature post card from these exact surfaces and accents, so each
    preview shows the real background, card, ink, border and button colours of
-   its theme instead of a generic set of stripes. */
+   its theme instead of a generic set of stripes. Every theme — including the
+   two Pride themes — shares the same pixel typeface. */
 const PIXEL_FONT = '"Pixelify Sans", "RooyinFree", sans-serif';
-const JERSEY_FONT = '"Jersey 10", "Pixelify Sans", "RooyinFree", sans-serif';
-const SILK_FONT = '"Silkscreen", "Pixelify Sans", "RooyinFree", sans-serif';
 
 export const THEMES = [
   {
@@ -112,36 +111,45 @@ export const THEMES = [
     },
   },
   {
-    id: 'oled-white',
-    labelKey: 'settings.theme.oledWhite',
+    id: 'pride-white',
+    labelKey: 'settings.theme.prideWhite',
     colors: ['#ffffff', '#16181d', '#0f1115'],
     meta: '#ffffff',
     preview: {
       bg: '#ffffff', card: '#ffffff', ink: '#0f1115', muted: '#59606d',
       line: '#d3d8df', accent: '#16181d', accent2: '#3a404b', accentInk: '#ffffff',
-      font: JERSEY_FONT,
+      font: PIXEL_FONT,
     },
   },
   {
-    id: 'oled-black',
-    labelKey: 'settings.theme.oledBlack',
+    id: 'pride-black',
+    labelKey: 'settings.theme.prideBlack',
     colors: ['#000000', '#f4f5f7', '#9da3ad'],
     meta: '#000000',
     preview: {
       bg: '#000000', card: '#101012', ink: '#f4f5f7', muted: '#9da3ad',
       line: '#2c2f35', accent: '#f4f5f7', accent2: '#d3d7de', accentInk: '#0a0a0b',
-      font: SILK_FONT,
+      font: PIXEL_FONT,
     },
   },
 ];
 
 const IDS = new Set(THEMES.map((theme) => theme.id));
 
-/* The default (no saved value) is Light. A stored "system" preference is
-   migrated to Light here — only that one key changes, never any other setting. */
+/* The default (no saved value) is Light. Two migrations run here, and only for
+   the theme key — no other setting is ever touched:
+   1. a stored "system" preference (or anything unknown) falls back to Light;
+   2. a saved old OLED id is upgraded to its renamed Pride id, so nobody loses
+      their chosen theme. */
+const RENAMED_THEMES = { 'oled-white': 'pride-white', 'oled-black': 'pride-black' };
+
 function readStored() {
   try {
-    const value = localStorage.getItem(STORAGE_KEY);
+    let value = localStorage.getItem(STORAGE_KEY);
+    if (value && RENAMED_THEMES[value]) {
+      value = RENAMED_THEMES[value];
+      try { localStorage.setItem(STORAGE_KEY, value); } catch { /* ignore */ }
+    }
     if (value === 'system' || !IDS.has(value)) {
       try { localStorage.setItem(STORAGE_KEY, 'light'); } catch { /* ignore */ }
       return 'light';
