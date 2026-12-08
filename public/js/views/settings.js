@@ -54,20 +54,57 @@ export function renderSettings(mount) {
     const themeGrid = el('div', { class: 'theme-grid' });
     for (const theme of THEMES) {
       const active = getTheme() === theme.id;
+      const glyph = theme.id === 'iron' ? 'sword'
+        : theme.id === 'oled-white' ? 'sun'
+          : theme.id === 'oled-black' ? 'moon'
+            : theme.id === 'christmas' || theme.id === 'persian' ? 'ornament'
+              : null;
+      const p = theme.preview;
+      /* A real miniature post card painted from the theme's own palette. The
+         inline custom properties keep every preview independent of the theme
+         that happens to be active while Settings is open. */
+      const preview = el('span', {
+        class: 'theme-preview',
+        'aria-hidden': 'true',
+        style: {
+          '--pv-bg': p.bg,
+          '--pv-card': p.card,
+          '--pv-ink': p.ink,
+          '--pv-muted': p.muted,
+          '--pv-line': p.line,
+          '--pv-accent': p.accent,
+          '--pv-accent-2': p.accent2,
+          '--pv-accent-ink': p.accentInk,
+          '--pv-font': p.font,
+        },
+      },
+        el('span', { class: 'pv-bar' },
+          el('span', { class: 'pv-mark' }),
+          el('span', { class: 'pv-word', text: theme.id === 'amber' ? '> twenty' : 'twenty' }),
+          el('span', { class: 'pv-dots' }, el('span'), el('span'), el('span')),
+        ),
+        el('span', { class: 'pv-card' },
+          el('span', { class: 'pv-avatar' }),
+          el('span', { class: 'pv-copy' },
+            el('span', { class: 'pv-title', text: 'Aa' }),
+            el('span', { class: 'pv-line' }),
+            el('span', { class: 'pv-line short' }),
+          ),
+        ),
+        el('span', { class: 'pv-actions' },
+          el('span', { class: 'pv-pill' }),
+          el('span', { class: 'pv-pill short' }),
+        ),
+      );
       const button = el('button', {
         class: `theme-option${active ? ' active' : ''}`,
         type: 'button',
         'data-theme-id': theme.id,
         'aria-pressed': String(active),
       },
-        el('span', { class: 'theme-swatch', 'aria-hidden': 'true' },
-          theme.colors.map((color, index) => el('span', {
-            class: `sw ${['bg', 'accent', 'ink', 'extra'][index] || 'extra'}`,
-            style: { background: color },
-          })),
-        ),
+        preview,
         el('span', { class: 'theme-label' },
-          theme.id === 'christmas' || theme.id === 'iron' || theme.id === 'persian' ? icon(theme.id === 'iron' ? 'sword' : 'ornament', 'sm') : null,
+          glyph ? icon(glyph, 'sm') : null,
           el('span', { text: t(theme.labelKey) }),
           active ? icon('check', 'sm') : null,
         ),
@@ -90,6 +127,12 @@ export function renderSettings(mount) {
         : null,
       getTheme() === 'persian'
         ? el('p', { class: 'hint persian-hint' }, icon('ornament', 'sm'), t('settings.persianHint'))
+        : null,
+      getTheme() === 'oled-white'
+        ? el('p', { class: 'hint oled-hint' }, icon('sun', 'sm'), t('settings.oledWhiteHint'))
+        : null,
+      getTheme() === 'oled-black'
+        ? el('p', { class: 'hint oled-hint' }, icon('moon', 'sm'), t('settings.oledBlackHint'))
         : null,
       el('span', { class: 'settings-label density-label', text: t('settings.density') }),
       densityRow(),

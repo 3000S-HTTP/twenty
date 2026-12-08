@@ -308,6 +308,116 @@ html[lang='fa'] {
   --persian-arch: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20shape-rendering%3D%27crispEdges%27%20viewBox%3D%270%200%2072%2072%27%3E%3Crect%20x%3D%2734%27%20y%3D%272%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%276%27%20width%3D%2712%27%20height%3D%276%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2734%27%20y%3D%276%27%20width%3D%274%27%20height%3D%274%27%20fill%3D%27%2358b3aa%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2712%27%20width%3D%2724%27%20height%3D%276%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2710%27%20width%3D%2712%27%20height%3D%274%27%20fill%3D%27%2358b3aa%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2718%27%20width%3D%2740%27%20height%3D%276%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2724%27%20y%3D%2716%27%20width%3D%2724%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2716%27%20y%3D%2722%27%20width%3D%2740%27%20height%3D%274%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2710%27%20y%3D%2724%27%20width%3D%2752%27%20height%3D%2744%27%20fill%3D%27%232c2417%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2726%27%20width%3D%2744%27%20height%3D%2740%27%20fill%3D%27%23f6ecd2%27%2F%3E%3Crect%20x%3D%2714%27%20y%3D%2726%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2750%27%20y%3D%2726%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%232f8f8a%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2734%27%20width%3D%276%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%2748%27%20y%3D%2734%27%20width%3D%276%27%20height%3D%276%27%20fill%3D%27%23a83a3a%27%2F%3E%3Crect%20x%3D%2730%27%20y%3D%2730%27%20width%3D%2712%27%20height%3D%2712%27%20fill%3D%27%232e5f8a%27%2F%3E%3Crect%20x%3D%2732%27%20y%3D%2732%27%20width%3D%278%27%20height%3D%278%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2718%27%20y%3D%2752%27%20width%3D%2736%27%20height%3D%274%27%20fill%3D%27%23a9713f%27%2F%3E%3Crect%20x%3D%2720%27%20y%3D%2756%27%20width%3D%2732%27%20height%3D%274%27%20fill%3D%27%23c99a2e%27%2F%3E%3Crect%20x%3D%2726%27%20y%3D%2760%27%20width%3D%2720%27%20height%3D%274%27%20fill%3D%27%23a9713f%27%2F%3E%3C%2Fsvg%3E");
 }
 
+/* OLED WHITE — a clean, bright all-white surface with near-black text and
+   hairline separators. Made for white-OLED panels: flat, uncluttered and
+   high-contrast, so the hard pixel drop-shadows are switched off and borders
+   are reduced to subtle dividers. Palette and surface only; every other theme
+   is untouched. */
+[data-theme='oled-white'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-2: #eceef2;
+  --card: #ffffff;
+  --card-2: #f4f6f8;
+  --ink: #0f1115;
+  --muted: #59606d;
+  --line: #d3d8df;
+  --shadow: transparent;
+  --accent: #16181d;
+  --accent-2: #3a404b;
+  --accent-ink: #ffffff;
+  --green: #1f7a46;
+  --blue: #1e5fb0;
+  --yellow: #dbe4ef;
+  --danger: #c0262c;
+  --ring: #1e5fb0;
+  --glow: #9aa2af;
+  --like: #d92d3a;
+  --bw: 2px;
+  /* OLED White identity: a tall, airy pixel face and a saturated rainbow that
+     is used only for hairlines, pixel corners and active-state accents. */
+  --font-display: 'Jersey 10', 'Silkscreen', 'RooyinFree', ui-monospace, monospace;
+  --font-pixel: 'Jersey 10', 'RooyinFree', 'Pixelify Sans', sans-serif;
+  --track: .035em;
+  --rb-1: #ff3d6e;
+  --rb-2: #ff9f1c;
+  --rb-3: #ffd60a;
+  --rb-4: #2fbf71;
+  --rb-5: #2496e8;
+  --rb-6: #6f5bf0;
+  --rb-7: #c94de0;
+  --rainbow: linear-gradient(90deg,
+    var(--rb-1) 0 12.5%, var(--rb-2) 12.5% 25%, var(--rb-3) 25% 37.5%,
+    var(--rb-4) 37.5% 50%, var(--rb-5) 50% 62.5%, var(--rb-6) 62.5% 75%,
+    var(--rb-7) 75% 87.5%, var(--rb-1) 87.5% 100%);
+  --rainbow-v: linear-gradient(180deg,
+    var(--rb-1) 0 12.5%, var(--rb-2) 12.5% 25%, var(--rb-3) 25% 37.5%,
+    var(--rb-4) 37.5% 50%, var(--rb-5) 50% 62.5%, var(--rb-6) 62.5% 75%,
+    var(--rb-7) 75% 87.5%, var(--rb-1) 87.5% 100%);
+  --oled-glow: rgba(111, 91, 240, .18);
+  --oled-rainbow-size: 64px;
+}
+
+/* OLED BLACK — a true #000000 ground with dark-grey surfaces, light text and
+   subtle separators. The accent is an almost-white tone so primary buttons and
+   active states read with maximum contrast on black. Palette only. */
+[data-theme='oled-black'] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-2: #0c0c0e;
+  --card: #101012;
+  --card-2: #191a1d;
+  --ink: #f4f5f7;
+  --muted: #9da3ad;
+  --line: #2c2f35;
+  --shadow: #000000;
+  --accent: #f4f5f7;
+  --accent-2: #d3d7de;
+  --accent-ink: #0a0a0b;
+  --green: #4fd08a;
+  --blue: #79b8ff;
+  --yellow: #e8c66a;
+  --danger: #ff6b7a;
+  --ring: #9fd0ff;
+  --glow: #e8c66a;
+  --like: #ff5f6d;
+  --bw: 2px;
+  /* OLED Black identity: a chunky arcade face and neon rainbow details that
+     glow gently against true black. */
+  --font-display: 'Silkscreen', 'Pixelify Sans', 'RooyinFree', ui-monospace, monospace;
+  --font-pixel: 'Silkscreen', 'RooyinFree', 'Pixelify Sans', sans-serif;
+  --track: 0;
+  --rb-1: #ff3d81;
+  --rb-2: #ff9f1c;
+  --rb-3: #ffe14d;
+  --rb-4: #39e58c;
+  --rb-5: #3dc9ff;
+  --rb-6: #8b7bff;
+  --rb-7: #e05cff;
+  --rainbow: linear-gradient(90deg,
+    var(--rb-1) 0 12.5%, var(--rb-2) 12.5% 25%, var(--rb-3) 25% 37.5%,
+    var(--rb-4) 37.5% 50%, var(--rb-5) 50% 62.5%, var(--rb-6) 62.5% 75%,
+    var(--rb-7) 75% 87.5%, var(--rb-1) 87.5% 100%);
+  --rainbow-v: linear-gradient(180deg,
+    var(--rb-1) 0 12.5%, var(--rb-2) 12.5% 25%, var(--rb-3) 25% 37.5%,
+    var(--rb-4) 37.5% 50%, var(--rb-5) 50% 62.5%, var(--rb-6) 62.5% 75%,
+    var(--rb-7) 75% 87.5%, var(--rb-1) 87.5% 100%);
+  --oled-glow: rgba(61, 201, 255, .4);
+  --oled-rainbow-size: 64px;
+}
+
+/* Text selection on the OLED themes follows the accent so it always contrasts,
+   and the settings hint for each OLED theme uses a quiet accent. */
+[data-theme='oled-white'] ::selection { background: var(--accent); color: var(--accent-ink); }
+[data-theme='oled-black'] ::selection { background: var(--accent); color: var(--accent-ink); }
+/* OLED panels want a genuinely flat ground: drop the app-wide 24px graph-paper
+   grid so the field is truly pure white / true black instead of a visible
+   pattern. Other themes keep their grid untouched. */
+[data-theme='oled-white'] body,
+[data-theme='oled-black'] body { background-image: none; }
+.oled-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }
+.oled-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; color: var(--accent); }
+
 * { box-sizing: border-box; }
 
 html, body { height: 100%; }
@@ -626,7 +736,6 @@ body {
   background: #444c57;
   border-color: #6d7783;
 }
-[data-theme='iron'] .theme-swatch { border-color: #4a535e; }
 [data-theme='iron'] .theme-option.active,
 [data-theme='iron'] .choice-option.active,
 [data-theme='iron'] .reaction-option.active {
@@ -916,10 +1025,6 @@ body {
 [data-theme='persian'] .reaction-option.active {
   background: var(--parch); border-color: var(--carpet);
   box-shadow: inset 3px 0 0 var(--turq), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
-}
-[data-theme='persian'] .theme-option[data-theme-id='persian'] .theme-swatch {
-  border-color: var(--carpet);
-  box-shadow: 0 0 0 2px var(--gold);
 }
 [data-theme='persian'] .theme-option[data-theme-id='persian'] .theme-label .pixel-icon { color: var(--carpet); }
 [data-theme='persian'] .persian-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }
@@ -2174,23 +2279,118 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 .theme-option:hover { background: var(--card-2); }
 .theme-option.active { border-color: var(--accent); box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--accent); }
 .theme-option:active { transform: translate(calc(2px * var(--shadow-dir)), 2px); box-shadow: 0 0 0 0 transparent; }
-.theme-swatch { display: flex; height: 2.1rem; border: 2px solid var(--line); overflow: hidden; }
-.theme-swatch .sw { flex: 1; }
-.theme-swatch .sw.bg { flex: 2; }
-.theme-swatch .sw.accent { flex: 1; }
-.theme-swatch .sw.ink { flex: 1; }
-.theme-swatch .sw.extra { flex: 1; }
-/* Iron Silver preview: banded silver chrome with a single cherry stripe. */
-.theme-option[data-theme-id='iron'] .theme-swatch {
-  position: relative;
-  background:
-    linear-gradient(90deg, transparent 0 78%, #b23a4a 78% 100%),
-    linear-gradient(180deg, #ffffff 0 30%, #cfd8e1 30% 55%, #8f9aa6 55% 78%, #5a636f 78% 100%);
+/* Theme previews are miniature post cards painted from each theme's real
+   palette (`--pv-*` is set inline by settings.js), so the selector shows the
+   actual background, card, ink, border, button and typography instead of a
+   stripe of colours. */
+.theme-preview {
+  position: relative; display: flex; flex-direction: column; gap: .3rem;
+  min-width: 0; padding: .35rem; overflow: hidden;
+  background: var(--pv-bg); color: var(--pv-ink);
+  border: 2px solid var(--pv-line); font-family: var(--pv-font);
 }
-.theme-option[data-theme-id='iron'] .theme-swatch::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(115deg, transparent 42%, rgba(255, 255, 255, .34) 42% 52%, transparent 52%);
+.pv-bar { display: flex; align-items: center; gap: .28rem; min-width: 0; font-size: .62rem; line-height: 1; letter-spacing: .02em; }
+.pv-mark { width: .5rem; height: .5rem; flex: none; background: var(--pv-accent); box-shadow: 2px 2px 0 var(--pv-accent-2); }
+.pv-word { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 700; }
+.pv-dots { display: flex; gap: 2px; flex: none; margin-inline-start: auto; }
+.pv-dots > span { width: 3px; height: 3px; background: var(--pv-muted); }
+.pv-card { display: flex; align-items: flex-start; gap: .32rem; min-width: 0; padding: .3rem; background: var(--pv-card); border: 1px solid var(--pv-line); }
+.pv-avatar { width: 1.05rem; height: 1.05rem; flex: none; background: var(--pv-accent); border: 1px solid var(--pv-line); }
+.pv-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; padding-top: 1px; }
+.pv-title { font-size: .88rem; font-weight: 700; line-height: 1; }
+.pv-line { width: 100%; height: 3px; background: var(--pv-line); opacity: .5; }
+.pv-line.short { width: 58%; }
+.pv-actions { display: flex; gap: 3px; }
+.pv-pill { width: 42%; height: .34rem; background: var(--pv-accent); }
+.pv-pill.short { width: 24%; background: var(--pv-accent-2); }
+
+/* Dark: a quiet pixel starfield over the indigo field. */
+.theme-option[data-theme-id='dark'] .theme-preview {
+  background-image: radial-gradient(circle, rgba(236, 238, 251, .5) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
+/* The two Monochrome previews get a hard black-and-white checker bar, which is
+   the identity both themes share and which neither colour-stripe thumbnail had. */
+.theme-option[data-theme-id='mono'] .theme-preview::before,
+.theme-option[data-theme-id='mono-dark'] .theme-preview::before {
+  content: ''; display: block; height: 5px; margin: -.35rem -.35rem .05rem;
+  border-bottom: 1px solid var(--pv-line);
+  background: repeating-conic-gradient(#000 0 25%, #fff 0 50%) 0 0 / 6px 6px;
+}
+.theme-option[data-theme-id='mono'] .pv-card { border-width: 2px; }
+.theme-option[data-theme-id='mono-dark'] .pv-card { border-color: #8a8a8a; }
+/* Amber: a CRT terminal — scanlines, an amber prompt and a glowing cursor. */
+.theme-option[data-theme-id='amber'] .theme-preview {
+  background-image: repeating-linear-gradient(0deg, rgba(255, 179, 71, .09) 0 1px, transparent 1px 4px);
+}
+.theme-option[data-theme-id='amber'] .pv-word { color: var(--pv-accent); text-shadow: 0 0 6px rgba(255, 179, 71, .45); }
+.theme-option[data-theme-id='amber'] .pv-title::after { content: '_'; color: var(--pv-accent); }
+/* Iron Silver: banded chrome plate, bright bevel and a single cherry stripe. */
+.theme-option[data-theme-id='iron'] .pv-card {
+  border-color: #cfd8e1;
+  background: linear-gradient(180deg, #4b525c 0 45%, #3e454e 45% 78%, #343a42 78% 100%);
+}
+.theme-option[data-theme-id='iron'] .pv-avatar {
+  background: linear-gradient(180deg, #fff 0 32%, #e5ecf3 32% 56%, #b0bbc7 56% 80%, #f6fafd 80%);
+}
+.theme-option[data-theme-id='iron'] .pv-line { background: #eef4f9; opacity: .65; }
+.theme-option[data-theme-id='iron'] .theme-preview::after {
+  content: ''; position: absolute; inset-block-end: 0; inset-inline: 0; height: 4px;
+  background: #b23a4a;
+}
+/* Christmas: a red-and-gold garland, evergreen card and soft snow dust. */
+.theme-option[data-theme-id='christmas'] .theme-preview {
+  background-image: radial-gradient(circle, rgba(246, 236, 210, .28) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.theme-option[data-theme-id='christmas'] .theme-preview::before {
+  content: ''; display: block; height: 5px; margin: -.35rem -.35rem .05rem;
+  border-bottom: 1px solid var(--pv-line);
+  background: repeating-linear-gradient(90deg, #b23a48 0 6px, #e8c66a 6px 8px, #143a2c 8px 14px);
+}
+.theme-option[data-theme-id='christmas'] .pv-avatar { border-color: #e8c66a; }
+/* Persian Vintage: woven parchment, a double gilded rule and a lapis/terracotta
+   tile ornament. */
+.theme-option[data-theme-id='persian'] .theme-preview {
+  background-image: repeating-linear-gradient(45deg, rgba(46, 95, 138, .055) 0 2px, transparent 2px 9px);
+}
+.theme-option[data-theme-id='persian'] .pv-card { border: 2px double var(--pv-line); }
+.theme-option[data-theme-id='persian'] .theme-preview::after {
+  content: ''; position: absolute; inset-block-end: .28rem; inset-inline-end: .3rem;
+  width: .35rem; height: .35rem; background: var(--pv-accent);
+  box-shadow: 3px -3px 0 var(--pv-accent-2);
+}
+/* OLED previews: true white/black grounds, a rainbow hairline, multicolour
+   pixel corners and the theme's own pixel face. */
+.theme-option[data-theme-id='oled-white'] .theme-preview,
+.theme-option[data-theme-id='oled-black'] .theme-preview { padding-top: .58rem; }
+.theme-option[data-theme-id='oled-white'] .theme-preview {
+  --pv-rainbow: linear-gradient(90deg, #ff3d6e 0 12.5%, #ff9f1c 12.5% 25%, #ffd60a 25% 37.5%, #2fbf71 37.5% 50%, #2496e8 50% 62.5%, #6f5bf0 62.5% 75%, #c94de0 75% 87.5%, #ff3d6e 87.5% 100%);
+}
+.theme-option[data-theme-id='oled-black'] .theme-preview {
+  --pv-rainbow: linear-gradient(90deg, #ff3d81 0 12.5%, #ff9f1c 12.5% 25%, #ffe14d 25% 37.5%, #39e58c 37.5% 50%, #3dc9ff 50% 62.5%, #8b7bff 62.5% 75%, #e05cff 75% 87.5%, #ff3d81 87.5% 100%);
+}
+.theme-option[data-theme-id='oled-white'] .theme-preview::before,
+.theme-option[data-theme-id='oled-black'] .theme-preview::before {
+  content: ''; position: absolute; inset-block-start: 0; inset-inline: 0; height: 4px;
+  background: var(--pv-rainbow);
+}
+.theme-option[data-theme-id='oled-white'] .theme-preview::after,
+.theme-option[data-theme-id='oled-black'] .theme-preview::after {
+  content: ''; position: absolute; inset-block-end: 4px; inset-inline-end: 4px;
+  width: 4px; height: 4px; background: #ff3d81;
+  box-shadow: 6px 0 0 #ffd60a, 12px 0 0 #3dc9ff, 0 6px 0 #39e58c;
+}
+.theme-option[data-theme-id='oled-black'] .theme-preview::after { filter: drop-shadow(0 0 4px rgba(61, 201, 255, .55)); }
+.theme-option[data-theme-id='oled-white'] .pv-title,
+.theme-option[data-theme-id='oled-black'] .pv-title {
+  align-self: flex-start; padding-bottom: 2px; line-height: 1.05;
+  background-image: var(--pv-rainbow); background-repeat: no-repeat;
+  background-size: 100% 2px; background-position: bottom left;
+}
+.theme-option[data-theme-id='oled-black'] .pv-title { color: #fff; text-shadow: 0 0 6px rgba(139, 123, 255, .55); }
+.theme-option[data-theme-id='oled-white'] .theme-label .pixel-icon { color: #2496e8; }
+.theme-option[data-theme-id='oled-black'] .theme-label .pixel-icon { color: #3dc9ff; }
 .theme-label { display: flex; align-items: center; justify-content: space-between; gap: .3rem; font-family: var(--font-pixel); font-size: .82rem; line-height: 1.35; }
 .theme-label .pixel-icon { width: .9rem; height: .9rem; color: var(--accent); }
 
@@ -3354,6 +3554,8 @@ body.chat-open .messages-layout .bubbles {
 [data-theme='christmas'] { --link: var(--yellow); --link-on-accent: var(--yellow); }
 [data-theme='iron'] { --link: var(--accent); --link-on-accent: var(--cherry); }
 [data-theme='persian'] { --link: var(--accent); --link-on-accent: var(--glow); }
+[data-theme='oled-white'] { --link: #1e5fb0; --link-on-accent: #bcd6ff; }
+[data-theme='oled-black'] { --link: #8ec5ff; --link-on-accent: #0a3a6b; }
 
 .rich-link, .mention { color: var(--link); }
 .mention { font-weight: 700; }
@@ -4194,23 +4396,256 @@ body.chat-open .messages-layout .bubbles {
 /* ---------- layout density ----------------------------------------- */
 
 /* Comfortable is the default and needs no rules: the base styles are already
-   roomy. Compact tightens the vertical rhythm of the main surfaces so more
-   content fits on one screen, especially on small phones. Nothing is hidden
-   and no data changes; only spacing, padding and gaps get smaller. */
-[data-density='compact'] .post { margin-bottom: .7rem; }
+   roomy. Compact tightens the vertical rhythm across the whole app — feed,
+   posts, comments and replies, notifications, messages, profiles, settings,
+   cards, list rows, modals and empty states — so more content fits on one
+   screen. Nothing is hidden, no data changes and the type sizes stay readable;
+   only spacing, padding, gaps and a few loose line-heights get smaller. Button
+   sizing is tightened only on precise pointers, so phone touch targets keep
+   their full size. */
+
+/* Page shell */
+[data-density='compact'] .main { padding: .7rem .75rem 5rem; }
+[data-density='compact'] .topbar-inner { padding: .45rem .75rem; }
+[data-density='compact'] .page-title { margin-bottom: .7rem; }
+[data-density='compact'] .stack { gap: .65rem; }
+
+/* Navigation — only the desktop top bar tightens. The mobile bottom nav keeps
+   its own compact base padding and full-size touch targets. */
+[data-density='compact'] .main-nav { gap: .25rem; }
+[data-density='compact'] .main-nav .nav-item { padding: .4rem .55rem; gap: .35rem; }
+
+/* Feed and post cards */
+[data-density='compact'] .post { margin-bottom: .55rem; }
 [data-density='compact'] .post-head { padding: .45rem .6rem; gap: .5rem; }
-[data-density='compact'] .post-body { padding: .05rem .6rem .55rem; gap: .25rem; }
+[data-density='compact'] .post-body { padding: .05rem .6rem .5rem; gap: .25rem; }
 [data-density='compact'] .post-actions { padding: .4rem .55rem .15rem; gap: .25rem; }
+[data-density='compact'] .post-note { padding: .6rem .7rem .4rem; gap: .3rem; }
+[data-density='compact'] .post-poll { padding: .1rem .6rem .4rem; }
+[data-density='compact'] .post-extras { gap: .4rem; margin-top: .5rem; }
 [data-density='compact'] .post-grid { gap: .4rem; }
+[data-density='compact'] .grid-head { margin-bottom: .5rem; gap: .45rem; }
+[data-density='compact'] .grid-title { margin-bottom: .5rem; }
+
+/* Articles */
+[data-density='compact'] .article-slot { padding: .6rem .7rem .4rem; }
+[data-density='compact'] .article-preview { padding: .65rem; }
+[data-density='compact'] .article-preview-excerpt { margin-bottom: .35rem; }
+[data-density='compact'] .article-content { line-height: 1.6; }
+
+/* Comments and replies */
 [data-density='compact'] .comments { gap: .55rem; }
-[data-density='compact'] .comment .bubble { padding: .4rem .55rem; }
-[data-density='compact'] .comment-replies { gap: .45rem; margin-top: .4rem; }
-[data-density='compact'] .stack { gap: .7rem; }
-[data-density='compact'] .settings-card { padding: .95rem; gap: .65rem; }
-[data-density='compact'] .choice-row { gap: .5rem; }
+[data-density='compact'] .comment-main { gap: .45rem; }
+[data-density='compact'] .comment .bubble { padding: .3rem .45rem; }
+[data-density='compact'] .comment-reply .bubble { padding: .3rem .4rem; }
+[data-density='compact'] .comment-replies {
+  gap: .35rem; margin-top: .3rem;
+  margin-inline-start: .9rem; padding-inline-start: .35rem;
+}
+[data-density='compact'] .comment-actions { gap: .25rem; margin-top: .15rem; }
+[data-density='compact'] .comment-form { gap: .4rem; }
+
+/* Notifications */
+[data-density='compact'] .notif-list { gap: .4rem; }
+[data-density='compact'] .notif-item { padding: .5rem .6rem; gap: .55rem; }
+[data-density='compact'] .notif-text { line-height: 1.5; }
+[data-density='compact'] .notif-actions { gap: .3rem; }
+[data-density='compact'] .notif-empty { padding: .7rem; }
+[data-density='compact'] .notif-reply { margin-top: .3rem; gap: .2rem; }
+
+/* Messages */
 [data-density='compact'] .conv-item { padding: .5rem .6rem; }
-[data-density='compact'] .grid-head { margin-bottom: .5rem; }
-[data-density='compact'] .profile-favorites { padding: .8rem 1rem; }
+[data-density='compact'] .bubbles { padding: .7rem .65rem; gap: .4rem; }
+[data-density='compact'] .chat-head { padding: .5rem .65rem; }
+[data-density='compact'] .chat-form { padding: .5rem; }
+[data-density='compact'] .msg { padding: .4rem .6rem; }
+[data-density='compact'] .day-sep { margin: .35rem 0; }
+
+/* Profile */
+[data-density='compact'] .profile-head { padding: .9rem; gap: 1rem; }
+[data-density='compact'] .profile-stats { gap: .9rem; margin-top: .2rem; }
+[data-density='compact'] .profile-bio { padding: 0 .95rem .85rem; line-height: 1.55; }
+[data-density='compact'] .profile-actions { padding: 0 .95rem .85rem; gap: .5rem; }
+[data-density='compact'] .profile-music { padding: 0 .95rem .85rem; }
+[data-density='compact'] .songs-section,
+[data-density='compact'] .friends-section { padding: .75rem; margin-bottom: .8rem; }
+[data-density='compact'] .songs-head,
+[data-density='compact'] .friends-section .section-title { margin-bottom: .55rem; }
+[data-density='compact'] .songs-hint { margin-bottom: .45rem; }
+[data-density='compact'] .profile-favorites { padding: .75rem .95rem; margin-bottom: .9rem; }
+[data-density='compact'] .favorites-head { margin-bottom: .55rem; }
+[data-density='compact'] .favorites-groups { gap: .65rem; }
+[data-density='compact'] .favorites-group-head { margin-bottom: .35rem; }
 [data-density='compact'] .favorites-row { gap: .45rem; }
+[data-density='compact'] .favorite-card { padding: .45rem .5rem; gap: .2rem; }
+
+/* Settings, cards and shared lists */
+[data-density='compact'] .settings-card { padding: .85rem; gap: .6rem; }
+[data-density='compact'] .choice-row { gap: .5rem; }
+[data-density='compact'] .field { margin-bottom: .65rem; gap: .3rem; }
+[data-density='compact'] .callout { padding: .5rem .6rem; }
+[data-density='compact'] .user-list { gap: .45rem; }
+[data-density='compact'] .user-row { padding: .45rem .55rem; gap: .55rem; }
+[data-density='compact'] .empty-state { padding: 1.4rem .9rem; gap: .45rem; }
+[data-density='compact'] .insights-grid { gap: .4rem; }
+[data-density='compact'] .insight-cell { padding: .5rem .35rem; }
+[data-density='compact'] .likes-empty { padding: .4rem; }
+[data-density='compact'] .chip-row { gap: .3rem; margin-bottom: .45rem; }
+[data-density='compact'] .pinned-list { gap: .3rem; padding: .3rem .55rem .4rem; }
+
+/* Hashtags */
+[data-density='compact'] .hashtag-section { margin-top: .8rem; }
+[data-density='compact'] .hashtag-header { padding: .75rem .85rem; }
+[data-density='compact'] .hashtag-list { gap: .4rem; }
+
+/* Modals and history */
+[data-density='compact'] .modal { padding: .85rem; }
+[data-density='compact'] .modal-head { margin-bottom: .7rem; }
+[data-density='compact'] .modal-actions { margin-top: .7rem; gap: .5rem; }
+[data-density='compact'] .history-head { padding: .8rem .9rem .7rem; }
+[data-density='compact'] .history-scroll { padding: .8rem .9rem .9rem; }
+
+/* Buttons: only on precise pointers, so touch targets keep their full size */
+@media (pointer: fine) {
+  [data-density='compact'] .btn { padding: .45rem .75rem; }
+  [data-density='compact'] .btn.sm { padding: .3rem .5rem; }
+  [data-density='compact'] .btn.lg { padding: .55rem .95rem; }
+  [data-density='compact'] .icon-btn { width: 2.4rem; height: 2.4rem; }
+  [data-density='compact'] .action-btn { padding: .25rem .4rem; }
+}
 
 .settings-label.density-label { margin-top: .4rem; }
+/* ==========================================================================
+   OLED identity — rainbow pixel language (OLED White / OLED Black only)
+   --------------------------------------------------------------------------
+   The two OLED themes share a colourful pixel-art language: a sliding rainbow
+   hairline on the shell, multicolour pixel corners on cards, rainbow
+   separators, and rainbow active/primary states. The decorations are scoped
+   with [data-theme^='oled'], so every other theme keeps its own identity. */
+
+@keyframes oled-rainbow-slide {
+  from { background-position: 0 0; }
+  to { background-position: var(--oled-rainbow-size) 0; }
+}
+
+/* Shell: the top bar and the mobile tab bar carry a thin animated rainbow. */
+[data-theme^='oled'] .topbar { border-bottom: 0; }
+[data-theme^='oled'] .topbar::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: 0; height: 4px;
+  background-image: var(--rainbow);
+  background-size: var(--oled-rainbow-size) 100%;
+  background-repeat: repeat-x;
+  animation: oled-rainbow-slide 12s linear infinite;
+  pointer-events: none;
+}
+[data-theme^='oled'] .mobile-nav { border-top: 0; }
+[data-theme^='oled'] .mobile-nav::before {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 3px;
+  background-image: var(--rainbow);
+  background-size: var(--oled-rainbow-size) 100%;
+  background-repeat: repeat-x;
+  animation: oled-rainbow-slide 12s linear infinite;
+  pointer-events: none;
+}
+
+/* Brand: a pixel rainbow rule under the wordmark, plus a rainbow logo frame. */
+[data-theme^='oled'] .brand { position: relative; }
+[data-theme^='oled'] .brand::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: -5px; height: 2px;
+  background-image: var(--rainbow);
+  background-size: var(--oled-rainbow-size) 100%;
+  background-repeat: repeat-x;
+  opacity: .9;
+}
+[data-theme^='oled'] .brand .logo-badge { border-image: var(--rainbow) 1; }
+
+/* Page headings get a tall rainbow pixel spine before the icon. */
+[data-theme^='oled'] .page-title::before {
+  content: ''; flex: none; width: 5px; height: 1.05em;
+  background-image: var(--rainbow-v);
+  box-shadow: 2px 2px 0 var(--oled-glow);
+}
+
+/* Cards: a 3px rainbow rule along the top edge and a four-colour pixel corner.
+   The rule is a positioned layer so an opaque child header cannot hide it. */
+[data-theme^='oled'] .frame { position: relative; }
+[data-theme^='oled'] .frame::before {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 3px;
+  background-image: var(--rainbow);
+  pointer-events: none; z-index: 2;
+}
+[data-theme^='oled'] .frame::after {
+  content: ''; position: absolute; top: 0; inset-inline-end: 0;
+  width: 4px; height: 4px; background: var(--rb-1);
+  box-shadow: -4px 0 0 var(--rb-3), -8px 0 0 var(--rb-5), 0 4px 0 var(--rb-7);
+  pointer-events: none; z-index: 2;
+}
+[dir='rtl'][data-theme^='oled'] .frame::after {
+  box-shadow: 4px 0 0 var(--rb-3), 8px 0 0 var(--rb-5), 0 4px 0 var(--rb-7);
+}
+/* Quoted reposts sit inside another card; they do not need a second rule. */
+[data-theme^='oled'] .repost-embed .frame::before,
+[data-theme^='oled'] .repost-embed .frame::after { display: none; }
+
+/* Post headers end in a hairline rainbow instead of a flat rule. */
+[data-theme^='oled'] .post-head {
+  border-bottom-color: transparent;
+  background-image: var(--rainbow);
+  background-size: 100% 2px;
+  background-repeat: no-repeat;
+  background-position: bottom left;
+}
+
+/* Threaded comments: the reply spine becomes a vertical rainbow. */
+[data-theme^='oled'] .comment-replies {
+  border-inline-start-color: transparent;
+  border-image: var(--rainbow-v) 1;
+}
+
+/* Navigation: the active tab is underlined by a moving rainbow. */
+[data-theme^='oled'] .nav-item.active { border-color: transparent; }
+[data-theme^='oled'] .nav-item.active::after {
+  content: ''; position: absolute; inset-inline: .35rem; bottom: 0; height: 3px;
+  background-image: var(--rainbow);
+  background-size: 42px 100%;
+  background-repeat: repeat-x;
+}
+[data-theme^='oled'] .mobile-nav .nav-item.active::after { inset-inline: .2rem; height: 2px; }
+
+/* Primary buttons and selected choices get a rainbow base edge. */
+[data-theme^='oled'] .btn-primary,
+[data-theme^='oled'] .choice-option.active,
+[data-theme^='oled'] .reaction-option.active {
+  background-image: var(--rainbow);
+  background-size: 100% 3px;
+  background-repeat: no-repeat;
+  background-position: bottom left;
+}
+[data-theme^='oled'] .btn-primary:hover { background-image: var(--rainbow); }
+
+/* Focused fields echo the same rainbow hairline. */
+[data-theme^='oled'] input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):focus,
+[data-theme^='oled'] textarea:focus,
+[data-theme^='oled'] select:focus {
+  background-image: var(--rainbow);
+  background-size: 100% 2px;
+  background-repeat: no-repeat;
+  background-position: bottom left;
+}
+
+/* Profile portrait: a double rainbow ring on top of the OLED ground. */
+[data-theme^='oled'] .profile-head .avatar {
+  box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--rb-5), 0 0 0 7px var(--rb-1);
+}
+
+/* The OLED note in Settings gets a small rainbow pixel swatch. */
+[data-theme^='oled'] .oled-hint::before {
+  content: ''; flex: none; width: 14px; height: 4px;
+  background-image: var(--rainbow);
+  background-size: 14px 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-theme^='oled'] .topbar::after,
+  [data-theme^='oled'] .mobile-nav::before { animation: none; }
+}
