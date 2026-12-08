@@ -4645,6 +4645,27 @@ body.chat-open .messages-layout .bubbles {
   background-size: 14px 100%;
 }
 
+/* Popover menus and toasts carry the same rainbow language: the @-mention
+   autocomplete gets a full pixel-rainbow frame, and toasts a top hairline. */
+[data-theme^='oled'] .mention-menu {
+  border-radius: 0;
+  border-image: var(--rainbow) 1;
+}
+[data-theme^='oled'] .toast { position: relative; }
+[data-theme^='oled'] .toast::before {
+  content: ''; position: absolute; inset-inline: 0; top: 0; height: 2px;
+  background-image: var(--rainbow);
+  pointer-events: none;
+}
+
+/* Unread notifications get a rainbow spine on the leading edge. */
+[data-theme^='oled'] .notif-item { position: relative; }
+[data-theme^='oled'] .notif-item.unread::before {
+  content: ''; position: absolute; inset-inline-start: 0; top: 0; bottom: 0; width: 3px;
+  background-image: var(--rainbow-v);
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-theme^='oled'] .topbar::after,
   [data-theme^='oled'] .mobile-nav::before { animation: none; }
