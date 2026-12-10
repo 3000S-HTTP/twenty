@@ -6,6 +6,8 @@ import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initDensity } from './density.js';
 import { initContentTypography } from './text.js';
+import { initSounds, playSound } from './sounds.js';
+import { loadNotificationCategories, categoryEnabled, resetNotificationCategories } from './notif-prefs.js';
 import { themeCrest, themeBand, themePersianBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderFeed } from './views/feed.js';
@@ -155,6 +157,7 @@ async function logout() {
   state.unread = 0;
   state.notifications = [];
   state.notificationsUnread = 0;
+  resetNotificationCategories();
   shellNavRefs = [];
   notifBadgeEl = null;
   if (location.hash && location.hash !== '#/') location.hash = '/';
@@ -165,9 +168,9 @@ function startRealtimeSession() {
   if (stopRealtime) stopRealtime();
   stopRealtime = startRealtime({
     stream: state.streaming,
-    onMessage: (payload) => { emit('message:new', payload); refreshConversations(); },
+    onMessage: (payload) => { if (categoryEnabled('dms')) playSound('message'); emit('message:new', payload); refreshConversations(); },
     onPost: (payload) => { if (payload && payload.post) emit('post:new', payload.post); },
-    onNotification: () => refreshNotifications(),
+    onNotification: () => { playSound('notification'); refreshNotifications(); },
   });
 }
 
@@ -274,6 +277,7 @@ function maybeShowWhatsNew() {
 async function boot() {
   initTheme();
   initDensity();
+  initSounds();
   applyDocumentLanguage();
   initContentTypography();
   // Push notifications were removed. Unregister any service worker left behind
@@ -303,6 +307,7 @@ async function boot() {
     startRealtimeSession();
     refreshConversations();
     refreshNotifications();
+    loadNotificationCategories();
     // Honor a deep link (for example a shared URL after an expired session);
     // otherwise the router falls back to the feed.
     route();
@@ -339,6 +344,7 @@ async function boot() {
     startRealtimeSession();
     refreshConversations();
     refreshNotifications();
+    loadNotificationCategories();
   }
   route();
   /* One-time "What's new" pop-up for the current release. It is shown to every

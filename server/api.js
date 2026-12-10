@@ -2134,6 +2134,9 @@ function notificationView(row) {
 /** Record an activity for someone and, on the dev server, push it live. */
 function notify(userId, actorId, type, { postId = null, commentId = null, messageId = null, body = null } = {}) {
   if (!userId || !actorId || userId === actorId) return;
+  // Respect the recipient's category preference: a category that is switched
+  // off simply records nothing. Existing history stays exactly as it was.
+  if (!notificationCategoryAllowed(userId, type)) return;
   const result = db
     .prepare(
       `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, message_id, body, created_at)
@@ -2159,14 +2162,89 @@ function notificationFilterClause(filter) {
   return '';
 }
 
+/* ------------------------------------------------------------------ */
+/* Notification categories                                             */
+/* ------------------------------------------------------------------ */
+
+/* Each notification type belongs to exactly one category and a person can
+   switch a whole category off. Switching a category off only stops *new*
+   notifications of that type; existing history is never hidden, and nothing
+   else (chat mutes, friendships, posts) is affected. */
+const NOTIFICATION_CATEGORIES = ['friends', 'dms', 'posts', 'comments', 'account', 'system'];
+const NOTIFICATION_TYPE_CATEGORY = {
+  friend_request: 'friends',
+  friend_accept: 'friends',
+  like: 'posts',
+  comment_like: 'posts',
+  collab_invite: 'posts',
+  comment: 'comments',
+  reply: 'comments',
+  mention: 'comments',
+};
+
+function notificationCategoryFor(type) {
+  return NOTIFICATION_TYPE_CATEGORY[type] || 'system';
+}
+
+/** Read the stored category map, always returning every category with a
+ *  boolean (missing/empty means "on"). */
+function parseCategoryPrefs(raw) {
+  const out = {};
+  for (const id of NOTIFICATION_CATEGORIES) out[id] = true;
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const id of NOTIFICATION_CATEGORIES) {
+        if (parsed[id] === false) out[id] = false;
+      }
+    }
+  } catch {
+    /* A malformed value (never written by us) simply means "all on". */
+  }
+  return out;
+}
+
+function notificationCategoryAllowed(userId, type) {
+  try {
+    const row = db.prepare('SELECT notification_categories FROM users WHERE id = ?').get(userId);
+    const prefs = parseCategoryPrefs(row && row.notification_categories);
+    return prefs[notificationCategoryFor(type)] !== false;
+  } catch {
+    // A schema that predates this column must never suppress notifications.
+    return true;
+  }
+}
+
+function getNotificationCategories(_req, res, { user }) {
+  json(res, 200, { categories: parseCategoryPrefs(user.notification_categories) });
+}
+
+async function setNotificationCategories(req, res, { user }) {
+  const body = await readJson(req);
+  const incoming = body && body.categories && typeof body.categories === 'object' ? body.categories : {};
+  const prefs = parseCategoryPrefs(user.notification_categories);
+  for (const id of NOTIFICATION_CATEGORIES) {
+    if (typeof incoming[id] === 'boolean') prefs[id] = incoming[id];
+  }
+  db.prepare('UPDATE users SET notification_categories = ? WHERE id = ?').run(JSON.stringify(prefs), user.id);
+  json(res, 200, { categories: prefs });
+}
+
 function listNotifications(req, res, { user, url }) {
   const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
   const filter = String(url.searchParams.get('filter') || 'all');
+  const q = String(url.searchParams.get('q') || '').trim();
   const before = Number(url.searchParams.get('before')) || null;
   const clauses = ['n.user_id = ?'];
   const params = [user.id];
   const filterClause = notificationFilterClause(filter);
   if (filterClause) clauses.push(filterClause);
+  if (q) {
+    clauses.push('(u.username LIKE ? OR u.display_name LIKE ? OR n.body LIKE ?)');
+    const like = `%${q}%`;
+    params.push(like, like, like);
+  }
   if (before) { clauses.push('n.id < ?'); params.push(before); }
   const rows = db
     .prepare(`${NOTIF_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY n.id DESC LIMIT ?`)
@@ -2208,6 +2286,21 @@ function dismissNotification(_req, res, { user, params }) {
   const id = toStringId(params.id);
   db.prepare('DELETE FROM notifications WHERE user_id = ? AND id = ?').run(user.id, id);
   json(res, 200, { ok: true, unread: unreadCount(user.id) });
+}
+
+/** Mark one notification unread again, so history can be triaged any way the
+ *  owner likes. Only the read flag changes. */
+function markNotificationUnread(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  db.prepare('UPDATE notifications SET read_at = NULL WHERE user_id = ? AND id = ?').run(user.id, id);
+  json(res, 200, { unread: unreadCount(user.id) });
+}
+
+/** Clear the signed-in person's notification history. This deletes only their
+ *  own notification rows — never posts, comments, messages or friendships. */
+function clearNotifications(_req, res, { user }) {
+  db.prepare('DELETE FROM notifications WHERE user_id = ?').run(user.id);
+  json(res, 200, { ok: true, unread: 0 });
 }
 
 /** Mute a conversation for the signed-in user only. Membership is verified. */
@@ -5249,9 +5342,13 @@ const routes = [
   ['POST', /^\/api\/hashtags\/([^/]+)\/follow$/, true, followHashtag],
   ['DELETE', /^\/api\/hashtags\/([^/]+)\/follow$/, true, unfollowHashtag],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
+  ['DELETE', /^\/api\/notifications$/, true, clearNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
   ['POST', /^\/api\/notifications\/(\d+)\/read$/, true, markNotificationRead],
+  ['POST', /^\/api\/notifications\/(\d+)\/unread$/, true, markNotificationUnread],
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
+  ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
+  ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
   ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],
@@ -5311,6 +5408,7 @@ const PARAM_KEYS = {
   muteConversation: ['id'],
   unmuteConversation: ['id'],
   markNotificationRead: ['id'],
+  markNotificationUnread: ['id'],
   dismissNotification: ['id'],
   listCollaborators: ['id'],
   addCollaborators: ['id'],

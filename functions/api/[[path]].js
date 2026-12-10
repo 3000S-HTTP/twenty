@@ -2302,6 +2302,7 @@ function notificationView(row) {
 /** Record an activity for someone. Realtime on Pages is poll-based. */
 async function notify(env, userId, actorId, type, { postId = null, commentId = null, messageId = null, body = null } = {}) {
   if (!userId || !actorId || userId === actorId) return;
+  if (!(await notificationCategoryAllowed(env, userId, type))) return;
   await env.DB.prepare(
     `INSERT INTO notifications (user_id, actor_id, type, post_id, comment_id, message_id, body, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2326,14 +2327,83 @@ function notificationFilterClause(filter) {
   return '';
 }
 
+/* Notification categories. A type belongs to one category; switching a
+   category off only stops new notifications of that type — history is never
+   hidden and nothing else changes. */
+const NOTIFICATION_CATEGORIES = ['friends', 'dms', 'posts', 'comments', 'account', 'system'];
+const NOTIFICATION_TYPE_CATEGORY = {
+  friend_request: 'friends',
+  friend_accept: 'friends',
+  like: 'posts',
+  comment_like: 'posts',
+  collab_invite: 'posts',
+  comment: 'comments',
+  reply: 'comments',
+  mention: 'comments',
+};
+
+function notificationCategoryFor(type) {
+  return NOTIFICATION_TYPE_CATEGORY[type] || 'system';
+}
+
+function parseCategoryPrefs(raw) {
+  const out = {};
+  for (const id of NOTIFICATION_CATEGORIES) out[id] = true;
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      for (const id of NOTIFICATION_CATEGORIES) {
+        if (parsed[id] === false) out[id] = false;
+      }
+    }
+  } catch {
+    /* malformed value means "all on" */
+  }
+  return out;
+}
+
+async function notificationCategoryAllowed(env, userId, type) {
+  try {
+    const row = await env.DB.prepare('SELECT notification_categories FROM users WHERE id = ?').bind(userId).first();
+    const prefs = parseCategoryPrefs(row && row.notification_categories);
+    return prefs[notificationCategoryFor(type)] !== false;
+  } catch {
+    return true;
+  }
+}
+
+async function getNotificationCategories(_request, env, { user }) {
+  return json(200, { categories: parseCategoryPrefs(user.notification_categories) });
+}
+
+async function setNotificationCategories(request, env, { user }) {
+  const body = await readJson(request);
+  const incoming = body && body.categories && typeof body.categories === 'object' ? body.categories : {};
+  const prefs = parseCategoryPrefs(user.notification_categories);
+  for (const id of NOTIFICATION_CATEGORIES) {
+    if (typeof incoming[id] === 'boolean') prefs[id] = incoming[id];
+  }
+  await env.DB.prepare('UPDATE users SET notification_categories = ? WHERE id = ?')
+    .bind(JSON.stringify(prefs), user.id)
+    .run();
+  return json(200, { categories: prefs });
+}
+
 async function listNotifications(request, env, { user, url }) {
   const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
   const filter = String(url.searchParams.get('filter') || 'all');
+  const q = String(url.searchParams.get('q') || '').trim();
   const before = Number(url.searchParams.get('before')) || null;
   const clauses = ['n.user_id = ?'];
   const params = [user.id];
   const filterClause = notificationFilterClause(filter);
   if (filterClause) clauses.push(filterClause);
+  if (q) {
+    clauses.push('(u.username LIKE ? OR u.display_name LIKE ? OR n.body LIKE ?)');
+    const like = `%${q}%`;
+    params.push(like, like, like);
+  }
   if (before) { clauses.push('n.id < ?'); params.push(before); }
   const rows = await env.DB.prepare(`${NOTIF_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY n.id DESC LIMIT ?`)
     .bind(...params, limit)
@@ -2384,6 +2454,21 @@ async function dismissNotification(_request, env, { user, params }) {
     .bind(user.id, id)
     .run();
   return json(200, { ok: true, unread: await unreadCount(env, user.id) });
+}
+
+/** Mark one notification unread again. Only the read flag changes. */
+async function markNotificationUnread(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  await env.DB.prepare('UPDATE notifications SET read_at = NULL WHERE user_id = ? AND id = ?')
+    .bind(user.id, id)
+    .run();
+  return json(200, { unread: await unreadCount(env, user.id) });
+}
+
+/** Clear the signed-in person's notification history only. */
+async function clearNotifications(_request, env, { user }) {
+  await env.DB.prepare('DELETE FROM notifications WHERE user_id = ?').bind(user.id).run();
+  return json(200, { ok: true, unread: 0 });
 }
 
 /** Mute a conversation for the signed-in user only. Membership is verified. */
@@ -5495,9 +5580,13 @@ const routes = [
   ['POST', /^\/api\/hashtags\/([^/]+)\/follow$/, true, followHashtag],
   ['DELETE', /^\/api\/hashtags\/([^/]+)\/follow$/, true, unfollowHashtag],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
+  ['DELETE', /^\/api\/notifications$/, true, clearNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
   ['POST', /^\/api\/notifications\/(\d+)\/read$/, true, markNotificationRead],
+  ['POST', /^\/api\/notifications\/(\d+)\/unread$/, true, markNotificationUnread],
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
+  ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
+  ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
   ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],
@@ -5557,6 +5646,7 @@ const PARAM_KEYS = {
   muteConversation: ['id'],
   unmuteConversation: ['id'],
   markNotificationRead: ['id'],
+  markNotificationUnread: ['id'],
   dismissNotification: ['id'],
   listCollaborators: ['id'],
   addCollaborators: ['id'],

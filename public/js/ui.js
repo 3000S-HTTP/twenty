@@ -9,6 +9,7 @@
 
 import { t, locale, formatNumber } from './i18n.js';
 import { applyCrop } from './crop.js';
+import { playSound } from './sounds.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -119,6 +120,9 @@ export const ICONS = {
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/>',
   star2: '<path d="m12 3 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.2l5.9-.9z"/>',
   poll: '<path d="M3 21h18"/><rect x="4" y="11" width="4" height="7" rx="1"/><rect x="10" y="6" width="4" height="12" rx="1"/><rect x="16" y="9" width="4" height="9" rx="1"/>',
+  click: '<path d="M9 9l5 12 1.8-5.2L21 14Z"/><path d="M7.2 2.2 8 5.1"/><path d="m5.1 8-2.9-.8"/><path d="M14 4.1 12 6"/><path d="m6 12-1.9 2"/>',
+  switch: '<rect width="20" height="12" x="2" y="6" rx="6" ry="6"/><circle cx="8" cy="12" r="2"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
 };
 
 /* The wordmark keeps its hand-drawn pixel sparkle: the brand mark is the one
@@ -307,6 +311,10 @@ const toastRoot = () => document.getElementById('toasts');
 export function toast(message, type = '') {
   const root = toastRoot();
   if (!root) return;
+  // Optional UI feedback: a small success or error blip (silent when the
+  // person has sounds off, before their first tap, or inside the anti-spam gap).
+  if (type === 'success') playSound('success');
+  else if (type === 'error') playSound('error');
   const node = el('div', { class: `toast ${type}`.trim(), role: 'status' },
     icon(type === 'error' ? 'close' : type === 'success' ? 'check' : 'sparkle', 'sm'),
     el('span', { text: message }),

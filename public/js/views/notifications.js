@@ -1,4 +1,4 @@
-import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName } from '../ui.js';
+import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName, confirmDialog } from '../ui.js';
 import { api } from '../api.js';
 import { navigate, refreshNotifications } from '../store.js';
 import { t } from '../i18n.js';
@@ -64,10 +64,19 @@ export async function renderNotifications(mount) {
   mount.appendChild(wrap);
 
   const markAllBtn = el('button', { class: 'btn sm', type: 'button' }, icon('check', 'sm'), t('notif.markAll'));
+  const clearBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('trash', 'sm'), t('notif.clearAll'));
   wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.6rem' } },
     el('h1', { class: 'page-title' }, icon('bell'), t('notif.title')),
-    markAllBtn,
+    el('div', { class: 'row wrap', style: { gap: '.4rem' } }, markAllBtn, clearBtn),
   ));
+
+  // History search. The list is a persistent, server-backed history, so search
+  // runs against the whole record, not just the page already on screen.
+  const searchInput = el('input', {
+    type: 'search', class: 'notif-search', placeholder: t('notif.searchPlaceholder'),
+    'aria-label': t('notif.searchPlaceholder'), autocomplete: 'off', spellcheck: 'false',
+  });
+  wrap.appendChild(searchInput);
 
   const nav = segmentedNav({
     items: FILTERS.map((f) => ({ id: f.id, icon: f.icon, label: t(f.label) })),
@@ -84,12 +93,14 @@ export async function renderNotifications(mount) {
   wrap.append(list, footer);
 
   let filter = 'all';
+  let query = '';
   let before = null;
   let done = false;
   let loading = false;
   let items = [];
 
   function emptyKey() {
+    if (query) return 'notif.noneSearch';
     if (filter === 'unread') return 'notif.noneUnread';
     if (filter === 'mentions') return 'notif.noneMentions';
     if (filter === 'interactions') return 'notif.noneInteractions';
@@ -123,6 +134,22 @@ export async function renderNotifications(mount) {
       refreshNotifications();
     } catch (error) {
       items = [...items, ...removed].sort((a, b) => b.id - a.id);
+      paint();
+      toast(error.message, 'error');
+    }
+  }
+
+  /** Put a set of notifications back into the unread state. */
+  async function markUnread(ids) {
+    const change = items.filter((n) => ids.includes(n.id) && n.read);
+    if (!change.length) return;
+    for (const n of change) n.read = false;
+    paint();
+    try {
+      await Promise.all(ids.map((id) => api.markNotificationUnread(id)));
+      refreshNotifications();
+    } catch (error) {
+      for (const n of change) n.read = true;
       paint();
       toast(error.message, 'error');
     }
@@ -251,6 +278,13 @@ export async function renderNotifications(mount) {
     return btn;
   }
 
+  /** Put a notification (or a grouped set) back into the unread state. */
+  function unreadButton(ids) {
+    const btn = el('button', { class: 'btn sm', type: 'button' }, icon('eye', 'sm'), t('notif.markUnread'));
+    btn.addEventListener('click', (event) => { event.stopPropagation(); markUnread(ids); });
+    return btn;
+  }
+
   function renderSingle(n) {
     const item = el('div', { class: `notif-item frame${n.read ? '' : ' unread'}` });
     const avatarLink = n.actor.deleted
@@ -282,6 +316,7 @@ export async function renderNotifications(mount) {
       });
     }
     const actions = actionRow(n, item);
+    if (n.read) actions.appendChild(unreadButton([n.id]));
     if (actions.childNodes.length) item.appendChild(actions);
     return item;
   }
@@ -324,6 +359,7 @@ export async function renderNotifications(mount) {
     const likes = el('button', { class: 'btn sm', type: 'button' }, icon('heart', 'sm'), t('notif.viewLikes'));
     likes.addEventListener('click', (event) => { event.stopPropagation(); openLikesModal(group.post.id); });
     actions.appendChild(likes);
+    if (read) actions.appendChild(unreadButton(ids));
     item.appendChild(actions);
     return item;
   }
@@ -349,7 +385,7 @@ export async function renderNotifications(mount) {
     const loader = spinner();
     footer.insertBefore(loader, moreBtn);
     try {
-      const data = await api.notifications({ filter, before: reset ? null : before, limit: PAGE });
+      const data = await api.notifications({ filter, q: query || undefined, before: reset ? null : before, limit: PAGE });
       loader.remove();
       const fresh = data.notifications || [];
       if (reset) items = fresh;
@@ -394,6 +430,44 @@ export async function renderNotifications(mount) {
     } finally {
       markAllBtn.disabled = false;
     }
+  });
+
+  clearBtn.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: t('notif.clearTitle'),
+      message: t('notif.clearMessage'),
+      confirmLabel: t('notif.clearAll'),
+      cancelLabel: t('action.cancel'),
+      danger: true,
+    });
+    if (!ok) return;
+    clearBtn.disabled = true;
+    try {
+      await api.clearNotifications();
+      items = [];
+      done = true;
+      paint();
+      footer.style.display = 'none';
+      refreshNotifications();
+      toast(t('notif.cleared'), 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      clearBtn.disabled = false;
+    }
+  });
+
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      query = searchInput.value.trim();
+      before = null;
+      done = false;
+      clear(list);
+      list.appendChild(spinner());
+      load(true);
+    }, 320);
   });
 
   moreBtn.addEventListener('click', () => load(false));

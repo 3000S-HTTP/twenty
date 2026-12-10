@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
   deactivated_at INTEGER,
   link_previews INTEGER NOT NULL DEFAULT 1,
   mention_notifications INTEGER NOT NULL DEFAULT 1,
+  notification_categories TEXT NOT NULL DEFAULT '',
   created_at    INTEGER NOT NULL
 );
 

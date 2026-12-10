@@ -4,6 +4,8 @@ import { state, navigate } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t, formatNumber } from './i18n.js';
 import { getReaction, reactionIcon, reactionFills } from './reactions.js';
+import { playSound } from './sounds.js';
+import { openPostToCard } from './postcard-export.js';
 import { applyCrop, croppedImg } from './crop.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
 import { renderRichText, firstUrl, getLinkPreview } from './rich.js';
@@ -811,6 +813,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
       const result = await api.like(post.id);
       liked = result.liked;
       likeCount = result.likeCount;
+      playSound('like');
       paint();
     } catch (error) {
       liked = prevLiked;
@@ -961,6 +964,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
           post.hiddenFromProfile ? 'eye' : 'eyeOff',
           () => setHidden(!post.hiddenFromProfile),
         ));
+        sheet.appendChild(item(t('cardgen.action'), 'image', () => openPostToCard(post)));
         if (state.user?.canPinHome) {
           sheet.appendChild(item(
             post.pinnedHome ? t('post.unpinHome') : t('post.pinHome'),
@@ -1060,6 +1064,10 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
             }
           },
         }, icon(muted ? 'volume' : 'volumeOff', 'sm'), el('span', { text: muted ? t('mute.unmute') : t('mute.action') })));
+        sheet.appendChild(el('button', {
+          class: 'sheet-item', type: 'button',
+          onClick: () => { close(); openPostToCard(post); },
+        }, icon('image', 'sm'), el('span', { text: t('cardgen.action') })));
         box.appendChild(sheet);
       });
     });

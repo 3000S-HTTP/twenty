@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS users (
   deactivated_at INTEGER,
   link_previews INTEGER NOT NULL DEFAULT 1,
   mention_notifications INTEGER NOT NULL DEFAULT 1,
+  -- Per-category in-app notification preference, stored as a small JSON object
+  -- mapping a category id to false when the person has switched it off. Empty
+  -- means "everything on", so existing accounts keep their behaviour.
+  notification_categories TEXT NOT NULL DEFAULT '',
   created_at    INTEGER NOT NULL
 );
 
@@ -513,6 +517,11 @@ if (!userColumns.some((column) => column.name === 'link_previews')) {
 }
 if (!userColumns.some((column) => column.name === 'mention_notifications')) {
   db.exec('ALTER TABLE users ADD COLUMN mention_notifications INTEGER NOT NULL DEFAULT 1');
+}
+// Per-category in-app notification preference (JSON). Empty keeps every
+// category on, so existing accounts are unaffected by the new setting.
+if (!userColumns.some((column) => column.name === 'notification_categories')) {
+  db.exec("ALTER TABLE users ADD COLUMN notification_categories TEXT NOT NULL DEFAULT ''");
 }
 // A reversible "temporarily away" flag, kept separate from the permanent
 // deleted_at marker. NULL means the account is active.

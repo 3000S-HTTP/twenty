@@ -5,6 +5,8 @@ import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
 import { DENSITIES, getDensity, setDensity } from '../density.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
+import { SOUNDS, getSoundPrefs, setSoundsEnabled, setSoundEnabled, setVolume, previewSound, playSound } from '../sounds.js';
+import { NOTIFICATION_CATEGORIES, getNotificationCategories, saveNotificationCategories } from '../notif-prefs.js';
 import { openEditProfile } from '../components.js';
 import { openVersionHistory } from '../release-history.js';
 import { APP_VERSION, openWhatsNew } from '../whats-new.js';
@@ -168,6 +170,74 @@ export function renderSettings(mount) {
       el('p', { class: 'hint', text: t('settings.reactionHint') }),
     ]));
 
+    /* ---- UI sounds ---- */
+    {
+      const soundPrefs = getSoundPrefs();
+      const masterInput = el('input', { type: 'checkbox', class: 'switch-input', id: 'settings-sounds' });
+      masterInput.checked = soundPrefs.enabled;
+      masterInput.addEventListener('change', () => {
+        setSoundsEnabled(masterInput.checked);
+        if (masterInput.checked) previewSound('toggle');
+        paint();
+      });
+      const masterRow = el('label', { class: 'switch-row', for: 'settings-sounds' },
+        el('span', { class: 'switch-copy' },
+          el('span', { class: 'switch-title', text: t('sounds.master') }),
+          el('span', { class: 'hint', text: t('sounds.masterHint') }),
+        ),
+        el('span', { class: 'switch' }, masterInput, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+      );
+
+      const volumeValue = el('span', { class: 'sound-volume-value', text: `${Math.round(soundPrefs.volume * 100)}%` });
+      const volume = el('input', {
+        type: 'range', class: 'sound-volume', id: 'settings-volume',
+        min: '0', max: '100', step: '1', value: String(Math.round(soundPrefs.volume * 100)),
+        'aria-label': t('sounds.volume'),
+      });
+      volume.addEventListener('input', () => {
+        setVolume(Number(volume.value) / 100);
+        volumeValue.textContent = `${Math.round(Number(volume.value))}%`;
+      });
+      volume.addEventListener('change', () => previewSound('toggle'));
+
+      const soundList = el('div', { class: `sound-list${soundPrefs.enabled ? '' : ' disabled'}` });
+      for (const sound of SOUNDS) {
+        const on = soundPrefs.sounds[sound.id] !== false;
+        const preview = el('button', {
+          class: 'icon-btn plain sound-preview', type: 'button',
+          'aria-label': t('sounds.preview', { name: t(sound.labelKey) }),
+          title: t('sounds.preview', { name: t(sound.labelKey) }),
+        }, icon('play', 'sm'));
+        preview.addEventListener('click', () => previewSound(sound.id));
+
+        const toggleInput = el('input', { type: 'checkbox', class: 'switch-input', id: `sound-${sound.id}` });
+        toggleInput.checked = on;
+        toggleInput.disabled = !soundPrefs.enabled;
+        toggleInput.addEventListener('change', () => {
+          setSoundEnabled(sound.id, toggleInput.checked);
+          if (toggleInput.checked) previewSound(sound.id);
+        });
+
+        soundList.appendChild(el('div', { class: 'sound-row' },
+          icon(sound.icon, 'sm'),
+          el('span', { class: 'sound-name', text: t(sound.labelKey) }),
+          preview,
+          el('label', { class: 'switch', for: `sound-${sound.id}` },
+            toggleInput, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+        ));
+      }
+
+      body.appendChild(card('volume', 'sounds.title', [
+        masterRow,
+        el('div', { class: 'sound-volume-row' },
+          el('span', { class: 'settings-label', text: t('sounds.volume') }),
+          volume, volumeValue,
+        ),
+        el('p', { class: 'hint', text: t('sounds.hint') }),
+        soundList,
+      ]));
+    }
+
     /* ---- language ---- */
     const langRow = el('div', { class: 'choice-row' });
     for (const [code, key] of [['en', 'settings.languageEnglish'], ['fa', 'settings.languagePersian'], ['fr', 'settings.languageFrench']]) {
@@ -241,6 +311,41 @@ export function renderSettings(mount) {
       privacyToggle('linkPreviews', 'settings.linkPreviews', 'settings.linkPreviewsHint'),
       privacyToggle('mentionNotifications', 'settings.mentionNotifications', 'settings.mentionNotificationsHint'),
     ]));
+
+    /* ---- notification categories ---- */
+    {
+      const cats = getNotificationCategories();
+      const rows = [];
+      for (const category of NOTIFICATION_CATEGORIES) {
+        const input = el('input', { type: 'checkbox', class: 'switch-input', id: `notifcat-${category.id}` });
+        input.checked = cats[category.id] !== false;
+        input.addEventListener('change', async () => {
+          const next = input.checked;
+          input.disabled = true;
+          try {
+            await saveNotificationCategories({ [category.id]: next });
+            toast(t('notifcat.saved'), 'success');
+          } catch (error) {
+            input.checked = !next;
+            toast(error.message, 'error');
+          } finally {
+            input.disabled = false;
+          }
+        });
+        rows.push(el('label', { class: 'switch-row', for: `notifcat-${category.id}` },
+          el('span', { class: 'switch-copy' },
+            el('span', { class: 'switch-title' }, icon(category.icon, 'sm'), ' ', t(category.labelKey)),
+            el('span', { class: 'hint', text: t(category.hintKey) }),
+          ),
+          el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+        ));
+      }
+      body.appendChild(card('bell', 'notifcat.title', [
+        el('p', { class: 'hint', text: t('notifcat.hint') }),
+        ...rows,
+        el('p', { class: 'hint', text: t('notifcat.historyNote') }),
+      ]));
+    }
 
     /* ---- account ---- */
     const user = state.user;

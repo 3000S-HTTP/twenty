@@ -170,7 +170,11 @@ export const api = {
   notifications: (params) => request('GET', `/api/notifications${qs(params)}`),
   markNotificationsRead: (ids) => request('POST', '/api/notifications/read', Array.isArray(ids) ? { ids } : {}),
   markNotificationRead: (id) => request('POST', `/api/notifications/${Number(id)}/read`),
+  markNotificationUnread: (id) => request('POST', `/api/notifications/${Number(id)}/unread`),
   dismissNotification: (id) => request('DELETE', `/api/notifications/${Number(id)}`),
+  clearNotifications: () => request('DELETE', '/api/notifications'),
+  notificationCategories: () => request('GET', '/api/me/notification-categories'),
+  setNotificationCategories: (categories) => request('PUT', '/api/me/notification-categories', { categories }),
 
   feed: ({ before, limit, mode, reposts, order, hashtag } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
