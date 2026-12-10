@@ -382,6 +382,22 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     favoriteCovers = [];
   }
 
+  // Each item's optional custom cover. The table arrives with an additive
+  // migration, so a schema that predates it simply exports none.
+  let favoriteItemCovers = [];
+  try {
+    favoriteItemCovers = await q(
+      `SELECT c.favorite_id, c.image_key, c.crop, c.created_at
+       FROM favorite_item_covers c
+       JOIN profile_favorites f ON f.id = c.favorite_id
+       WHERE f.user_id = ?`,
+      [userId],
+    );
+  } catch {
+    favoriteItemCovers = [];
+  }
+  const itemCoverByFavorite = new Map(favoriteItemCovers.map((row) => [row.favorite_id, row]));
+
   // Public names for the other people we reference. Never their email, tokens
   // or private rows.
   const relatedIds = new Set();
@@ -745,16 +761,22 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
           })),
           releaseNotesSeen: releaseViews.map((row) => ({ version: row.version, viewedAt: row.viewed_at })),
           profileOrder: profileOrder.map((row) => ({ kind: row.kind, itemId: row.item_id, position: row.position })),
-          favorites: favorites.map((row) => ({
-            id: row.id,
-            category: row.category,
-            title: row.title,
-            subtitle: row.subtitle,
-            detail: row.detail,
-            visibility: row.visibility,
-            position: row.position,
-            createdAt: row.created_at,
-          })),
+          favorites: favorites.map((row) => {
+            const cover = itemCoverByFavorite.get(row.id);
+            return {
+              id: row.id,
+              category: row.category,
+              title: row.title,
+              subtitle: row.subtitle,
+              detail: row.detail,
+              visibility: row.visibility,
+              position: row.position,
+              createdAt: row.created_at,
+              cover: cover
+                ? { imageKey: cover.image_key, crop: cover.crop || '', createdAt: cover.created_at }
+                : null,
+            };
+          }),
           favoriteCovers: favoriteCovers.map((row) => ({
             category: row.category,
             imageKey: row.image_key,

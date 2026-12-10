@@ -3866,7 +3866,12 @@ Object.assign(en, {
   'favorites.coverRemoveMessage': 'The {category} cover returns to the default artwork. Your other categories and all images stay untouched.',
   'favorites.coverSaved': 'Cover updated',
   'favorites.coverRemoved': 'Cover removed',
-  'favorites.coverHint': 'Choose an image, then drag or pinch to position it. Only this category is affected.',
+  'favorites.coverHint': 'Choose an image, then drag or pinch to position it. Only this item is affected.',
+  'favorites.all': 'All Favorites',
+  'favorites.expand': 'Expand categories',
+  'favorites.collapse': 'Collapse categories',
+  'favorites.itemCoverTitle': '{title} cover',
+  'favorites.itemCoverRemoveMessage': 'The “{title}” cover returns to its default artwork. Your other items stay untouched.',
 });
 Object.assign(fa, {
   'favorites.title': 'موردعلاقه‌ها',
@@ -3917,7 +3922,12 @@ Object.assign(fa, {
   'favorites.coverRemoveMessage': 'کاور {category} به طرح پیش‌فرض بازمی‌گردد. سایر دسته‌ها و همهٔ تصاویر دست‌نخورده می‌مانند.',
   'favorites.coverSaved': 'کاور به‌روزرسانی شد',
   'favorites.coverRemoved': 'کاور حذف شد',
-  'favorites.coverHint': 'تصویری انتخاب کنید و سپس برای جابه‌جایی آن بکشید یا دو انگشت را باز و بسته کنید. فقط همین دسته تغییر می‌کند.',
+  'favorites.coverHint': 'تصویری انتخاب کنید و سپس برای جابه‌جایی آن بکشید یا دو انگشت را باز و بسته کنید. فقط همین مورد تغییر می‌کند.',
+  'favorites.all': 'همهٔ موردعلاقه‌ها',
+  'favorites.expand': 'باز کردن دسته‌ها',
+  'favorites.collapse': 'بستن دسته‌ها',
+  'favorites.itemCoverTitle': 'کاور {title}',
+  'favorites.itemCoverRemoveMessage': 'کاور «{title}» به طرح پیش‌فرض خود بازمی‌گردد. سایر موردهای شما دست‌نخورده می‌مانند.',
 });
 Object.assign(fr, {
   'favorites.title': 'Favoris',
@@ -3968,7 +3978,12 @@ Object.assign(fr, {
   'favorites.coverRemoveMessage': 'La couverture {category} revient à l’illustration par défaut. Vos autres catégories et toutes les images restent intactes.',
   'favorites.coverSaved': 'Couverture mise à jour',
   'favorites.coverRemoved': 'Couverture retirée',
-  'favorites.coverHint': 'Choisissez une image, puis faites-la glisser ou pincez pour la positionner. Seule cette catégorie est concernée.',
+  'favorites.coverHint': 'Choisissez une image, puis faites-la glisser ou pincez pour la positionner. Seul cet élément est concerné.',
+  'favorites.all': 'Tous les favoris',
+  'favorites.expand': 'Développer les catégories',
+  'favorites.collapse': 'Réduire les catégories',
+  'favorites.itemCoverTitle': 'Couverture {title}',
+  'favorites.itemCoverRemoveMessage': 'La couverture « {title} » revient à son illustration par défaut. Vos autres éléments restent intacts.',
 });
 
 /* ---- Layout density ---------------------------------------------- */

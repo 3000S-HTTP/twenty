@@ -155,7 +155,7 @@ export async function composeCard(canvas, opts, data) {
   const ctx = canvas.getContext('2d');
   const tpl = CARD_TEMPLATES.find((x) => x.id === opts.template) || CARD_TEMPLATES[0];
 
-  const bg = tpl.terminal ? '#0b0d12' : opts.bg;
+  const bg = tpl.terminal ? '#0b0d12' : tpl.polaroid ? '#fbfaf6' : opts.bg;
   const accent = opts.accent;
   const ink = isLight(bg) ? '#181a22' : '#f4f5f7';
   const mutedInk = isLight(bg) ? 'rgba(24,26,34,.62)' : 'rgba(244,245,247,.66)';
@@ -191,34 +191,50 @@ export async function composeCard(canvas, opts, data) {
   y += w * 0.055;
 
   /* ---- image block ---- */
-  const imagePos = opts.imagePos; // top | bottom
+  const imagePos = opts.imagePos === 'bottom' ? 'bottom' : 'top'; // top | bottom
+  const overlay = opts.layout === 'overlay';
   const hasImage = !!data.image;
+  // A banded template keeps its text inside the bottom band, so its photo is
+  // always anchored to the top and the position control is hidden.
+  const pos = tpl.band ? 'top' : imagePos;
 
-  // Everything below the image or above it has to share the remaining space.
+  // The photo and the text share the space between the header and the footer.
   const footerH = Math.round(h * 0.16);
+  const contentTop = y + Math.round(pad * 0.25);
+  const contentBottom = h - pad - footerH - Math.round(pad * 0.25);
+  const contentH = Math.max(0, contentBottom - contentTop);
+  const stackGap = Math.round(pad * 0.4);
+  // In stacked layout the photo takes the larger share and `pos` picks the side.
+  const stackImgH = Math.max(0, Math.round((contentH - stackGap) * 0.6));
+
   let imageBox = null;
-  const imgTopY = y + 16;
-  const imgBottomY = h - pad - footerH - 16;
-  const imgH = Math.max(0, imgBottomY - imgTopY);
 
   if (hasImage) {
-    const img = await loadImage(data.imageUrl);
+    const img = await loadImage(data.imageUrl).catch(() => null);
     if (img) {
       const boxX = pad + tpl.imageInset;
       const boxW = w - (pad + tpl.imageInset) * 2;
-      const boxY = imagePos === 'bottom' ? imgTopY : imgTopY;
-      const boxH = imgH;
+      const boxH = overlay ? contentH : stackImgH;
+      const boxY = overlay ? contentTop : (pos === 'bottom' ? contentBottom - boxH : contentTop);
 
-      if (opts.layout === 'overlay') {
-        // Image fills the frame; text is drawn over a scrim.
+      if (overlay) {
+        // Image fills the frame; the text is drawn over a scrim for legibility.
         const scale = Math.max(boxW / img.width, boxH / img.height);
         const dw = img.width * scale;
         const dh = img.height * scale;
+        const dx = boxX + (boxW - dw) / 2;
+        // Cover crop is centred; the position control is disabled in overlay.
+        const dy = boxY + (boxH - dh) / 2;
         ctx.save();
         ctx.beginPath();
-        ctx.rect(pad, imgTopY, w - pad * 2, imgH);
+        ctx.rect(boxX, boxY, boxW, boxH);
         ctx.clip();
-        ctx.drawImage(img, pad + (w - pad * 2 - dw) / 2, imgTopY + (imgH - dh) / 2, dw, dh);
+        ctx.drawImage(img, dx, dy, dw, dh);
+        const scrim = ctx.createLinearGradient(0, boxY + boxH * 0.4, 0, boxY + boxH);
+        scrim.addColorStop(0, 'rgba(6,8,14,0)');
+        scrim.addColorStop(1, 'rgba(6,8,14,.82)');
+        ctx.fillStyle = scrim;
+        ctx.fillRect(boxX, boxY, boxW, boxH);
         ctx.restore();
       } else {
         // "Contain" so nothing important is cropped; fill the letterbox with a
@@ -235,8 +251,8 @@ export async function composeCard(canvas, opts, data) {
         ctx.strokeStyle = accent;
         ctx.strokeRect(boxX, boxY, boxW, boxH);
       }
+      imageBox = { x: boxX, y: boxY, w: boxW, h: boxH, overlay };
     }
-    imageBox = { x: pad, y: imgTopY, w: w - pad * 2, h: imgH };
   }
 
   /* ---- text: caption / title + author footer ---- */
@@ -247,8 +263,14 @@ export async function composeCard(canvas, opts, data) {
   const title = (data.title || '').trim();
   const caption = (data.caption || '').trim();
 
-  // Choose a caption font size that fits the available band without overflow.
-  const bandTop = tpl.band ? h - footerH - Math.round(h * 0.06) : (imageBox ? imageBox.y + imageBox.h + 20 : y);
+  // Where the text block sits depends on where the photo sits.
+  const bandTop = tpl.band
+    ? h - footerH - Math.round(h * 0.06)
+    : (imageBox
+      ? (imageBox.overlay
+        ? imageBox.y + Math.round(imageBox.h * 0.52)
+        : (pos === 'bottom' ? contentTop : imageBox.y + imageBox.h + stackGap))
+      : contentTop);
   const bandBottom = h - pad;
   let bandH = tpl.band ? Math.round(h * 0.30) : Math.max(120, bandBottom - bandTop);
 
@@ -258,13 +280,14 @@ export async function composeCard(canvas, opts, data) {
     ctx.fillRect(0, h - bandH - footerH + Math.round(pad * 0.2), w, bandH);
   }
 
-  const textInk = tpl.band ? (isLight(accent) ? '#181a22' : '#ffffff') : ink;
-  const textMuted = tpl.band ? (isLight(accent) ? 'rgba(24,26,34,.7)' : 'rgba(255,255,255,.78)') : mutedInk;
+  const onImage = !!(imageBox && imageBox.overlay);
+  const textInk = tpl.band ? (isLight(accent) ? '#181a22' : '#ffffff') : onImage ? '#ffffff' : ink;
+  const textMuted = tpl.band ? (isLight(accent) ? 'rgba(24,26,34,.7)' : 'rgba(255,255,255,.78)') : onImage ? 'rgba(255,255,255,.82)' : mutedInk;
 
   let ty = tpl.band ? h - bandH - footerH + Math.round(pad * 0.2) + Math.round(bandH * 0.16) : bandTop;
   const maxTextBottom = tpl.band
     ? h - footerH + Math.round(pad * 0.2) - 8
-    : bandBottom - footerH * 0.2;
+    : (imageBox && !imageBox.overlay && pos === 'bottom' ? imageBox.y - 8 : bandBottom - footerH * 0.2);
 
   ctx.textAlign = ctxTextAlign;
 
@@ -304,19 +327,23 @@ export async function composeCard(canvas, opts, data) {
   /* ---- footer: author + date ---- */
   const footY = h - pad - footerH * 0.55;
   ctx.textAlign = ctxTextAlign;
-  const footInk = tpl.band && !isLight(accent) ? '#ffffff' : ink;
-  const footMuted = tpl.band && !isLight(accent) ? 'rgba(255,255,255,.75)' : mutedInk;
+  const footInk = (tpl.band && !isLight(accent)) || onImage ? '#ffffff' : ink;
+  const footMuted = (tpl.band && !isLight(accent)) || onImage ? 'rgba(255,255,255,.75)' : mutedInk;
 
   const showAvatar = opts.toggles.avatar && data.avatarUrl;
   let avatarImg = null;
   if (showAvatar) avatarImg = await loadImage(data.avatarUrl).catch(() => null);
 
   const avSize = Math.round(w * 0.07);
+  const nameFont = `700 ${Math.round(w * 0.032)}px ${baseFont}`;
   let textStartX = textX;
   if (showAvatar && avatarImg) {
-    const ax = align === 'left' ? pad : align === 'right' ? w - pad - avSize : w / 2 - avSize - 260;
-    // Keep the avatar near the text; centre layouts place it to the side.
-    const bx = align === 'center' ? textX - ctx.measureText(data.name || '').width / 2 - avSize - 14 : ax;
+    // Measure the name with its real font so the avatar sits snugly beside it.
+    ctx.font = nameFont;
+    const nameWidth = ctx.measureText(data.name || '').width;
+    const bx = align === 'left' ? pad
+      : align === 'right' ? w - pad - avSize
+        : textX - nameWidth / 2 - avSize - 14;
     ctx.save();
     roundRect(ctx, bx, footY - avSize * 0.78, avSize, avSize, avSize * 0.5);
     ctx.clip();
@@ -330,7 +357,7 @@ export async function composeCard(canvas, opts, data) {
   }
 
   ctx.fillStyle = footInk;
-  ctx.font = `700 ${Math.round(w * 0.032)}px ${baseFont}`;
+  ctx.font = nameFont;
   ctx.fillText(data.name || '', textStartX, footY);
   if (opts.toggles.handle && data.handle) {
     ctx.fillStyle = footMuted;
@@ -420,7 +447,7 @@ export function openPostToCard(post) {
     };
 
     /* --- reusable control builders --- */
-    const seg = (labelKey, items, get, set) => {
+    const seg = (labelKey, items, get, set, disabled) => {
       const wrap = el('div', { class: 'cardgen-field' }, el('span', { class: 'settings-label', text: t(labelKey) }));
       const row = el('div', { class: 'cardgen-seg' });
       for (const item of items) {
@@ -435,6 +462,7 @@ export function openPostToCard(post) {
       wrap.appendChild(row);
       wrap._row = row;
       wrap._get = get;
+      wrap._disabled = disabled || null;
       return wrap;
     };
 
@@ -467,12 +495,16 @@ export function openPostToCard(post) {
     const imagePosField = seg('cardgen.imagePos', [
       { value: 'top', labelKey: 'cardgen.posTop' },
       { value: 'bottom', labelKey: 'cardgen.posBottom' },
-    ], () => opts.imagePos, (v) => { opts.imagePos = v; });
+    ], () => opts.imagePos, (v) => { opts.imagePos = v; },
+      // Only meaningful for stacked, non-banded cards that show a photo.
+      () => !data.image || opts.template === 'banner' || opts.layout === 'overlay');
     segs.push(imagePosField);
 
     const bgField = seg('cardgen.background',
       CARD_BACKGROUNDS.map((x) => ({ value: x.value, swatch: x.value, label: ' ' })),
-      () => opts.bg, (v) => { opts.bg = v; });
+      () => opts.bg, (v) => { opts.bg = v; },
+      // Terminal and Polaroid fix their own background colour.
+      () => opts.template === 'terminal' || opts.template === 'polaroid');
     segs.push(bgField);
 
     const accentField = seg('cardgen.accent',
@@ -482,9 +514,12 @@ export function openPostToCard(post) {
 
     const refreshSegs = () => {
       for (const field of segs) {
+        const off = field._disabled ? field._disabled() : false;
+        field.classList.toggle('cardgen-field-off', off);
         const current = String(field._get());
         for (const btn of field._row.children) {
-          btn.classList.toggle('active', btn.dataset.value === current);
+          btn.disabled = off;
+          btn.classList.toggle('active', !off && btn.dataset.value === current);
         }
       }
     };
@@ -556,6 +591,7 @@ export function openPostToCard(post) {
       ),
     );
 
+    refreshSegs();
     render();
   });
 }

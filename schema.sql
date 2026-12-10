@@ -687,6 +687,19 @@ CREATE TABLE IF NOT EXISTS favorite_category_covers (
 );
 CREATE INDEX IF NOT EXISTS idx_favorite_covers_user ON favorite_category_covers(user_id);
 
+-- Optional custom cover for one individual favorite item. Kept in its own table,
+-- one row per favorite, so each item's cover is fully independent of every other
+-- item, of the per-category covers and of the original artwork. The image bytes
+-- live in the existing `uploads` table, so removing a cover deletes only this
+-- reference row and never the shared upload. Cascades away with its favorite.
+-- Purely additive.
+CREATE TABLE IF NOT EXISTS favorite_item_covers (
+  favorite_id INTEGER PRIMARY KEY REFERENCES profile_favorites(id) ON DELETE CASCADE,
+  image_key   TEXT NOT NULL,
+  crop        TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

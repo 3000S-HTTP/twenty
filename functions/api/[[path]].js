@@ -2121,6 +2121,16 @@ async function collectUserUploadKeys(env, userId) {
   } catch {
     // Table may not exist until the additive migration runs; nothing to collect.
   }
+  try {
+    const covers = await env.DB.prepare(
+      `SELECT c.image_key FROM favorite_item_covers c
+       JOIN profile_favorites f ON f.id = c.favorite_id
+       WHERE f.user_id = ?`,
+    ).bind(userId).all();
+    for (const row of covers.results || []) add(row.image_key);
+  } catch {
+    // Table may not exist until the additive migration runs; nothing to collect.
+  }
   const live = await env.DB
     .prepare(
       `SELECT a.key, a.thumb FROM message_attachments a
@@ -2243,6 +2253,7 @@ async function deleteAccount(request, env, { user }) {
     // (the users cascade also covers this) so nothing lingers if foreign keys
     // were ever disabled. Only this account's rows match.
     env.DB.prepare('DELETE FROM favorite_category_covers WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM favorite_item_covers WHERE favorite_id IN (SELECT id FROM profile_favorites WHERE user_id = ?)').bind(user.id),
     env.DB.prepare('DELETE FROM profile_favorites WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
   ]);
@@ -2289,14 +2300,15 @@ async function favoritesFor(env, userId, viewerId) {
     .bind(userId)
     .all();
   const list = rows.results || [];
-  if (viewerId === userId) return list.map(favoriteView);
-  const isFriend = (await relationBetween(env, viewerId, userId)) === 'friends';
-  return list
-    .filter((row) => {
-      const visibility = row.visibility || 'everyone';
-      return visibility === 'everyone' || (visibility === 'friends' && isFriend);
-    })
-    .map(favoriteView);
+  const covers = await favoriteItemCoversFor(env, userId);
+  const isFriend = viewerId === userId
+    ? false
+    : (await relationBetween(env, viewerId, userId)) === 'friends';
+  const visible = viewerId === userId ? list : list.filter((row) => {
+    const visibility = row.visibility || 'everyone';
+    return visibility === 'everyone' || (visibility === 'friends' && isFriend);
+  });
+  return visible.map((row) => ({ ...favoriteView(row), cover: covers.get(row.id) || null }));
 }
 
 /** A profile's per-category cover images, keyed by category. Covers are
@@ -2317,6 +2329,35 @@ async function favoriteCoversFor(env, userId) {
     covers[row.category] = { image: mediaUrl(row.image_key), key: row.image_key, crop: cropValue(row.crop) };
   }
   return covers;
+}
+
+/** Each favorite item's optional custom cover, keyed by favorite id. Covers are
+ *  presentation only, so they follow the same visibility as the item itself.
+ *  Read defensively: the table arrives with a purely additive migration. */
+async function favoriteItemCoversFor(env, userId) {
+  const map = new Map();
+  let rows = [];
+  try {
+    const result = await env.DB
+      .prepare(
+        `SELECT c.favorite_id, c.image_key, c.crop
+         FROM favorite_item_covers c
+         JOIN profile_favorites f ON f.id = c.favorite_id
+         WHERE f.user_id = ?`,
+      )
+      .bind(userId)
+      .all();
+    rows = result.results || [];
+  } catch {
+    // Table may not exist until the additive migration runs.
+    return map;
+  }
+  for (const row of rows) {
+    map.set(row.favorite_id, {
+      image: mediaUrl(row.image_key), key: row.image_key, crop: cropValue(row.crop),
+    });
+  }
+  return map;
 }
 
 async function getProfile(_request, env, { user, params }) {
@@ -2469,7 +2510,12 @@ async function deleteFavorite(_request, env, { user, params }) {
   const row = await env.DB.prepare('SELECT * FROM profile_favorites WHERE id = ?').bind(id).first();
   if (!row) throw new HttpError(404, 'That favorite is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your favorite.');
-  await env.DB.prepare('DELETE FROM profile_favorites WHERE id = ?').bind(id).run();
+  // Drop the item's cover reference too (the favorites cascade also covers this)
+  // so nothing lingers if foreign keys were ever disabled. Bytes are untouched.
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM favorite_item_covers WHERE favorite_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM profile_favorites WHERE id = ?').bind(id),
+  ]);
   return json(200, { deleted: id });
 }
 
@@ -2532,6 +2578,47 @@ async function deleteFavoriteCover(_request, env, { user, params }) {
     .bind(user.id, category)
     .run();
   return json(200, { deleted: category });
+}
+
+/** A single favorite item's optional custom cover. It lives in its own row
+ *  (its own table, keyed by the favorite id), so it never collides with, reads
+ *  from or overwrites any other item's cover, any per-category cover or the
+ *  item's own original artwork. */
+async function setFavoriteItemCover(request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const favorite = await env.DB
+    .prepare('SELECT id FROM profile_favorites WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first();
+  if (!favorite) throw new HttpError(404, 'That favorite is gone.');
+  const body = await readJson(request);
+  const key = String(body.key || '').trim();
+  // Trust the key only if it names a real stored upload, exactly like the
+  // message-attachment path; the client uploads the bytes first.
+  if (!MEDIA_KEY_RE.test(key) || !(await mediaKeyExists(env, key))) {
+    throw new HttpError(400, 'Please choose a valid image.');
+  }
+  const crop = sanitizeCrop(body.crop);
+  await env.DB.prepare(
+    `INSERT INTO favorite_item_covers (favorite_id, image_key, crop, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(favorite_id) DO UPDATE SET image_key = excluded.image_key, crop = excluded.crop`,
+  )
+    .bind(id, key, crop, Date.now())
+    .run();
+  return json(200, { cover: { image: mediaUrl(key), key, crop: cropValue(crop) } });
+}
+
+async function deleteFavoriteItemCover(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const favorite = await env.DB
+    .prepare('SELECT id FROM profile_favorites WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first();
+  if (!favorite) throw new HttpError(404, 'That favorite is gone.');
+  // Only the reference is removed; the underlying upload is intentionally kept.
+  await env.DB.prepare('DELETE FROM favorite_item_covers WHERE favorite_id = ?').bind(id).run();
+  return json(200, { deleted: id });
 }
 
 async function createSong(request, env, { user }) {
@@ -5934,6 +6021,7 @@ async function uploadReferenced(env, key) {
     ['SELECT 1 AS x FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
+    ['SELECT 1 AS x FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
   ];
   for (const [sql, args] of queries) {
     try {
@@ -6178,6 +6266,8 @@ const routes = [
   ['POST', /^\/api\/me\/favorites\/order$/, true, reorderFavorites],
   ['PATCH', /^\/api\/me\/favorites\/(\d+)$/, true, updateFavorite],
   ['DELETE', /^\/api\/me\/favorites\/(\d+)$/, true, deleteFavorite],
+  ['PUT', /^\/api\/me\/favorites\/(\d+)\/cover$/, true, setFavoriteItemCover],
+  ['DELETE', /^\/api\/me\/favorites\/(\d+)\/cover$/, true, deleteFavoriteItemCover],
   ['PUT', /^\/api\/me\/favorite-covers\/([a-z]+)$/, true, setFavoriteCover],
   ['DELETE', /^\/api\/me\/favorite-covers\/([a-z]+)$/, true, deleteFavoriteCover],
   ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
@@ -6294,6 +6384,8 @@ const PARAM_KEYS = {
   deleteFavorite: ['id'],
   setFavoriteCover: ['category'],
   deleteFavoriteCover: ['category'],
+  setFavoriteItemCover: ['id'],
+  deleteFavoriteItemCover: ['id'],
   pinChat: ['id'],
   unpinChat: ['id'],
   searchMessages: ['id'],

@@ -1935,6 +1935,15 @@ function collectUserUploadKeys(userId) {
   }
   for (const row of db
     .prepare(
+      `SELECT c.image_key FROM favorite_item_covers c
+       JOIN profile_favorites f ON f.id = c.favorite_id
+       WHERE f.user_id = ?`,
+    )
+    .all(userId)) {
+    add(row.image_key);
+  }
+  for (const row of db
+    .prepare(
       `SELECT a.key, a.thumb FROM message_attachments a
         JOIN messages m ON m.id = a.message_id
        WHERE m.sender_id = ?`,
@@ -2070,6 +2079,7 @@ async function deleteAccount(req, res, { user }) {
     //    friendships, mutes, remaining notifications, profile order, favorites,
     //    push subscriptions and any saved threads it owns.
     db.prepare('DELETE FROM favorite_category_covers WHERE user_id = ?').run(user.id);
+    db.prepare('DELETE FROM favorite_item_covers WHERE favorite_id IN (SELECT id FROM profile_favorites WHERE user_id = ?)').run(user.id);
     db.prepare('DELETE FROM profile_favorites WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     db.exec('COMMIT');
@@ -2122,14 +2132,34 @@ function favoritesFor(userId, viewerId) {
   const rows = db
     .prepare('SELECT * FROM profile_favorites WHERE user_id = ? ORDER BY position ASC, id ASC')
     .all(userId);
-  if (viewerId === userId) return rows.map(favoriteView);
-  const isFriend = relationBetween(viewerId, userId) === 'friends';
-  return rows
-    .filter((row) => {
-      const visibility = row.visibility || 'everyone';
-      return visibility === 'everyone' || (visibility === 'friends' && isFriend);
-    })
-    .map(favoriteView);
+  const covers = favoriteItemCoversFor(userId);
+  const visible = viewerId === userId ? rows : rows.filter((row) => {
+    const visibility = row.visibility || 'everyone';
+    return visibility === 'everyone'
+      || (visibility === 'friends' && relationBetween(viewerId, userId) === 'friends');
+  });
+  return visible.map((row) => ({ ...favoriteView(row), cover: covers.get(row.id) || null }));
+}
+
+/** Each favorite item's optional custom cover, keyed by favorite id. Covers are
+ *  presentation only, so they follow the same visibility as the item itself.
+ *  Read defensively: the table arrives with a purely additive migration. */
+function favoriteItemCoversFor(userId) {
+  const map = new Map();
+  const rows = db
+    .prepare(
+      `SELECT c.favorite_id, c.image_key, c.crop
+       FROM favorite_item_covers c
+       JOIN profile_favorites f ON f.id = c.favorite_id
+       WHERE f.user_id = ?`,
+    )
+    .all(userId);
+  for (const row of rows) {
+    map.set(row.favorite_id, {
+      image: mediaUrl(row.image_key), key: row.image_key, crop: cropValue(row.crop),
+    });
+  }
+  return map;
 }
 
 /** A profile's per-category cover images, keyed by category. Covers are
@@ -2290,6 +2320,10 @@ async function deleteFavorite(req, res, { user, params }) {
   const row = db.prepare('SELECT * FROM profile_favorites WHERE id = ?').get(id);
   if (!row) throw new HttpError(404, 'That favorite is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your favorite.');
+  // Drop the item's cover reference too (the users/favorites cascade also
+  // covers this) so nothing lingers if foreign keys were ever disabled. The
+  // upload bytes are never touched.
+  db.prepare('DELETE FROM favorite_item_covers WHERE favorite_id = ?').run(id);
   db.prepare('DELETE FROM profile_favorites WHERE id = ?').run(id);
   json(res, 200, { deleted: id });
 }
@@ -2356,6 +2390,43 @@ async function deleteFavoriteCover(req, res, { user, params }) {
   // Only the reference is removed; the underlying upload is intentionally kept.
   db.prepare('DELETE FROM favorite_category_covers WHERE user_id = ? AND category = ?').run(user.id, category);
   json(res, 200, { deleted: category });
+}
+
+/** A single favorite item's optional custom cover. It lives in its own row
+ *  (its own table, keyed by the favorite id), so it never collides with,
+ *  reads from or overwrites any other item's cover, any per-category cover or
+ *  the item's own original artwork. */
+async function setFavoriteItemCover(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const favorite = db
+    .prepare('SELECT id FROM profile_favorites WHERE id = ? AND user_id = ?')
+    .get(id, user.id);
+  if (!favorite) throw new HttpError(404, 'That favorite is gone.');
+  const body = await readJson(req);
+  const key = String(body.key || '').trim();
+  // Trust the key only if it names a real stored upload, exactly like the
+  // message-attachment path; the client uploads the bytes first.
+  if (!MEDIA_KEY_RE.test(key) || !mediaKeyExists(key)) {
+    throw new HttpError(400, 'Please choose a valid image.');
+  }
+  const crop = sanitizeCrop(body.crop);
+  db.prepare(
+    `INSERT INTO favorite_item_covers (favorite_id, image_key, crop, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(favorite_id) DO UPDATE SET image_key = excluded.image_key, crop = excluded.crop`,
+  ).run(id, key, crop, now());
+  json(res, 200, { cover: { image: mediaUrl(key), key, crop: cropValue(crop) } });
+}
+
+async function deleteFavoriteItemCover(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const favorite = db
+    .prepare('SELECT id FROM profile_favorites WHERE id = ? AND user_id = ?')
+    .get(id, user.id);
+  if (!favorite) throw new HttpError(404, 'That favorite is gone.');
+  // Only the reference is removed; the underlying upload is intentionally kept.
+  db.prepare('DELETE FROM favorite_item_covers WHERE favorite_id = ?').run(id);
+  json(res, 200, { deleted: id });
 }
 
 async function createSong(req, res, { user }) {
@@ -5749,6 +5820,7 @@ function uploadReferenced(key) {
     ['SELECT 1 FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
+    ['SELECT 1 FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
   ];
   for (const [sql, args] of checks) {
     if (db.prepare(sql).get(...args)) return true;
@@ -5893,6 +5965,8 @@ const routes = [
   ['POST', /^\/api\/me\/favorites\/order$/, true, reorderFavorites],
   ['PATCH', /^\/api\/me\/favorites\/(\d+)$/, true, updateFavorite],
   ['DELETE', /^\/api\/me\/favorites\/(\d+)$/, true, deleteFavorite],
+  ['PUT', /^\/api\/me\/favorites\/(\d+)\/cover$/, true, setFavoriteItemCover],
+  ['DELETE', /^\/api\/me\/favorites\/(\d+)\/cover$/, true, deleteFavoriteItemCover],
   ['PUT', /^\/api\/me\/favorite-covers\/([a-z]+)$/, true, setFavoriteCover],
   ['DELETE', /^\/api\/me\/favorite-covers\/([a-z]+)$/, true, deleteFavoriteCover],
   ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
@@ -6009,6 +6083,8 @@ const PARAM_KEYS = {
   deleteFavorite: ['id'],
   setFavoriteCover: ['category'],
   deleteFavoriteCover: ['category'],
+  setFavoriteItemCover: ['id'],
+  deleteFavoriteItemCover: ['id'],
   pinChat: ['id'],
   unpinChat: ['id'],
   searchMessages: ['id'],
