@@ -370,6 +370,17 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     [userId],
     'position, id',
   );
+  // Per-category cover references. The table arrives with an additive
+  // migration, so a schema that predates it simply exports none.
+  let favoriteCovers = [];
+  try {
+    favoriteCovers = await q(
+      'SELECT category, image_key, crop, created_at FROM favorite_category_covers WHERE user_id = ?',
+      [userId],
+    );
+  } catch {
+    favoriteCovers = [];
+  }
 
   // Public names for the other people we reference. Never their email, tokens
   // or private rows.
@@ -742,6 +753,12 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
             detail: row.detail,
             visibility: row.visibility,
             position: row.position,
+            createdAt: row.created_at,
+          })),
+          favoriteCovers: favoriteCovers.map((row) => ({
+            category: row.category,
+            imageKey: row.image_key,
+            crop: row.crop || '',
             createdAt: row.created_at,
           })),
         },

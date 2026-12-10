@@ -46,13 +46,20 @@ export function cropPayload(crop) {
 }
 
 /**
- * CSS custom properties for `.crop-img`. Every crop container is a square, so
- * a quarter turn maps the square image box onto itself and needs no extra
- * zoom (the box is already object-fit: cover, not the natural aspect ratio).
+ * CSS custom properties for `.crop-img`. The default frame is square, so a
+ * quarter turn maps the square image box onto itself and needs no extra zoom
+ * (the box is already object-fit: cover, not the natural aspect ratio).
+ *
+ * A non-square frame (for example a 4:3 card) does need help: a 90°/270° turn
+ * swaps the element's width and height, so a `ratio` of width/height adds the
+ * exact cover scale the rotation would otherwise lose. Passing no ratio (or 1)
+ * keeps the square behaviour byte-for-byte identical.
  */
-export function cropVars(crop) {
+export function cropVars(crop, ratio = 1) {
   const c = normalizeCrop(crop);
-  const scale = c.z;
+  let scale = c.z;
+  const span = Number(ratio) > 0 ? Number(ratio) : 1;
+  if ((c.r === 90 || c.r === 270) && span !== 1) scale *= Math.max(span, 1 / span);
   const spread = (scale - 1) / 2;
   return {
     '--crop-z': String(scale),
@@ -62,11 +69,12 @@ export function cropVars(crop) {
   };
 }
 
-/** Apply crop variables to any element (adds the `.crop-img` class). */
-export function applyCrop(node, crop) {
+/** Apply crop variables to any element (adds the `.crop-img` class).
+ *  `ratio` (width/height of the frame) only matters for rotated crops. */
+export function applyCrop(node, crop, ratio = 1) {
   if (!node) return node;
   node.classList.add('crop-img');
-  for (const [key, value] of Object.entries(cropVars(crop))) node.style.setProperty(key, value);
+  for (const [key, value] of Object.entries(cropVars(crop, ratio))) node.style.setProperty(key, value);
   return node;
 }
 

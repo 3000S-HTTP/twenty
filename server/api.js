@@ -1930,6 +1930,9 @@ function collectUserUploadKeys(userId) {
     add(row.audio);
     add(row.cover);
   }
+  for (const row of db.prepare('SELECT image_key FROM favorite_category_covers WHERE user_id = ?').all(userId)) {
+    add(row.image_key);
+  }
   for (const row of db
     .prepare(
       `SELECT a.key, a.thumb FROM message_attachments a
@@ -2066,6 +2069,7 @@ async function deleteAccount(req, res, { user }) {
     //    content: posts and their media/likes/comments/reposts, songs, sessions,
     //    friendships, mutes, remaining notifications, profile order, favorites,
     //    push subscriptions and any saved threads it owns.
+    db.prepare('DELETE FROM favorite_category_covers WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM profile_favorites WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     db.exec('COMMIT');
@@ -2128,6 +2132,20 @@ function favoritesFor(userId, viewerId) {
     .map(favoriteView);
 }
 
+/** A profile's per-category cover images, keyed by category. Covers are
+ *  presentation only, so like the favorites they are shared with every viewer.
+ *  Each category is independent: a cover is stored as its own row. */
+function favoriteCoversFor(userId) {
+  const rows = db
+    .prepare('SELECT category, image_key, crop FROM favorite_category_covers WHERE user_id = ?')
+    .all(userId);
+  const covers = {};
+  for (const row of rows) {
+    covers[row.category] = { image: mediaUrl(row.image_key), key: row.image_key, crop: cropValue(row.crop) };
+  }
+  return covers;
+}
+
 function getProfile(req, res, { user, params }) {
   const target = userByName(params.username);
   if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
@@ -2168,6 +2186,7 @@ function getProfile(req, res, { user, params }) {
     reposts,
     songs,
     favorites: favoritesFor(target.id, viewer),
+    favoriteCovers: favoriteCoversFor(target.id),
     order,
   });
 }
@@ -2301,6 +2320,42 @@ async function reorderFavorites(req, res, { user }) {
     throw error;
   }
   json(res, 200, { order: cleaned });
+}
+
+/* Per-category cover images. Each category owns an independent cover row;
+ *  putting a new image only rewrites that one row, and removing a cover only
+ *  drops the reference — the stored bytes are never deleted here, so an image
+ *  shared with a post, message or another category is never destroyed. */
+
+function favoriteCoverCategory(params) {
+  const category = clampText(String((params && params.category) || ''), 20).toLowerCase();
+  if (!FAVORITE_CATEGORIES.has(category)) throw new HttpError(400, 'Unknown favorite category.');
+  return category;
+}
+
+async function setFavoriteCover(req, res, { user, params }) {
+  const category = favoriteCoverCategory(params);
+  const body = await readJson(req);
+  const key = String(body.key || '').trim();
+  // Trust the key only if it names a real stored upload, exactly like the
+  // message-attachment path; the client uploads the bytes first.
+  if (!MEDIA_KEY_RE.test(key) || !mediaKeyExists(key)) {
+    throw new HttpError(400, 'Please choose a valid image.');
+  }
+  const crop = sanitizeCrop(body.crop);
+  db.prepare(
+    `INSERT INTO favorite_category_covers (user_id, category, image_key, crop, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, category) DO UPDATE SET image_key = excluded.image_key, crop = excluded.crop`,
+  ).run(user.id, category, key, crop, now());
+  json(res, 200, { cover: { category, image: mediaUrl(key), key, crop: cropValue(crop) } });
+}
+
+async function deleteFavoriteCover(req, res, { user, params }) {
+  const category = favoriteCoverCategory(params);
+  // Only the reference is removed; the underlying upload is intentionally kept.
+  db.prepare('DELETE FROM favorite_category_covers WHERE user_id = ? AND category = ?').run(user.id, category);
+  json(res, 200, { deleted: category });
 }
 
 async function createSong(req, res, { user }) {
@@ -5693,6 +5748,7 @@ function uploadReferenced(key) {
     ['SELECT 1 FROM post_media WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 FROM users WHERE avatar = ? LIMIT 1', [key]],
+    ['SELECT 1 FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
   ];
   for (const [sql, args] of checks) {
     if (db.prepare(sql).get(...args)) return true;
@@ -5837,6 +5893,8 @@ const routes = [
   ['POST', /^\/api\/me\/favorites\/order$/, true, reorderFavorites],
   ['PATCH', /^\/api\/me\/favorites\/(\d+)$/, true, updateFavorite],
   ['DELETE', /^\/api\/me\/favorites\/(\d+)$/, true, deleteFavorite],
+  ['PUT', /^\/api\/me\/favorite-covers\/([a-z]+)$/, true, setFavoriteCover],
+  ['DELETE', /^\/api\/me\/favorite-covers\/([a-z]+)$/, true, deleteFavoriteCover],
   ['GET', /^\/api\/username\/check$/, true, usernameAvailable],
   ['DELETE', /^\/api\/me$/, true, deleteAccount],
   ['GET', /^\/api\/users$/, false, searchUsers],
@@ -5949,6 +6007,8 @@ const PARAM_KEYS = {
   removeFriendById: ['id'],
   updateFavorite: ['id'],
   deleteFavorite: ['id'],
+  setFavoriteCover: ['category'],
+  deleteFavoriteCover: ['category'],
   pinChat: ['id'],
   unpinChat: ['id'],
   searchMessages: ['id'],

@@ -27,10 +27,10 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 /**
  * Open the square crop editor for one image.
  *
- * @param {{ src: string, crop?: object, title?: string, round?: boolean }} options
+ * @param {{ src: string, crop?: object, title?: string, round?: boolean, ratio?: number }} options
  * @returns {Promise<object|null>} the chosen crop, or null if cancelled
  */
-export function openCropEditor({ src, crop, title, round = false }) {
+export function openCropEditor({ src, crop, title, round = false, ratio = 1 }) {
   return new Promise((resolve) => {
     let state = normalizeCrop(crop);
     let settled = false;
@@ -43,12 +43,16 @@ export function openCropEditor({ src, crop, title, round = false }) {
     openModal((box, close) => {
       const stage = el('div', { class: `crop-stage${round ? ' is-round' : ''}` });
       const frame = el('div', { class: 'crop-stage-frame' });
-      const image = applyCrop(el('img', { src, alt: '', draggable: 'false' }), state);
+      if (ratio !== 1) frame.style.aspectRatio = String(ratio);
+      const image = applyCrop(el('img', { src, alt: '', draggable: 'false' }), state, ratio);
       frame.appendChild(image);
       stage.appendChild(frame);
 
       const preview = el('div', { class: `crop-preview${round ? ' is-round' : ''}` });
-      const previewImg = applyCrop(el('img', { src, alt: '' }), state);
+      // A custom frame ratio needs the preview to follow it too; the square
+      // default keeps its fixed 76px box from the stylesheet.
+      if (ratio !== 1) { preview.style.aspectRatio = String(ratio); preview.style.height = 'auto'; }
+      const previewImg = applyCrop(el('img', { src, alt: '' }), state, ratio);
       preview.appendChild(previewImg);
 
       const zoom = el('input', {
@@ -57,7 +61,7 @@ export function openCropEditor({ src, crop, title, round = false }) {
       });
 
       const paint = () => {
-        const vars = cropVars(state);
+        const vars = cropVars(state, ratio);
         for (const [key, value] of Object.entries(vars)) {
           image.style.setProperty(key, value);
           previewImg.style.setProperty(key, value);

@@ -4412,28 +4412,140 @@ body.chat-open .messages-layout .bubbles {
 .hashtag-suggest-hint { display: inline-flex; margin-inline-start: .3rem; color: var(--muted); }
 .hashtag-suggest-hint .pixel-icon { width: .9rem; height: .9rem; }
 
-/* ---------- profile favorites (compact horizontal shelf) ------------- */
+/* ---------- profile favorites (category shelf + item shelf) ---------- */
 
 .profile-favorites { padding: .9rem 1rem; margin-bottom: 1rem; }
 .profile-favorites .grid-title { margin-bottom: 0; }
 .profile-favorites .grid-title .pixel-icon { width: 1.05rem; height: 1.05rem; color: var(--accent); }
 .favorites-head { display: flex; align-items: center; gap: .45rem; margin-bottom: .6rem; }
 .favorites-head .spacer { flex: 1; }
-.favorites-empty { margin: 0; }
 
-/* Each category is one short label above a single, horizontally scrollable
-   row of square covers, so the shelf stays tidy no matter how many items an
-   owner curates. Rows scroll in both LTR and RTL, and never wrap. */
-.favorites-groups { display: flex; flex-direction: column; gap: .75rem; }
-.favorites-group-head { display: flex; align-items: center; gap: .4rem; margin-bottom: .3rem; }
-.favorites-group-head .spacer { flex: 1; }
-.favorites-group-label {
-  display: inline-flex; align-items: center; gap: .32rem;
-  font-family: var(--font-pixel); font-weight: 600; font-size: .76rem;
-  color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+/* ---- category shelf: seven true 4:3 cards in one non-wrapping row --- */
+
+.favorites-cats {
+  display: flex;
+  align-items: stretch;
+  gap: .55rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: .15rem .1rem .5rem;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline-start: .1rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  -webkit-overflow-scrolling: touch;
 }
-.favorites-group-label .pixel-icon { width: .9rem; height: .9rem; color: var(--accent); }
-.favorites-group-empty { margin: 0; font-size: .82rem; }
+.favorites-cats::-webkit-scrollbar { height: 6px; }
+.favorites-cats::-webkit-scrollbar-track { background: transparent; }
+.favorites-cats::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+.favorites-cats::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+.fav-cat {
+  position: relative; flex: 0 0 auto;
+  width: var(--fav-cat-size, 138px); aspect-ratio: 4 / 3;
+  border: 2px solid var(--line); background: var(--card-2);
+  overflow: hidden; cursor: pointer; scroll-snap-align: start;
+  transition: border-color .12s ease, transform .12s ease, box-shadow .12s ease;
+}
+.fav-cat:hover { border-color: var(--accent); transform: translateY(-2px); }
+.fav-cat:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fav-cat.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+  transform: translateY(-2px);
+}
+.fav-cat.is-active::after {
+  content: ''; position: absolute; inset-inline: 0; bottom: 0; z-index: 2; height: 3px;
+  background: var(--accent);
+}
+
+.fav-cat-art { position: absolute; inset: 0; }
+.fav-cat-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fav-cat-art.is-fallback {
+  display: grid; place-items: center;
+  background: linear-gradient(140deg, var(--fav-a, var(--accent)) 0 52%, var(--fav-b, var(--accent-2)) 52% 100%);
+}
+.fav-cat-art.is-fallback::before {
+  content: ''; position: absolute; inset: 0;
+  background-image:
+    linear-gradient(45deg, rgba(0, 0, 0, .12) 25%, transparent 25%, transparent 75%, rgba(0, 0, 0, .12) 75%),
+    linear-gradient(45deg, rgba(255, 255, 255, .1) 25%, transparent 25%, transparent 75%, rgba(255, 255, 255, .1) 75%);
+  background-size: 14px 14px, 14px 14px;
+  background-position: 0 0, 7px 7px;
+}
+.fav-cat-icon {
+  position: relative; width: 40%; height: 40%; color: var(--accent-ink);
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, .28));
+}
+.fav-cat-icon .pixel-icon { width: 100%; height: 100%; }
+
+.fav-cat-scrim {
+  position: absolute; inset-inline: 0; bottom: 0; height: 64%; pointer-events: none;
+  background: linear-gradient(to top, rgba(0, 0, 0, .78) 0%, rgba(0, 0, 0, .42) 48%, rgba(0, 0, 0, 0) 100%);
+}
+.fav-cat-name {
+  position: absolute; inset-inline: .5rem; bottom: .38rem; z-index: 1; pointer-events: none;
+  font-family: var(--font-pixel); font-weight: 600; font-size: .78rem; line-height: 1.18;
+  color: #fff; overflow-wrap: anywhere; text-shadow: 0 1px 0 rgba(0, 0, 0, .55);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.fav-cat-count {
+  position: absolute; top: .34rem; inset-inline-start: .34rem; z-index: 2;
+  min-width: 1.3rem; height: 1.3rem; padding: 0 .22rem;
+  display: inline-grid; place-items: center;
+  font-family: var(--font-pixel); font-size: .68rem; line-height: 1;
+  color: #fff; background: rgba(0, 0, 0, .55); border: 1px solid rgba(255, 255, 255, .26);
+}
+.fav-cat-edit {
+  position: absolute; top: .3rem; inset-inline-end: .3rem; z-index: 3;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.6rem; height: 1.6rem; padding: 0;
+  color: #fff; background: rgba(0, 0, 0, .55); border: 1px solid rgba(255, 255, 255, .26);
+  cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+.fav-cat-edit .pixel-icon { width: .9rem; height: .9rem; }
+.fav-cat:hover .fav-cat-edit,
+.fav-cat:focus-within .fav-cat-edit { opacity: 1; pointer-events: auto; }
+.fav-cat-edit:hover { background: var(--accent); color: var(--accent-ink); }
+@media (hover: none) {
+  .fav-cat-edit { opacity: 1; pointer-events: auto; }
+}
+
+/* Per-category tints drawn from the shared theme tokens, so all ten themes
+   (including Pride White / Pride Black) restyle the covers automatically. */
+.fav-albums { --fav-a: var(--blue); --fav-b: var(--accent); }
+.fav-movies { --fav-a: var(--accent); --fav-b: var(--accent-2); }
+.fav-documentaries { --fav-a: var(--green); --fav-b: var(--blue); }
+.fav-books { --fav-a: var(--yellow); --fav-b: var(--accent); }
+.fav-games { --fav-a: var(--green); --fav-b: var(--accent-2); }
+.fav-artists { --fav-a: var(--accent-2); --fav-b: var(--blue); }
+.fav-quotes { --fav-a: var(--accent); --fav-b: var(--yellow); }
+
+/* ---- cover editor preview ----------------------------------------- */
+
+.fav-cover-preview {
+  position: relative; width: 100%; max-width: 320px; aspect-ratio: 4 / 3;
+  margin: 0 auto .75rem; overflow: hidden;
+  border: 2px solid var(--line); background: var(--card-2);
+}
+.fav-cover-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fav-cover-preview.is-fallback {
+  display: grid; place-items: center;
+  background: linear-gradient(140deg, var(--fav-a, var(--accent)) 0 52%, var(--fav-b, var(--accent-2)) 52% 100%);
+}
+.fav-cover-preview .fav-cat-icon { width: 28%; height: 28%; }
+.fav-cover-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
+
+/* Screen-reader-only, but still focusable/labelable (file inputs). */
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ---- items of the selected category ------------------------------- */
+
+.favorites-items { margin-top: .1rem; }
+.favorites-items-empty { margin: .15rem 0 0; font-size: .84rem; }
 
 .favorites-row {
   display: flex;
@@ -4468,16 +4580,6 @@ body.chat-open .messages-layout .bubbles {
   transition: border-color .12s ease, transform .12s ease;
 }
 .favorite-card:hover { border-color: var(--accent); transform: translateY(-2px); }
-
-/* Per-category tints drawn from the shared theme tokens, so all ten themes
-   (including Pride White / Pride Black) restyle the covers automatically. */
-.fav-albums { --fav-a: var(--blue); --fav-b: var(--accent); }
-.fav-movies { --fav-a: var(--accent); --fav-b: var(--accent-2); }
-.fav-documentaries { --fav-a: var(--green); --fav-b: var(--blue); }
-.fav-books { --fav-a: var(--yellow); --fav-b: var(--accent); }
-.fav-games { --fav-a: var(--green); --fav-b: var(--accent-2); }
-.fav-artists { --fav-a: var(--accent-2); --fav-b: var(--blue); }
-.fav-quotes { --fav-a: var(--accent); --fav-b: var(--yellow); }
 
 .favorite-art {
   position: absolute; inset: 0;
@@ -4547,11 +4649,12 @@ body.chat-open .messages-layout .bubbles {
 }
 
 @media (max-width: 700px) {
-  .profile-favorites { --fav-size: 156px; }
+  .profile-favorites { --fav-size: 156px; --fav-cat-size: 128px; }
 }
 @media (max-width: 460px) {
-  .profile-favorites { padding: .8rem .8rem; --fav-size: 136px; }
+  .profile-favorites { padding: .8rem .8rem; --fav-size: 136px; --fav-cat-size: 116px; }
   .favorite-controls .icon-btn { width: 1.6rem; height: 1.6rem; }
+  .fav-cat-edit { width: 1.7rem; height: 1.7rem; }
 }
 
 /* ---------- layout density ----------------------------------------- */
@@ -4635,10 +4738,9 @@ body.chat-open .messages-layout .bubbles {
 [data-density='compact'] .songs-hint { margin-bottom: .45rem; }
 [data-density='compact'] .profile-favorites { padding: .75rem .95rem; margin-bottom: .9rem; }
 [data-density='compact'] .favorites-head { margin-bottom: .55rem; }
-[data-density='compact'] .favorites-groups { gap: .65rem; }
-[data-density='compact'] .favorites-group-head { margin-bottom: .35rem; }
+[data-density='compact'] .favorites-cats { gap: .45rem; }
 [data-density='compact'] .favorites-row { gap: .45rem; }
-[data-density='compact'] .profile-favorites { --fav-size: 152px; }
+[data-density='compact'] .profile-favorites { --fav-size: 152px; --fav-cat-size: 128px; }
 
 /* Settings, cards and shared lists */
 [data-density='compact'] .settings-card { padding: .85rem; gap: .6rem; }

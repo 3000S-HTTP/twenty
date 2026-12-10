@@ -7,8 +7,9 @@ import { navigate } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
-import { compressAudio, probeMedia, formatBytes, CompressionError } from '../media.js';
+import { compressAudio, probeMedia, formatBytes, CompressionError, uploadBlob } from '../media.js';
 import { applyCrop } from '../crop.js';
+import { openCropEditor, cropPayload } from '../imgedit.js';
 import { t, formatNumber } from '../i18n.js';
 import { openReportDialog } from '../report-center.js';
 
@@ -813,6 +814,13 @@ const FAVORITE_CATEGORIES = [
   { key: 'quotes', icon: 'quote' },
 ];
 
+/* Which category is open, remembered across re-renders. Validated on every
+ * paint, so a stale value can never point at a category that no longer shows. */
+let favoriteCategorySelection = null;
+
+/* Category cards are a true 4:3 landscape; item covers stay square. */
+const FAVORITE_CATEGORY_RATIO = 4 / 3;
+
 const VISIBILITY_KEYS = [
   ['everyone', 'favorites.visibilityEveryone'],
   ['friends', 'favorites.visibilityFriends'],
@@ -820,9 +828,13 @@ const VISIBILITY_KEYS = [
 ];
 
 /** The curated list. Visitors see only what the owner shared with them; an
- *  empty list is hidden entirely (no placeholder clutter on the public view). */
+ *  empty list is hidden entirely (no placeholder clutter on the public view).
+ *  The seven categories ride one horizontal shelf; picking one shows just that
+ *  category's items below, and the owner can give any category its own cover. */
 function favoritesSection(profile, reload) {
   const favs = Array.isArray(profile.favorites) ? profile.favorites : [];
+  const covers = profile.favoriteCovers && typeof profile.favoriteCovers === 'object'
+    ? profile.favoriteCovers : {};
   const isMe = !!profile.user.isMe;
   if (!favs.length && !isMe) return null;
 
@@ -833,43 +845,108 @@ function favoritesSection(profile, reload) {
     isMe
       ? el('button', {
           class: 'btn sm btn-ghost', type: 'button',
-          onClick: () => openFavoriteEditor({ onSaved: reload }),
+          onClick: () => openFavoriteEditor({ category: favoriteCategorySelection, onSaved: reload }),
         }, icon('plus', 'sm'), t('favorites.add'))
       : null,
   ));
 
-  if (!favs.length) {
-    section.appendChild(el('p', { class: 'hint favorites-empty', text: t('favorites.emptyOwn') }));
-    return section;
+  const counts = {};
+  for (const cat of FAVORITE_CATEGORIES) {
+    counts[cat.key] = favs.filter((favorite) => favorite.category === cat.key).length;
+  }
+  // A visitor only ever sees categories that actually hold a visible favorite.
+  const visibleCats = isMe
+    ? FAVORITE_CATEGORIES
+    : FAVORITE_CATEGORIES.filter((cat) => counts[cat.key] > 0);
+
+  if (!visibleCats.some((cat) => cat.key === favoriteCategorySelection)) {
+    const firstWithItems = visibleCats.find((cat) => counts[cat.key] > 0);
+    favoriteCategorySelection = (firstWithItems || visibleCats[0] || FAVORITE_CATEGORIES[0]).key;
   }
 
-  const groups = el('div', { class: 'favorites-groups' });
-  for (const cat of FAVORITE_CATEGORIES) {
-    const items = favs.filter((favorite) => favorite.category === cat.key);
-    if (!items.length && !isMe) continue;
-    const group = el('div', { class: 'favorites-group' });
-    group.appendChild(el('div', { class: 'favorites-group-head' },
-      el('span', { class: 'favorites-group-label' }, icon(cat.icon, 'sm'), t(`favorites.${cat.key}`)),
-      el('span', { class: 'spacer' }),
-      isMe
-        ? el('button', {
-            class: 'icon-btn plain', type: 'button', title: t('favorites.add'),
-            'aria-label': t('favorites.addCategory', { category: t(`favorites.${cat.key}`) }),
-            onClick: () => openFavoriteEditor({ category: cat.key, onSaved: reload }),
-          }, icon('plus', 'sm'))
-        : null,
-    ));
-    if (!items.length) {
-      group.appendChild(el('p', { class: 'hint favorites-group-empty', text: t('favorites.emptyCategory') }));
-    } else {
-      const row = el('div', { class: 'favorites-row' });
-      items.forEach((favorite) => row.appendChild(favoriteCard(favorite, favs, isMe, reload)));
-      group.appendChild(row);
+  const strip = el('div', {
+    class: 'favorites-cats', role: 'tablist', 'aria-label': t('favorites.title'),
+  });
+  const items = el('div', { class: 'favorites-items' });
+
+  function paint() {
+    clear(strip);
+    clear(items);
+    for (const cat of visibleCats) {
+      strip.appendChild(favoriteCategoryCard({
+        cat,
+        cover: covers[cat.key] || null,
+        count: counts[cat.key],
+        selected: cat.key === favoriteCategorySelection,
+        isMe,
+        onSelect: () => { favoriteCategorySelection = cat.key; paint(); },
+        onEditCover: () => openFavoriteCoverEditor({
+          category: cat.key, cover: covers[cat.key] || null, onSaved: reload,
+        }),
+      }));
     }
-    groups.appendChild(group);
+
+    const list = favs.filter((favorite) => favorite.category === favoriteCategorySelection);
+    if (!list.length) {
+      items.appendChild(el('p', {
+        class: 'hint favorites-items-empty',
+        text: t(isMe && !favs.length ? 'favorites.emptyOwn' : 'favorites.emptyCategory'),
+      }));
+      return;
+    }
+    const row = el('div', { class: 'favorites-row' });
+    list.forEach((favorite) => row.appendChild(favoriteCard(favorite, favs, isMe, reload)));
+    items.appendChild(row);
   }
-  section.appendChild(groups);
+
+  paint();
+  section.appendChild(strip);
+  section.appendChild(items);
   return section;
+}
+
+/** One category on the shelf: a 4:3 landscape card whose background is the
+ *  owner's optional cover image (cropped non-destructively) or the themed
+ *  pixel-art fallback. The name rides a bottom scrim so it stays readable on
+ *  any image; owners get a small button to add / change / remove the cover. */
+function favoriteCategoryCard({ cat, cover, count, selected, isMe, onSelect, onEditCover }) {
+  const card = el('div', {
+    class: `fav-cat fav-${cat.key}${selected ? ' is-active' : ''}`,
+    role: 'tab', tabindex: '0',
+    'aria-selected': selected ? 'true' : 'false',
+    'aria-label': t('favorites.openCategory', { category: t(`favorites.${cat.key}`) }),
+  });
+  card.addEventListener('click', onSelect);
+  card.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(); }
+  });
+
+  const art = el('div', { class: 'fav-cat-art', 'aria-hidden': 'true' });
+  if (cover && cover.image) {
+    art.appendChild(applyCrop(
+      el('img', { src: cover.image, alt: '', loading: 'lazy', decoding: 'async' }),
+      cover.crop, FAVORITE_CATEGORY_RATIO,
+    ));
+  } else {
+    art.classList.add('is-fallback');
+    art.appendChild(el('span', { class: 'fav-cat-icon' }, icon(cat.icon)));
+  }
+  card.appendChild(art);
+  card.appendChild(el('span', { class: 'fav-cat-scrim' }));
+  card.appendChild(el('span', { class: 'fav-cat-name', dir: 'auto', text: t(`favorites.${cat.key}`) }));
+  if (count > 0) card.appendChild(el('span', { class: 'fav-cat-count', text: formatNumber(count) }));
+
+  if (isMe) {
+    const hasCover = !!(cover && cover.image);
+    const edit = el('button', {
+      class: 'fav-cat-edit', type: 'button',
+      title: t(hasCover ? 'favorites.coverChange' : 'favorites.coverAdd'),
+      'aria-label': t(hasCover ? 'favorites.coverChange' : 'favorites.coverAdd'),
+      onClick: (event) => { event.stopPropagation(); onEditCover(); },
+    }, icon(hasCover ? 'pencil' : 'imagePlus', 'sm'));
+    card.appendChild(edit);
+  }
+  return card;
 }
 
 function favoriteCard(favorite, all, isMe, reload) {
@@ -927,6 +1004,145 @@ function favoriteCard(favorite, all, isMe, reload) {
     card.appendChild(controls);
   }
   return card;
+}
+
+/** Add, replace, reposition or remove the cover of one favorites category.
+ *  The image bytes are uploaded through the shared media pipeline first, then
+ *  only the reference (key + crop) is stored for that single category, so no
+ *  other category and no other feature is ever touched. */
+function openFavoriteCoverEditor({ category, cover = null, onSaved }) {
+  const cat = FAVORITE_CATEGORIES.find((c) => c.key === category) || FAVORITE_CATEGORIES[0];
+  let image = cover && cover.image ? cover.image : '';
+  let key = cover && cover.key ? cover.key : '';
+  let crop = cover ? cover.crop : null;
+
+  openModal((box, close) => {
+    box.appendChild(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('image', 'sm'), ' ',
+        t('favorites.coverTitle', { category: t(`favorites.${cat.key}`) })),
+      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close')),
+    ));
+
+    const preview = el('div', { class: `fav-cover-preview fav-${cat.key}` });
+    const renderPreview = () => {
+      clear(preview);
+      preview.classList.toggle('is-fallback', !image);
+      if (image) {
+        preview.appendChild(applyCrop(el('img', { src: image, alt: '' }), crop, FAVORITE_CATEGORY_RATIO));
+      } else {
+        preview.appendChild(el('span', { class: 'fav-cat-icon' }, icon(cat.icon)));
+      }
+    };
+    renderPreview();
+
+    const errorBox = el('div');
+    const fail = (message) => errorBox.replaceChildren(el('div', { class: 'form-error', text: message }));
+
+    const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'visually-hidden' });
+    fileInput.id = `fav-cover-input-${cat.key}`;
+
+    /* Upload the chosen image, then immediately let the owner position it. */
+    async function handleFile() {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file) return;
+      errorBox.replaceChildren();
+      chooseBtn.disabled = true;
+      chooseBtn.textContent = t('favorites.coverUploading');
+      try {
+        const optimized = await optimizeImage(file);
+        const blob = optimized.blob;
+        if (blob.size > MAX_UPLOAD_BYTES) throw new Error(t('songs.coverTooLarge'));
+        const uploaded = await uploadBlob(blob, { kind: 'image', name: file.name });
+        const url = uploaded.url || `/img/${uploaded.key}`;
+        const chosen = await openCropEditor({
+          src: url, crop: null, ratio: FAVORITE_CATEGORY_RATIO,
+          title: t('favorites.coverAdjust'),
+        });
+        if (!chosen) { chooseBtn.disabled = false; chooseBtn.textContent = label(); return; }
+        await api.setFavoriteCover(category, { key: uploaded.key, crop: cropPayload(chosen) });
+        image = url;
+        key = uploaded.key;
+        crop = chosen;
+        renderPreview();
+        toast(t('favorites.coverSaved'), 'success');
+        onSaved();
+      } catch (error) {
+        fail(error.message);
+      } finally {
+        chooseBtn.disabled = false;
+        chooseBtn.textContent = label();
+        paintActions();
+      }
+    }
+
+    /* Re-open the crop editor for the current image, keeping the same bytes. */
+    async function adjustCrop() {
+      if (!image || !key) return;
+      const chosen = await openCropEditor({
+        src: image, crop, ratio: FAVORITE_CATEGORY_RATIO, title: t('favorites.coverAdjust'),
+      });
+      if (!chosen) return;
+      try {
+        await api.setFavoriteCover(category, { key, crop: cropPayload(chosen) });
+        crop = chosen;
+        renderPreview();
+        toast(t('favorites.coverSaved'), 'success');
+        onSaved();
+      } catch (error) {
+        fail(error.message);
+      }
+    }
+
+    async function removeCover() {
+      const ok = await confirmDialog({
+        title: t('favorites.coverRemoveTitle'),
+        message: t('favorites.coverRemoveMessage', { category: t(`favorites.${cat.key}`) }),
+        confirmLabel: t('favorites.coverRemove'),
+        cancelLabel: t('action.cancel'),
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.deleteFavoriteCover(category);
+        image = ''; key = ''; crop = null;
+        renderPreview();
+        toast(t('favorites.coverRemoved'), 'success');
+        onSaved();
+        paintActions();
+      } catch (error) {
+        fail(error.message);
+      }
+    }
+
+    const label = () => t(image ? 'favorites.coverChange' : 'favorites.coverChoose');
+    const chooseBtn = el('button', { class: 'btn sm btn-primary', type: 'button' }, label());
+    chooseBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', handleFile);
+
+    const actionsRow = el('div', { class: 'fav-cover-actions' });
+    function paintActions() {
+      clear(actionsRow);
+      actionsRow.appendChild(chooseBtn);
+      if (image) {
+        actionsRow.appendChild(el('button', {
+          class: 'btn sm btn-ghost', type: 'button', onClick: adjustCrop,
+        }, icon('crop', 'sm'), t('favorites.coverAdjust')));
+        actionsRow.appendChild(el('button', {
+          class: 'btn sm btn-ghost danger', type: 'button', onClick: removeCover,
+        }, icon('trash', 'sm'), t('favorites.coverRemove')));
+      }
+    }
+    paintActions();
+
+    box.appendChild(preview);
+    box.appendChild(el('p', { class: 'hint', text: t('favorites.coverHint') }));
+    box.appendChild(actionsRow);
+    box.appendChild(fileInput);
+    box.appendChild(errorBox);
+    box.appendChild(el('div', { class: 'modal-actions' },
+      el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.close'))));
+  });
 }
 
 /** Swap a favorite with its nearest same-category neighbour and persist the

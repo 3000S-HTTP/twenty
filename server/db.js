@@ -829,6 +829,20 @@ CREATE TABLE IF NOT EXISTS profile_favorites (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_profile_favorites_user ON profile_favorites(user_id, position);
+
+-- Per-account cover images for the favorites categories. One optional row per
+-- (account, category): the stored upload key plus an optional non-destructive
+-- crop record. Presentation only, cascades away with the account, and never
+-- deletes the underlying upload. Purely additive.
+CREATE TABLE IF NOT EXISTS favorite_category_covers (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category   TEXT NOT NULL,
+  image_key  TEXT NOT NULL,
+  crop       TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, category)
+);
+CREATE INDEX IF NOT EXISTS idx_favorite_covers_user ON favorite_category_covers(user_id);
 `);
 
 seedDatabase(db);
