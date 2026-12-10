@@ -11,10 +11,24 @@ import { buildZip, collectExport } from '../../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
 
 const SESSION_COOKIE = 'pg_session';
+/* A long-lived, HttpOnly per-browser id groups the sessions that belong to one
+ * device, so the account switcher can list and re-select them without storing
+ * any token in JavaScript. It grants nothing on its own: a switch still needs a
+ * live, unexpired session for the chosen account. */
+const DEVICE_COOKIE = 'pg_device';
 /* While deactivated, only these endpoints stay available so the owner can see
- * their state, log out, or reactivate. Everything else is refused centrally. */
-const DEACTIVATION_ROUTES = new Set(['/api/auth/me', '/api/auth/logout', '/api/me/reactivate']);
+ * their state, switch to another account, log out, or reactivate. Everything
+ * else is refused centrally. */
+const DEACTIVATION_ROUTES = new Set([
+  '/api/auth/me',
+  '/api/auth/logout',
+  '/api/me/reactivate',
+  '/api/accounts',
+  '/api/accounts/switch',
+  '/api/accounts/remove',
+]);
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
+const DEVICE_TTL = 365 * 24 * 60 * 60 * 1000; // one year
 const PBKDF2_ITERATIONS = 100000;
 // D1 caps a single row (and therefore a BLOB) at 2,000,000 bytes. Uploads are
 // stored in D1, so keep a little headroom for the row's other columns.
@@ -223,6 +237,15 @@ function json(status, data, extraHeaders = {}) {
 const sessionCookie = (token) =>
   `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL / 1000}; SameSite=Lax`;
 const clearedCookie = () => `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`;
+const deviceCookie = (id) =>
+  `${DEVICE_COOKIE}=${id}; HttpOnly; Path=/; Max-Age=${DEVICE_TTL / 1000}; SameSite=Lax`;
+
+/** Append a Set-Cookie header to a Response without disturbing any already
+ *  present (a response may carry both the device and the session cookie). */
+function addCookie(response, value) {
+  if (value) response.headers.append('set-cookie', value);
+  return response;
+}
 
 async function readJson(request) {
   try {
@@ -1070,10 +1093,26 @@ async function currentUser(request, env) {
   return { user };
 }
 
-async function startSession(env, userId) {
+/** The browser's device id from its cookie, or '' when it has none yet. */
+function readDeviceId(request) {
+  const value = (parseCookies(request.headers.get('cookie'))[DEVICE_COOKIE] || '').trim();
+  return /^[a-f0-9]{16,64}$/.test(value) ? value : '';
+}
+
+/** The device id plus the Set-Cookie header to send when it is new. */
+function ensureDevice(request) {
+  const existing = readDeviceId(request);
+  if (existing) return { id: existing, cookie: null };
+  const id = randomToken(16);
+  return { id, cookie: deviceCookie(id) };
+}
+
+async function startSession(env, userId, deviceId = '') {
   const token = randomToken(32);
-  await env.DB.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
-    .bind(token, userId, Date.now(), Date.now() + SESSION_TTL)
+  await env.DB.prepare(
+    'INSERT INTO sessions (token, user_id, device_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(token, userId, deviceId, Date.now(), Date.now() + SESSION_TTL)
     .run();
   return token;
 }
@@ -1577,8 +1616,12 @@ async function signup(request, env) {
     .run();
 
   const id = result.meta.last_row_id;
-  const token = await startSession(env, id);
-  return json(201, { user: publicUser(await userRow(env, id), id), releaseSeen: await listReleaseSeen(env, id) }, { 'set-cookie': sessionCookie(token) });
+  const device = ensureDevice(request);
+  const token = await startSession(env, id, device.id);
+  const response = json(201, { user: publicUser(await userRow(env, id), id), releaseSeen: await listReleaseSeen(env, id) });
+  addCookie(response, sessionCookie(token));
+  addCookie(response, device.cookie);
+  return response;
 }
 
 async function login(request, env) {
@@ -1593,13 +1636,30 @@ async function login(request, env) {
   if (!row || row.deleted_at || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
     throw new HttpError(401, 'Wrong username or password.');
   }
-  const token = await startSession(env, row.id);
-  return json(200, { user: publicUser(row, row.id), releaseSeen: await listReleaseSeen(env, row.id) }, { 'set-cookie': sessionCookie(token) });
+  const device = ensureDevice(request);
+  const token = await startSession(env, row.id, device.id);
+  const response = json(200, { user: publicUser(row, row.id), releaseSeen: await listReleaseSeen(env, row.id) });
+  addCookie(response, sessionCookie(token));
+  addCookie(response, device.cookie);
+  return response;
 }
 
 async function logout(request, env) {
-  const token = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE];
-  if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+  const cookies = parseCookies(request.headers.get('cookie'));
+  const token = cookies[SESSION_COOKIE];
+  const deviceId = readDeviceId(request);
+  if (token && deviceId) {
+    const row = await env.DB.prepare('SELECT user_id FROM sessions WHERE token = ?').bind(token).first();
+    if (row) {
+      // Signing out ends the account on this device, so it no longer appears in
+      // the switcher. Other accounts on this device are untouched.
+      await env.DB.prepare('DELETE FROM sessions WHERE device_id = ? AND user_id = ?')
+        .bind(deviceId, row.user_id)
+        .run();
+    }
+  } else if (token) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+  }
   return json(200, { ok: true }, { 'set-cookie': clearedCookie() });
 }
 
@@ -1608,6 +1668,97 @@ async function me(_request, env, { user }) {
   // polls here instead of probing /api/events and logging a 501.
   if (!user) return json(200, { user: null, realtime: false });
   return json(200, { user: publicUser(user, user.id), realtime: false, releaseSeen: await listReleaseSeen(env, user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Multi-account switcher                                              */
+/* ------------------------------------------------------------------ */
+
+/** The public shape of one account in the device switcher. */
+function accountView(row, currentId) {
+  return {
+    id: Number(row.id),
+    username: row.username,
+    displayName: row.deleted_at ? '' : row.display_name || row.username,
+    avatar: row.deleted_at ? null : mediaUrl(row.avatar),
+    avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
+    isCreator: !!row.is_creator,
+    current: Number(row.id) === Number(currentId),
+  };
+}
+
+/** Accounts signed in on this browser, newest first. One row per account even
+ *  if it has logged in more than once on this device. */
+async function listAccounts(request, env, { user }) {
+  let deviceId = readDeviceId(request);
+  let setDevice = null;
+  const currentId = user ? user.id : null;
+  // A session created before device ids existed is claimed the first time its
+  // owner opens the switcher, so the current account appears immediately and
+  // can be grouped with any account they add later.
+  if (user) {
+    if (!deviceId) {
+      deviceId = randomToken(16);
+      setDevice = deviceCookie(deviceId);
+    }
+    const token = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE];
+    if (token) {
+      await env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token = ? AND device_id = ''")
+        .bind(deviceId, token)
+        .run();
+    }
+  }
+  if (!deviceId) return json(200, { accounts: [], current: currentId });
+  const rows = await env.DB.prepare(
+    `SELECT u.*, MAX(s.created_at) AS _latest
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+      WHERE s.device_id = ? AND s.expires_at > ? AND u.deleted_at IS NULL
+      GROUP BY u.id
+      ORDER BY _latest DESC`,
+  ).bind(deviceId, Date.now()).all();
+  const response = json(200, {
+    accounts: (rows.results || []).map((row) => accountView(row, currentId)),
+    current: currentId,
+  });
+  addCookie(response, setDevice);
+  return response;
+}
+
+/** Re-select a different account already signed in on this device. Only a live
+ *  session tied to the same device id can be selected. */
+async function switchAccount(request, env) {
+  const deviceId = readDeviceId(request);
+  const body = await readJson(request);
+  const userId = Number(toStringId(body.userId));
+  if (!deviceId || !userId) throw new HttpError(400, 'Choose an account to switch to.');
+  const session = await env.DB.prepare(
+    'SELECT * FROM sessions WHERE device_id = ? AND user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1',
+  ).bind(deviceId, userId, Date.now()).first();
+  if (!session) throw new HttpError(401, 'That account is no longer signed in on this device.');
+  const target = await userRow(env, session.user_id);
+  if (!target || target.deleted_at) throw new HttpError(401, 'That account is no longer available.');
+  const response = json(200, {
+    user: publicUser(target, target.id),
+    releaseSeen: await listReleaseSeen(env, target.id),
+  });
+  addCookie(response, sessionCookie(session.token));
+  return response;
+}
+
+/** Forget an account on this device: removes only that account's sessions for
+ *  this browser. The account, its content and its other devices are untouched. */
+async function removeAccount(request, env, { user }) {
+  const deviceId = readDeviceId(request);
+  const body = await readJson(request);
+  const userId = Number(toStringId(body.userId));
+  if (!deviceId || !userId) throw new HttpError(400, 'Choose an account to remove.');
+  const result = await env.DB.prepare('DELETE FROM sessions WHERE device_id = ? AND user_id = ?')
+    .bind(deviceId, userId)
+    .run();
+  const response = json(200, { ok: true, removed: Number(result.meta.changes) > 0 });
+  if (user && Number(user.id) === userId) addCookie(response, clearedCookie());
+  return response;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1818,8 +1969,12 @@ async function reset(request, env) {
     .bind(hash, salt, row.id)
     .run();
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.id).run();
-  const session = await startSession(env, row.id);
-  return json(200, { user: publicUser(await userRow(env, row.id), row.id), releaseSeen: await listReleaseSeen(env, row.id) }, { 'set-cookie': sessionCookie(session) });
+  const device = ensureDevice(request);
+  const session = await startSession(env, row.id, device.id);
+  const response = json(200, { user: publicUser(await userRow(env, row.id), row.id), releaseSeen: await listReleaseSeen(env, row.id) });
+  addCookie(response, sessionCookie(session));
+  addCookie(response, device.cookie);
+  return response;
 }
 
 async function changePassword(request, env, { user }) {
@@ -5937,6 +6092,9 @@ const routes = [
   ['POST', /^\/api\/auth\/login$/, false, login],
   ['POST', /^\/api\/auth\/logout$/, false, logout],
   ['GET', /^\/api\/auth\/me$/, false, me],
+  ['GET', /^\/api\/accounts$/, false, listAccounts],
+  ['POST', /^\/api\/accounts\/switch$/, false, switchAccount],
+  ['POST', /^\/api\/accounts\/remove$/, false, removeAccount],
   ['POST', /^\/api\/auth\/forgot$/, false, forgot],
   ['POST', /^\/api\/auth\/reset$/, false, reset],
   ['POST', /^\/api\/auth\/password$/, true, changePassword],

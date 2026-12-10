@@ -4972,3 +4972,67 @@ body.chat-open .messages-layout .bubbles {
   .diag-value { white-space: nowrap; }
   .report-decision-actions { justify-content: flex-start; }
 }
+
+/* ---------- multi-account switcher -------------------------------------- */
+.account-btn { padding: .15rem; }
+.account-btn .avatar { --av-size: 26px; }
+
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  margin: .5rem 0;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+.account-loading { padding: .8rem; text-align: center; color: var(--muted); font-size: .85rem; }
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  padding: .35rem;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 3px);
+}
+.account-row.is-current { border-color: var(--accent); }
+.account-pick {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  flex: 1;
+  min-width: 0;
+  padding: .15rem;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  font: inherit;
+}
+.account-pick:disabled { cursor: default; }
+.account-pick:not(:disabled):hover { color: var(--accent); }
+.account-copy { display: flex; flex-direction: column; min-width: 0; }
+.account-name { font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-handle {
+  font-size: .72rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-current {
+  font-family: var(--font-pixel);
+  font-size: .62rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  padding: .1rem .3rem;
+  white-space: nowrap;
+}
+.account-remove { color: var(--muted); }
+.account-remove:hover { color: var(--danger); }
+.account-menu-actions { display: flex; flex-direction: column; gap: .25rem; margin-top: .3rem; }
+.account-add { color: var(--accent); }

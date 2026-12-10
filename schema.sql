@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id  TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
@@ -693,6 +694,7 @@ CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports(reporter_id, id DESC)
 CREATE INDEX IF NOT EXISTS idx_songs_user    ON songs(user_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_one_per_user ON songs(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(device_id);
 CREATE INDEX IF NOT EXISTS idx_convs_a       ON conversations(user_a, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_convs_b       ON conversations(user_b, last_message_at DESC);
 CREATE INDEX IF NOT EXISTS idx_friendships_req  ON friendships(requester_id, status);

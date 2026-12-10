@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, icon, clear, brandIcon } from './ui.js';
+import { el, icon, clear, brandIcon, avatar } from './ui.js';
 import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
@@ -22,6 +22,7 @@ import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
 import { renderDeactivated } from './views/deactivated.js';
 import { renderHashtag } from './views/hashtag.js';
+import { openAccountMenu } from './accounts.js';
 import { APP_VERSION, openWhatsNew } from './whats-new.js';
 
 const app = document.getElementById('app');
@@ -96,9 +97,10 @@ function renderShell() {
           onClick: () => navigate('/notifications'),
         }, icon('bell'), notifBadgeEl),
         el('button', {
-          class: 'icon-btn plain', type: 'button',
-          'aria-label': t('action.logout'), title: t('action.logout'), onClick: logout,
-        }, icon('logout')),
+          class: 'icon-btn plain account-btn', type: 'button',
+          'aria-label': t('accounts.switch'), title: t('accounts.switch'),
+          onClick: () => openAccountMenu(),
+        }, avatar(state.user, 26)),
       ),
     ),
     themeBand(),
@@ -207,6 +209,17 @@ async function route() {
     const mount = el('div');
     app.appendChild(mount);
     renderDeactivated(mount);
+    return;
+  }
+
+  // Adding another account keeps the current one signed in, so show the auth
+  // screen even though someone is already active on this device.
+  if (parts[0] === 'login' && query.get('add') === '1') {
+    clear(app);
+    shellNavRefs = [];
+    const mount = el('div');
+    app.appendChild(mount);
+    renderAuth(mount, { mode: 'login', addAccount: true });
     return;
   }
 

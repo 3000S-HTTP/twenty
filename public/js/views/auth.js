@@ -34,6 +34,13 @@ export function renderAuth(mount, options = {}) {
   mount.appendChild(wrap);
 
   const done = (user, releaseSeen) => {
+    // Adding a second account: reload so the new session starts from a clean
+    // slate and nothing from the previous account remains in memory.
+    if (options.addAccount) {
+      location.hash = '#/';
+      location.reload();
+      return;
+    }
     // Carry the account's acknowledged releases into the session so the
     // "What's new" popup stays quiet on a device that has not seen it yet.
     if (user && Array.isArray(releaseSeen)) user.releaseSeen = releaseSeen;
@@ -60,11 +67,22 @@ export function renderAuth(mount, options = {}) {
   function paint() {
     clear(card);
     card.appendChild(brand());
-    if (mode !== 'reset') card.appendChild(el('p', { class: 'tagline', text: t('app.tagline') }));
+    if (options.addAccount) {
+      card.appendChild(el('p', { class: 'tagline', text: t('accounts.addHint') }));
+    } else if (mode !== 'reset') {
+      card.appendChild(el('p', { class: 'tagline', text: t('app.tagline') }));
+    }
     if (mode === 'login') loginForm();
     else if (mode === 'signup') signupForm();
     else if (mode === 'forgot') forgotForm();
     else resetForm();
+    if (options.addAccount) {
+      card.appendChild(el('button', {
+        class: 'btn btn-ghost btn-block',
+        type: 'button',
+        onClick: () => { location.hash = '#/'; },
+      }, icon('back', 'sm'), t('accounts.back')));
+    }
     card.appendChild(el('div', { class: 'auth-switch' }, t('app.built')));
   }
 

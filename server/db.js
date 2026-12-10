@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id  TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
@@ -555,6 +556,15 @@ const commentLikeColumns = db.prepare('PRAGMA table_info(comment_likes)').all();
 if (!commentLikeColumns.some((column) => column.name === 'reaction')) {
   db.exec("ALTER TABLE comment_likes ADD COLUMN reaction TEXT NOT NULL DEFAULT 'heart'");
 }
+
+// Multi-account switcher: sessions are grouped by a per-browser device id so one
+// browser can stay signed into several accounts and switch between them. Existing
+// sessions keep '' and simply are not listed until the browser signs in again.
+const sessionColumns = db.prepare('PRAGMA table_info(sessions)').all();
+if (!sessionColumns.some((column) => column.name === 'device_id')) {
+  db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT NOT NULL DEFAULT ''");
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_device ON sessions(device_id)');
 
 // Older databases predate message replies and edits.
 const messageColumns = db.prepare('PRAGMA table_info(messages)').all();

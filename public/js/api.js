@@ -109,6 +109,9 @@ function uploadWithProgress(path, form, onProgress, options = {}) {
 
 export const api = {
   me: () => request('GET', '/api/auth/me'),
+  accounts: () => request('GET', '/api/accounts'),
+  switchAccount: (userId) => request('POST', '/api/accounts/switch', { userId }),
+  removeAccount: (userId) => request('POST', '/api/accounts/remove', { userId }),
   signup: (data) => request('POST', '/api/auth/signup', data),
   login: (data) => request('POST', '/api/auth/login', data),
   logout: () => request('POST', '/api/auth/logout'),
