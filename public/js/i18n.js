@@ -18,7 +18,7 @@ let lang = ['fa', 'fr'].includes(readStored()) ? readStored() : 'en';
 const en = {
   'app.tagline': 'A tiny pixel-art photo community.',
   'app.built': 'Built with love and 16 colours.',
-  'app.name': 'twenty',
+  'app.name': '.twenty',
   'app.loading': 'Loading...',
 
   'nav.home': 'Home',
@@ -36,7 +36,7 @@ const en = {
   'accounts.current': 'Current',
   'accounts.add': 'Add another account',
   'accounts.addHint': 'Sign in to another account. You will stay signed in here too.',
-  'accounts.back': 'Back to twenty',
+  'accounts.back': 'Back to .twenty',
   'accounts.remove': 'Remove from this device',
   'accounts.removeConfirm': 'Remove @{username} from this device? You can add it again by signing in. Nothing is deleted.',
   'accounts.removed': 'Removed from this device.',
@@ -381,6 +381,8 @@ const en = {
   'settings.ironHint': 'Graphite, brushed steel and chrome pixel art, with Gothic crosses, a pixel sword and cherry accents.',
   'settings.theme.persian': 'Persian Vintage',
   'settings.persianHint': 'Aged parchment, lapis blue and terracotta — a Persian miniature mood.',
+  'settings.theme.bluecut': "'94-'98",
+  'settings.bluecutHint': 'A bold blue woodcut: a cobalt field, ivory paper and carved white linework.',
   'settings.language': 'Language',
   'settings.languageHint': 'The interface language and text direction.',
   'settings.languageEnglish': 'English',
@@ -406,7 +408,7 @@ const en = {
   'settings.accountDeleted': 'Your account and its content have been permanently deleted.',
   'user.deleted': '[deleted]',
   'settings.about': 'About',
-  'settings.aboutText': 'twenty — a tiny pixel-art photo community.',
+  'settings.aboutText': '.twenty — a tiny pixel-art photo community.',
   'settings.aboutHint': 'Share photos, leave comments and send little messages. No noise, no clutter.',
   'settings.creator': 'Creator',
   'settings.version': 'Version 6.7',
@@ -448,7 +450,7 @@ const en = {
   'songs.selected': 'Selected: {name}',
 
   'whatsNew.title': "What's new",
-  'whatsNew.lead': 'twenty just got a cozy upgrade:',
+  'whatsNew.lead': '.twenty just got a cozy upgrade:',
   'whatsNew.ok': 'Nice!',
 
   'creator.badge': 'Creator',
@@ -607,7 +609,7 @@ const en = {
   /* ---- version history ------------------------------------------------ */
   'history.title': 'Version history',
   'history.subtitle': 'From the first build to 6.7',
-  'history.eyebrow': 'twenty — release ledger',
+  'history.eyebrow': '.twenty — release ledger',
   'history.current': 'Current release',
   'history.major': 'Major release',
   'history.minor': 'Sub-update',
@@ -662,7 +664,7 @@ const en = {
   'history.pixel.p3': 'A Persian pixel font, RTL fixes and PNG app icons for iOS.',
 
   'history.first.title': 'The first release',
-  'history.first.summary': 'twenty opened as a pixel-art photo community with friends and notifications.',
+  'history.first.summary': '.twenty opened as a pixel-art photo community with friends and notifications.',
   'history.first.p1': 'Accounts, posts, comments, friends, Direct messages and notifications were there from the start.',
 
   'crop.title': 'Crop photo',
@@ -782,7 +784,7 @@ const fa = {
   'whatsNew.media9': 'پیام‌های ویدیویی و صوتی حالا قاب پیکسلی و موج‌های بلوکی مخصوص خود را دارند.',
   'app.tagline': 'یک انجمن عکس کوچک با حال‌وهوای پیکسلی.',
   'app.built': 'با عشق و ۱۶ رنگ ساخته شده.',
-  'app.name': 'twenty',
+  'app.name': '.twenty',
   'app.loading': 'در حال بارگذاری...',
 
   'nav.home': 'خانه',
@@ -800,7 +802,7 @@ const fa = {
   'accounts.current': 'فعلی',
   'accounts.add': 'افزودن حساب دیگر',
   'accounts.addHint': 'با حساب دیگری وارد شوید. در این حساب هم وارد می‌مانید.',
-  'accounts.back': 'بازگشت به twenty',
+  'accounts.back': 'بازگشت به .twenty',
   'accounts.remove': 'حذف از این دستگاه',
   'accounts.removeConfirm': 'حساب @{username} از این دستگاه حذف شود؟ می‌توانید با ورود دوباره آن را اضافه کنید. هیچ چیزی پاک نمی‌شود.',
   'accounts.removed': 'از این دستگاه حذف شد.',
@@ -1058,6 +1060,8 @@ const fa = {
   'settings.ironHint': 'گرافیت، فولاد برس‌خورده و هنر پیکسلی کروم، با صلیب‌های گوتیک، شمشیر پیکسلی و لهجه‌های گیلاسی.',
   'settings.theme.persian': 'وینتیج پارسی',
   'settings.persianHint': 'کاغذ کهنه، آبی لاجوردی و خاک‌رنگ — حال‌وهوای نگارگری پارسی.',
+  'settings.theme.bluecut': "'94-'98",
+  'settings.bluecutHint': 'چوب‌کَندهٔ آبی جسور: زمینهٔ لاجوردی، کاغذ عاجی و خط‌های کَندهٔ سفید.',
   'settings.language': 'زبان',
   'settings.languageHint': 'زبان رابط و جهت متن.',
   'settings.languageEnglish': 'English',
@@ -1083,7 +1087,7 @@ const fa = {
   'settings.accountDeleted': 'حساب و محتوای آن برای همیشه حذف شد.',
   'user.deleted': '[حذفشده]',
   'settings.about': 'درباره',
-  'settings.aboutText': 'twenty — یک انجمن عکس کوچک با حال‌وهوای پیکسلی.',
+  'settings.aboutText': '.twenty — یک انجمن عکس کوچک با حال‌وهوای پیکسلی.',
   'settings.aboutHint': 'عکس به اشتراک بگذار، نظر بده و پیام‌های کوچک بفرست. بدون شلوغی.',
   'settings.creator': 'خالق برنامه',
   'settings.version': 'نسخه ۶.۷',
@@ -1125,7 +1129,7 @@ const fa = {
   'songs.selected': 'انتخابشده: {name}',
 
   'whatsNew.title': 'تازهها',
-  'whatsNew.lead': 'twenty یک ارتقای دنج گرفته:',
+  'whatsNew.lead': '.twenty یک ارتقای دنج گرفته:',
   'whatsNew.ok': 'عالی!',
 
   'creator.badge': 'خالق',
@@ -1213,7 +1217,7 @@ const fa = {
   'whatsNew.item1': 'آهن نقره‌ای حالا پالتی تیره‌تر و فولادی‌تر دارد.',
   'whatsNew.item2': 'یک پیوند به پروفایلت اضافه کن.',
   'whatsNew.item3': 'ضمایرت را نشان بده — یا خصوصی نگه دار.',
-  'whatsNew.item4': 'twenty حالا فرانسوی هم حرف می‌زند.',
+  'whatsNew.item4': '.twenty حالا فرانسوی هم حرف می‌زند.',
   'whatsNew.item5': 'کسی را بی‌صدا کن تا پست‌هایش از فیدت پنهان شود.',
   'whatsNew.item6': 'واکنش «لبخند» برداشته شد.',
   'whatsNew.item7': 'پسندها حالا با یک قلب سرخ پُر می‌شوند.',
@@ -1222,7 +1226,7 @@ const fa = {
   /* ---- تاریخچه نسخه‌ها ------------------------------------------------ */
   'history.title': 'تاریخچه نسخه‌ها',
   'history.subtitle': 'از اولین ساخت تا ۶.۷',
-  'history.eyebrow': 'twenty — دفتر انتشار',
+  'history.eyebrow': '.twenty — دفتر انتشار',
   'history.current': 'نسخه کنونی',
   'history.major': 'انتشار اصلی',
   'history.minor': 'به‌روزرسانی فرعی',
@@ -1277,14 +1281,14 @@ const fa = {
   'history.pixel.p3': 'فونت پیکسلی فارسی، اصلاح RTL و آیکون‌های PNG برای iOS.',
 
   'history.first.title': 'اولین انتشار',
-  'history.first.summary': 'twenty به‌عنوان یک انجمن عکس پیکسلی با دوستان و اعلان‌ها آغاز شد.',
+  'history.first.summary': '.twenty به‌عنوان یک انجمن عکس پیکسلی با دوستان و اعلان‌ها آغاز شد.',
   'history.first.p1': 'حساب‌ها، پست‌ها، نظرها، دوستان، پیام‌های مستقیم و اعلان‌ها از همان آغاز بودند.',
 };
 
 const fr = {
   'app.tagline': 'Une petite communauté de photos en pixel art.',
   'app.built': 'Fait avec amour et 16 couleurs.',
-  'app.name': 'twenty',
+  'app.name': '.twenty',
   'app.loading': 'Chargement...',
 
   'nav.home': 'Accueil',
@@ -1302,7 +1306,7 @@ const fr = {
   'accounts.current': 'Actuel',
   'accounts.add': 'Ajouter un autre compte',
   'accounts.addHint': 'Connectez-vous à un autre compte. Vous resterez connecté ici aussi.',
-  'accounts.back': 'Retour à twenty',
+  'accounts.back': 'Retour à .twenty',
   'accounts.remove': 'Retirer de cet appareil',
   'accounts.removeConfirm': 'Retirer @{username} de cet appareil ? Vous pourrez l’ajouter à nouveau en vous connectant. Rien n’est supprimé.',
   'accounts.removed': 'Retiré de cet appareil.',
@@ -1647,6 +1651,8 @@ const fr = {
   'settings.ironHint': 'Graphite, acier brossé et pixel-art chromé, avec des croix gothiques, une épée en pixels et des accents cerise.',
   'settings.theme.persian': 'Vintage persan',
   'settings.persianHint': 'Parchemin ancien, bleu lapis et terre cuite — une ambiance de miniature persane.',
+  'settings.theme.bluecut': "'94-'98",
+  'settings.bluecutHint': 'Une gravure sur bois bleue et audacieuse : champ cobalt, papier ivoire et traits blancs gravés.',
   'settings.language': 'Langue',
   'settings.languageHint': "La langue de l'interface et le sens du texte.",
   'settings.languageEnglish': 'English',
@@ -1673,7 +1679,7 @@ const fr = {
   'settings.accountDeleted': 'Votre compte et son contenu ont été définitivement supprimés.',
   'user.deleted': '[supprimé]',
   'settings.about': 'À propos',
-  'settings.aboutText': 'twenty — une petite communauté de photos en pixel art.',
+  'settings.aboutText': '.twenty — une petite communauté de photos en pixel art.',
   'settings.aboutHint': 'Partagez des photos, laissez des commentaires et envoyez de petits messages. Sans bruit, sans encombrement.',
   'settings.creator': 'Créateur',
   'settings.version': 'Version 6.7',
@@ -1715,11 +1721,11 @@ const fr = {
   'songs.selected': 'Sélectionné : {name}',
 
   'whatsNew.title': 'Nouveautés',
-  'whatsNew.lead': 'twenty vient de recevoir une jolie mise à jour :',
+  'whatsNew.lead': '.twenty vient de recevoir une jolie mise à jour :',
   'whatsNew.item1': 'Iron Silver est désormais une palette d\'acier brossé plus profonde.',
   'whatsNew.item2': 'Ajoutez un lien unique à votre profil.',
   'whatsNew.item3': 'Affichez vos pronoms — ou gardez-les privés.',
-  'whatsNew.item4': 'twenty parle maintenant français.',
+  'whatsNew.item4': '.twenty parle maintenant français.',
   'whatsNew.item5': 'Mettez quelqu\'un en sourdine pour masquer ses publications de votre fil.',
   'whatsNew.item6': 'La réaction « Sourire » a été retirée.',
   'whatsNew.item7': 'Les j\'aime se remplissent maintenant d\'un cœur rouge bien net.',
@@ -1809,7 +1815,7 @@ const fr = {
   /* ---- historique des versions --------------------------------------- */
   'history.title': 'Historique des versions',
   'history.subtitle': 'Du premier build à la 6.7',
-  'history.eyebrow': 'twenty — registre des versions',
+  'history.eyebrow': '.twenty — registre des versions',
   'history.current': 'Version actuelle',
   'history.major': 'Version majeure',
   'history.minor': 'Mise à jour',
@@ -1864,7 +1870,7 @@ const fr = {
   'history.pixel.p3': 'Une police pixel persane, des corrections RTL et des icônes PNG pour iOS.',
 
   'history.first.title': 'La première version',
-  'history.first.summary': 'twenty a ouvert comme une communauté de photos en pixel art avec amis et notifications.',
+  'history.first.summary': '.twenty a ouvert comme une communauté de photos en pixel art avec amis et notifications.',
   'history.first.p1': 'Comptes, publications, commentaires, amis, messages directs et notifications étaient là dès le départ.',
 };
 
@@ -2210,7 +2216,7 @@ Object.assign(en, {
   'notif.mentionMessage': '{name} mentioned you in a message',
   'settings.version': 'Version 6.8',
   'settings.versionHistoryHint': 'Every release, from the first build to 6.8.',
-  'whatsNew.lead68': 'twenty Direct just grew up. Here is what is new in 6.8:',
+  'whatsNew.lead68': '.twenty Direct just grew up. Here is what is new in 6.8:',
   'whatsNew.v68_1': 'Saved Messages: keep messages and media in a private space at the top of Direct.',
   'whatsNew.v68_2': 'Link previews for posts and messages, on by default and easy to turn off.',
   'whatsNew.v68_3': 'Mentions: type @ to mention someone, with alerts and clickable names.',
@@ -2270,7 +2276,7 @@ Object.assign(fa, {
   'notif.mentionMessage': '{name} در یک پیام به تو اشاره کرد',
   'settings.version': 'نسخه ۶.۸',
   'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۸.',
-  'whatsNew.lead68': 'بخش پیام‌های twenty بزرگ شد. تازه‌های ۶.۸:',
+  'whatsNew.lead68': 'بخش پیام‌های .twenty بزرگ شد. تازه‌های ۶.۸:',
   'whatsNew.v68_1': 'پیام‌های ذخیره‌شده: پیام‌ها و رسانه‌ها را در فضایی خصوصی در بالای پیام‌ها نگه دار.',
   'whatsNew.v68_2': 'پیش‌نمایش پیوند برای پست‌ها و پیام‌ها، به‌طور پیش‌فرض روشن و به‌سادگی خاموش‌شدنی.',
   'whatsNew.v68_3': 'اشاره‌ها: با تایپ @ به کسی اشاره کن، با هشدار و نام‌های قابل‌کلیک.',
@@ -2330,7 +2336,7 @@ Object.assign(fr, {
   'notif.mentionMessage': '{name} vous a mentionné dans un message',
   'settings.version': 'Version 6.8',
   'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.8.',
-  'whatsNew.lead68': 'twenty Direct a bien grandi. Voici les nouveautés de la 6.8 :',
+  'whatsNew.lead68': '.twenty Direct a bien grandi. Voici les nouveautés de la 6.8 :',
   'whatsNew.v68_1': 'Messages enregistrés : gardez messages et médias dans un espace privé en haut de Direct.',
   'whatsNew.v68_2': 'Aperçus des liens pour les posts et messages, activés par défaut et faciles à désactiver.',
   'whatsNew.v68_3': 'Mentions : tapez @ pour mentionner, avec alertes et noms cliquables.',
@@ -2514,7 +2520,7 @@ Object.assign(en, {
   'settings.versionHistoryHint': 'Every release, from the first build to 6.8.3.',
   'history.subtitle': 'From the first build to 6.8.3',
   'history.v683.title': 'Link posts open inside the app; richer square previews',
-  'history.v683.summary': 'A link post in the profile grid now opens the TWENTY post instead of jumping to the external site, and its tile is a richer square card; the external website opens only from the preview inside the post.',
+  'history.v683.summary': 'A link post in the profile grid now opens the .twenty post instead of jumping to the external site, and its tile is a richer square card; the external website opens only from the preview inside the post.',
   'history.v683.p1': 'A link note in the Posts grid opens the internal post view like any other post. The external website opens only when you tap the preview inside the opened post.',
   'history.v683.p2': 'The square link tile was rebuilt as an editorial card: a dominant Open Graph image with a bottom scrim and title, a small favicon + site-name row, and an external-link badge. It falls back from image to a branded monogram and finally to a domain-only card, never a raw URL.',
   'history.v683.p3': 'Website icons are fetched through the same SSRF-guarded pipeline and cached, then served from our own origin, so a site that blocks hotlinking can no longer break the card.',
@@ -2526,7 +2532,7 @@ Object.assign(fa, {
   'settings.versionHistoryHint': 'همه انتشارها، از اولین ساخت تا ۶.۸.۳.',
   'history.subtitle': 'از اولین ساخت تا ۶.۸.۳',
   'history.v683.title': 'پست‌های پیوندی داخل برنامه باز می‌شوند؛ پیش‌نمایش مربعی غنی‌تر',
-  'history.v683.summary': 'پست پیوندی در شبکه‌ی پروفایل حالا خودِ پست TWENTY را باز می‌کند، نه سایت بیرونی، و کاشی آن کارتی مربعی و غنی‌تر است؛ سایت بیرونی فقط از پیش‌نمایشِ داخل پست باز می‌شود.',
+  'history.v683.summary': 'پست پیوندی در شبکه‌ی پروفایل حالا خودِ پست .twenty را باز می‌کند، نه سایت بیرونی، و کاشی آن کارتی مربعی و غنی‌تر است؛ سایت بیرونی فقط از پیش‌نمایشِ داخل پست باز می‌شود.',
   'history.v683.p1': 'یادداشت پیوند در شبکه‌ی پست‌ها مثل هر پست دیگری نمای داخلی پست را باز می‌کند. سایت بیرونی فقط با لمس پیش‌نمایش داخل پست باز می‌شود.',
   'history.v683.p2': 'کاشی مربعی پیوند به کارتی ادیتوریال بازطراحی شد: تصویر غالبِ Open Graph با پرده‌ی پایین و عنوان، ردیف کوچکِ فاوآیکون + نام سایت و نشان پیوند بیرونی. از تصویر به مونوگرامِ برند و در نهایت کارتِ فقط‌دامنه جایگزین می‌شود؛ هرگز نشانی خام.',
   'history.v683.p3': 'آیکون‌های سایت با همان مسیر محافظت‌شده‌ی SSRF واکشی و ذخیره می‌شوند و از دامنه‌ی خودمان سرو می‌شوند، تا مسدودکردن hotlink هیچ‌وقت کارت را نشکند.',
@@ -2538,7 +2544,7 @@ Object.assign(fr, {
   'settings.versionHistoryHint': 'Toutes les versions, du premier build à la 6.8.3.',
   'history.subtitle': 'Du premier build à la 6.8.3',
   'history.v683.title': 'Les publications-liens s’ouvrent dans l’app ; des cartes carrées plus riches',
-  'history.v683.summary': 'Une publication-liens de la grille du profil ouvre désormais la publication TWENTY au lieu du site externe, et sa tuile est une carte carrée plus riche ; le site externe ne s’ouvre que depuis l’aperçu dans la publication.',
+  'history.v683.summary': 'Une publication-liens de la grille du profil ouvre désormais la publication .twenty au lieu du site externe, et sa tuile est une carte carrée plus riche ; le site externe ne s’ouvre que depuis l’aperçu dans la publication.',
   'history.v683.p1': 'Une note-liens de la grille ouvre la vue interne de la publication comme n’importe quelle autre. Le site externe ne s’ouvre qu’en touchant l’aperçu à l’intérieur de la publication.',
   'history.v683.p2': 'La tuile carrée a été refaite en carte éditoriale : image Open Graph dominante avec dégradé bas et titre, petite ligne favicon + nom du site, et badge de lien externe. Repli de l’image vers un monogramme de marque puis une carte domaine seul, jamais l’URL brute.',
   'history.v683.p3': 'Les favicons sont récupérés via le même pipeline protégé par les garde-fous SSRF, mis en cache et servis depuis notre propre domaine, afin qu’un site bloquant le hotlink ne casse plus la carte.',
@@ -2628,7 +2634,7 @@ Object.assign(en, {
   'messages.savedSelfHint': 'Only you can see this chat.',
   'messages.savedFromChat': 'Saved from a chat',
 
-  'whatsNew.lead69': 'twenty now speaks up. Here is what is new in 6.9:',
+  'whatsNew.lead69': '.twenty now speaks up. Here is what is new in 6.9:',
   'whatsNew.v69_1': 'Polls: ask a question with 2 to 10 options, right in a post or in Direct messages.',
   'whatsNew.v69_2': 'One poll engine everywhere: same votes, same results in the feed and in chat.',
   'whatsNew.v69_3': 'Anonymous voting by default, with optional multiple answers and public voter lists.',
@@ -2694,7 +2700,7 @@ Object.assign(fa, {
   'messages.savedSelfHint': 'فقط تو می‌توانی این گفت‌وگو را ببینی.',
   'messages.savedFromChat': 'ذخیره‌شده از یک گفت‌وگو',
 
-  'whatsNew.lead69': 'twenty حالا حرف می‌زند. تازه‌های ۶.۹:',
+  'whatsNew.lead69': '.twenty حالا حرف می‌زند. تازه‌های ۶.۹:',
   'whatsNew.v69_1': 'نظرسنجی: پرسشی با ۲ تا ۱۰ گزینه، هم در پست و هم در پیام‌های مستقیم.',
   'whatsNew.v69_2': 'یک موتور نظرسنجی همه‌جا: رأی‌ها و نتایج یکسان در فید و گفت‌وگو.',
   'whatsNew.v69_3': 'رأی ناشناس به‌طور پیش‌فرض، با چند پاسخ اختیاری و فهرست رأی‌دهندگان عمومی.',
@@ -2760,7 +2766,7 @@ Object.assign(fr, {
   'messages.savedSelfHint': 'Vous seul pouvez voir cette discussion.',
   'messages.savedFromChat': 'Enregistré depuis une discussion',
 
-  'whatsNew.lead69': 'twenty prend la parole. Voici les nouveautés de la 6.9 :',
+  'whatsNew.lead69': '.twenty prend la parole. Voici les nouveautés de la 6.9 :',
   'whatsNew.v69_1': 'Sondages : posez une question avec 2 à 10 options, dans une publication ou en message direct.',
   'whatsNew.v69_2': 'Un seul moteur de sondage partout : mêmes votes et mêmes résultats dans le fil et le chat.',
   'whatsNew.v69_3': 'Vote anonyme par défaut, avec réponses multiples et listes de votants publiques en option.',
@@ -3238,8 +3244,8 @@ Object.assign(en, {
   'history.v70.p3': 'Posts can be shared with collaborators who appear on both profiles as one post, and owners can see views, likes, comments and reposts through post insights. Any like count opens the list of who liked it.',
   'history.v70.p4': 'The Notification Center adds filters, pagination, mark-read and dismiss, and lets you reply to comments or answer friend and collaboration requests right from a notification. Navigation filters now expand to show their label, and Persian typography and right-to-left layout were improved.',
 
-  'whatsNew.v70.heading': "What's new in TWENTY 7.0",
-  'whatsNew.v70.lead': 'TWENTY has just received a new set of improvements. Here is what changed.',
+  'whatsNew.v70.heading': "What's new in .twenty 7.0",
+  'whatsNew.v70.lead': '.twenty has just received a new set of improvements. Here is what changed.',
   'whatsNew.v70.gPosts': 'Posts and feed',
   'whatsNew.v70.gTogether': 'Together',
   'whatsNew.v70.gNotifs': 'Notifications and language',
@@ -3276,8 +3282,8 @@ Object.assign(fa, {
   'history.v70.p3': 'پست‌ها را می‌توان با همکاران به اشتراک گذاشت تا روی هر دو پروفایل به‌شکل یک پست دیده شود، و نویسنده می‌تواند بازدید، پسند، نظر و بازنشرها را در آمار پست ببیند. هر تعداد پسند با یک کلیک فهرست پسندکنندگان را باز می‌کند.',
   'history.v70.p4': 'مرکز اعلان پالایه، صفحه‌بندی، خواندن و پاک‌کردن را افزود و اجازه می‌دهد از همان اعلان به نظر پاسخ دهی یا درخواست دوستی و همکاری را بپذیری یا رد کنی. پالایه‌های ناوبری اکنون برای نمایش برچسب باز می‌شوند و تایپوگرافی و چیدمان راست‌به‌چپ فارسی بهتر شد.',
 
-  'whatsNew.v70.heading': 'تازه‌های TWENTY 7.0',
-  'whatsNew.v70.lead': 'TWENTY تازه مجموعه‌ای از بهبودها را دریافت کرد. این‌ها تغییرات هستند.',
+  'whatsNew.v70.heading': 'تازه‌های .twenty 7.0',
+  'whatsNew.v70.lead': '.twenty تازه مجموعه‌ای از بهبودها را دریافت کرد. این‌ها تغییرات هستند.',
   'whatsNew.v70.gPosts': 'پست‌ها و فید',
   'whatsNew.v70.gTogether': 'با هم',
   'whatsNew.v70.gNotifs': 'اعلان‌ها و زبان',
@@ -3314,8 +3320,8 @@ Object.assign(fr, {
   'history.v70.p3': 'Les publications peuvent être partagées avec des collaborateurs et apparaissent alors sur les deux profils comme une seule publication ; l’auteur peut consulter les vues, j’aime, commentaires et repartages. Chaque compteur de j’aime ouvre la liste des personnes qui ont aimé.',
   'history.v70.p4': 'Le centre de notifications ajoute filtres, pagination, marquage comme lu et suppression, et permet de répondre aux commentaires ou d’accepter/refuser les demandes d’amis et de collaboration depuis la notification. Les filtres de navigation se déploient pour afficher leur libellé, et la typographie persane et la mise en page de droite à gauche ont été améliorées.',
 
-  'whatsNew.v70.heading': 'Nouveautés de TWENTY 7.0',
-  'whatsNew.v70.lead': 'TWENTY vient de recevoir une nouvelle série d’améliorations. Voici ce qui a changé.',
+  'whatsNew.v70.heading': 'Nouveautés de .twenty 7.0',
+  'whatsNew.v70.lead': '.twenty vient de recevoir une nouvelle série d’améliorations. Voici ce qui a changé.',
   'whatsNew.v70.gPosts': 'Publications et fil',
   'whatsNew.v70.gTogether': 'Ensemble',
   'whatsNew.v70.gNotifs': 'Notifications et langue',
@@ -3376,7 +3382,7 @@ Object.assign(en, {
   'privacy.title': 'Privacy Checkup',
   'privacy.open': 'Open privacy checkup',
   'privacy.openSettings': 'Open settings',
-  'privacy.lead': 'Review the privacy settings TWENTY actually has. Nothing changes here — open a control in Settings to change it.',
+  'privacy.lead': 'Review the privacy settings .twenty actually has. Nothing changes here — open a control in Settings to change it.',
   'privacy.overview': 'Your privacy at a glance',
   'privacy.review': 'Review in settings',
   'privacy.reviewedCount': '{done} of {total} reviewed',
@@ -3418,7 +3424,7 @@ Object.assign(fa, {
   'privacy.title': 'بازبینی حریم خصوصی',
   'privacy.open': 'بازکردن بازبینی حریم خصوصی',
   'privacy.openSettings': 'بازکردن تنظیمات',
-  'privacy.lead': 'تنظیمات حریم خصوصی‌ای را که TWENTY واقعاً دارد مرور کن. اینجا چیزی تغییر نمی‌کند — برای تغییر، کنترل مربوط را در تنظیمات باز کن.',
+  'privacy.lead': 'تنظیمات حریم خصوصی‌ای را که .twenty واقعاً دارد مرور کن. اینجا چیزی تغییر نمی‌کند — برای تغییر، کنترل مربوط را در تنظیمات باز کن.',
   'privacy.overview': 'حریم خصوصی تو در یک نگاه',
   'privacy.review': 'بررسی در تنظیمات',
   'privacy.reviewedCount': '{done} از {total} بررسی شد',
@@ -3460,7 +3466,7 @@ Object.assign(fr, {
   'privacy.title': 'Bilan de confidentialité',
   'privacy.open': 'Ouvrir le bilan de confidentialité',
   'privacy.openSettings': 'Ouvrir les réglages',
-  'privacy.lead': 'Passez en revue les réglages de confidentialité que TWENTY possède réellement. Rien ne change ici — ouvrez un contrôle dans les réglages pour le modifier.',
+  'privacy.lead': 'Passez en revue les réglages de confidentialité que .twenty possède réellement. Rien ne change ici — ouvrez un contrôle dans les réglages pour le modifier.',
   'privacy.overview': 'Votre confidentialité en un coup d’œil',
   'privacy.review': 'Vérifier dans les réglages',
   'privacy.reviewedCount': '{done} sur {total} vérifiés',
@@ -4017,11 +4023,11 @@ Object.assign(en, {
   'history.v705.p2': 'Compact mode is now meaningfully denser through cards, posts, comments, notifications, messages, profiles and settings, while text stays readable and phone touch targets keep their size.',
   'history.v705.p3': 'Redesigns every theme preview as a miniature post card that shows the real background, cards, accents and typography, and fixes layout, contrast and interaction issues found in an app-wide audit.',
 
-  'whatsNew.v705.heading': "What's new in TWENTY 7.0.5",
+  'whatsNew.v705.heading': "What's new in .twenty 7.0.5",
   'whatsNew.v705.lead': 'This update brings two colourful Pride themes, a much denser Compact layout and a set of fixes.',
   'whatsNew.v705.gThemes': 'New themes',
   'whatsNew.v705.prideTitle': 'Pride White and Pride Black',
-  'whatsNew.v705.prideBody': 'Two distinct pixel-art identities: Pride White pairs a bright white canvas with rainbow pixel details, Pride Black pairs true black with neon rainbow accents, and both now use the same TWENTY typography as every other theme. They cover every screen and remember your choice.',
+  'whatsNew.v705.prideBody': 'Two distinct pixel-art identities: Pride White pairs a bright white canvas with rainbow pixel details, Pride Black pairs true black with neon rainbow accents, and both now use the same .twenty typography as every other theme. They cover every screen and remember your choice.',
   'whatsNew.v705.gLayout': 'Compact mode',
   'whatsNew.v705.compactTitle': 'A genuinely denser layout',
   'whatsNew.v705.compactBody': 'Compact now tightens posts, comments, notifications, messages, profiles, settings and cards, so more fits on screen while text stays readable.',
@@ -4031,8 +4037,8 @@ Object.assign(en, {
 
   'settings.theme.prideWhite': 'Pride White',
   'settings.theme.prideBlack': 'Pride Black',
-  'settings.prideWhiteHint': 'A bright white surface with rainbow pixel details, using the shared TWENTY typography — made for bright, crisp screens.',
-  'settings.prideBlackHint': 'True black with neon rainbow pixel details, using the shared TWENTY typography — made for deep-black screens.',
+  'settings.prideWhiteHint': 'A bright white surface with rainbow pixel details, using the shared .twenty typography — made for bright, crisp screens.',
+  'settings.prideBlackHint': 'True black with neon rainbow pixel details, using the shared .twenty typography — made for deep-black screens.',
 });
 
 Object.assign(fa, {
@@ -4040,16 +4046,16 @@ Object.assign(fa, {
   'history.subtitle': 'از اولین ساخت تا 7.0.5',
 
   'history.v705.title': 'نسخه 7.0.5 — پوسته‌های رنگارنگ پراید، حالت فشرده‌تر و رفع اشکال',
-  'history.v705.summary': 'یک به‌روزرسانی متمرکز: دو پوسته پراید با هویت پیکسلی رنگین‌کمانی و همان تایپوگرافی مشترک TWENTY، چیدمان فشرده واقعاً متراکم‌تر، پیش‌نمایش‌های بازطراحی‌شده و مجموعه‌ای از رفع اشکال‌ها.',
+  'history.v705.summary': 'یک به‌روزرسانی متمرکز: دو پوسته پراید با هویت پیکسلی رنگین‌کمانی و همان تایپوگرافی مشترک .twenty، چیدمان فشرده واقعاً متراکم‌تر، پیش‌نمایش‌های بازطراحی‌شده و مجموعه‌ای از رفع اشکال‌ها.',
   'history.v705.p1': 'Pride سفید با سطح سفید روشن و Pride مشکی با سطح مشکی واقعی اضافه شد؛ جزئیات پیکسلی رنگین‌کمانی کل برنامه را می‌پوشاند و انتخاب شما به یاد می‌ماند.',
   'history.v705.p2': 'حالت فشرده اکنون در کارت‌ها، پست‌ها، نظرها، اعلان‌ها، پیام‌ها، پروفایل و تنظیمات به‌مراتب متراکم‌تر است، در حالی که متن خوانا می‌ماند و اندازه لمس در گوشی حفظ می‌شود.',
   'history.v705.p3': 'همه پیش‌نمایش‌های پوسته به کارت پست مینیاتوری تبدیل شدند که پس‌زمینه، کارت‌ها، رنگ تأکید و تایپوگرافی واقعی هر پوسته را نشان می‌دهد؛ همچنین مشکلات چیدمان، کنتراست و تعامل در بازبینی سراسری برطرف شد.',
 
-  'whatsNew.v705.heading': 'تازه‌های TWENTY 7.0.5',
+  'whatsNew.v705.heading': 'تازه‌های .twenty 7.0.5',
   'whatsNew.v705.lead': 'این به‌روزرسانی دو پوسته رنگارنگ پراید، چیدمان فشرده بسیار متراکم‌تر و مجموعه‌ای از رفع اشکال‌ها را به همراه دارد.',
   'whatsNew.v705.gThemes': 'پوسته‌های تازه',
   'whatsNew.v705.prideTitle': 'پراید سفید و پراید مشکی',
-  'whatsNew.v705.prideBody': 'دو هویت متمایز پیکسلی: پراید سفید بوم سفید روشن را با جزئیات پیکسلی رنگین‌کمانی ترکیب می‌کند و پراید مشکی مشکی واقعی را با جزئیات نئونی رنگین‌کمانی؛ هر دو اکنون از همان تایپوگرافی مشترک TWENTY استفاده می‌کنند، همه صفحه‌ها را می‌پوشانند و انتخاب شما را نگه می‌دارند.',
+  'whatsNew.v705.prideBody': 'دو هویت متمایز پیکسلی: پراید سفید بوم سفید روشن را با جزئیات پیکسلی رنگین‌کمانی ترکیب می‌کند و پراید مشکی مشکی واقعی را با جزئیات نئونی رنگین‌کمانی؛ هر دو اکنون از همان تایپوگرافی مشترک .twenty استفاده می‌کنند، همه صفحه‌ها را می‌پوشانند و انتخاب شما را نگه می‌دارند.',
   'whatsNew.v705.gLayout': 'حالت فشرده',
   'whatsNew.v705.compactTitle': 'چیدمانی واقعاً متراکم‌تر',
   'whatsNew.v705.compactBody': 'حالت فشرده اکنون پست‌ها، نظرها، اعلان‌ها، پیام‌ها، پروفایل، تنظیمات و کارت‌ها را جمع‌وجورتر می‌کند تا چیزهای بیشتری در صفحه جا شود، در حالی که متن خوانا می‌ماند.',
@@ -4059,8 +4065,8 @@ Object.assign(fa, {
 
   'settings.theme.prideWhite': 'پراید سفید',
   'settings.theme.prideBlack': 'پراید مشکی',
-  'settings.prideWhiteHint': 'سطح سفید روشن با جزئیات پیکسلی رنگین‌کمانی، با همان تایپوگرافی مشترک TWENTY — ساخته‌شده برای نمایشگرهای روشن و شفاف.',
-  'settings.prideBlackHint': 'مشکی واقعی با جزئیات نئونی رنگین‌کمانی، با همان تایپوگرافی مشترک TWENTY — ساخته‌شده برای نمایشگرهای مشکی عمیق.',
+  'settings.prideWhiteHint': 'سطح سفید روشن با جزئیات پیکسلی رنگین‌کمانی، با همان تایپوگرافی مشترک .twenty — ساخته‌شده برای نمایشگرهای روشن و شفاف.',
+  'settings.prideBlackHint': 'مشکی واقعی با جزئیات نئونی رنگین‌کمانی، با همان تایپوگرافی مشترک .twenty — ساخته‌شده برای نمایشگرهای مشکی عمیق.',
 });
 
 Object.assign(fr, {
@@ -4068,16 +4074,16 @@ Object.assign(fr, {
   'history.subtitle': 'Du premier build à la 7.0.5',
 
   'history.v705.title': 'Version 7.0.5 — thèmes Pride colorés, mode Compact plus dense et corrections',
-  'history.v705.summary': 'Une mise à jour ciblée : deux thèmes Pride avec leur propre identité pixel arc-en-ciel et la typographie partagée de TWENTY, une mise en page Compact réellement plus dense, des aperçus redessinés et une série de corrections.',
+  'history.v705.summary': 'Une mise à jour ciblée : deux thèmes Pride avec leur propre identité pixel arc-en-ciel et la typographie partagée de .twenty, une mise en page Compact réellement plus dense, des aperçus redessinés et une série de corrections.',
   'history.v705.p1': 'Ajoute Pride White, une surface blanche lumineuse, et Pride Black, un noir pur ; des détails pixel arc-en-ciel couvrent toute l’application et votre choix est mémorisé.',
   'history.v705.p2': 'Le mode Compact est désormais nettement plus dense dans les cartes, publications, commentaires, notifications, messages, profils et réglages, tout en gardant un texte lisible et des cibles tactiles intactes sur téléphone.',
   'history.v705.p3': 'Redessine chaque aperçu de thème en une mini-carte de publication qui montre le vrai fond, les cartes, les accents et la typographie, et corrige des problèmes de mise en page, de contraste et d’interaction relevés lors d’un audit global.',
 
-  'whatsNew.v705.heading': 'Nouveautés de TWENTY 7.0.5',
+  'whatsNew.v705.heading': 'Nouveautés de .twenty 7.0.5',
   'whatsNew.v705.lead': 'Cette mise à jour apporte deux thèmes Pride colorés, une mise en page Compact bien plus dense et une série de corrections.',
   'whatsNew.v705.gThemes': 'Nouveaux thèmes',
   'whatsNew.v705.prideTitle': 'Pride White et Pride Black',
-  'whatsNew.v705.prideBody': 'Deux identités pixel distinctes : Pride White associe une toile blanche lumineuse à des détails pixel arc-en-ciel, Pride Black associe le noir pur à des accents néon arc-en-ciel, et les deux adoptent désormais la même typographie TWENTY que tous les autres thèmes. Ils couvrent tous les écrans et mémorisent votre choix.',
+  'whatsNew.v705.prideBody': 'Deux identités pixel distinctes : Pride White associe une toile blanche lumineuse à des détails pixel arc-en-ciel, Pride Black associe le noir pur à des accents néon arc-en-ciel, et les deux adoptent désormais la même typographie .twenty que tous les autres thèmes. Ils couvrent tous les écrans et mémorisent votre choix.',
   'whatsNew.v705.gLayout': 'Mode Compact',
   'whatsNew.v705.compactTitle': 'Une mise en page vraiment plus dense',
   'whatsNew.v705.compactBody': 'Compact resserre désormais les publications, commentaires, notifications, messages, profils, réglages et cartes pour afficher plus de contenu, tout en gardant un texte lisible.',
@@ -4087,8 +4093,8 @@ Object.assign(fr, {
 
   'settings.theme.prideWhite': 'Pride blanc',
   'settings.theme.prideBlack': 'Pride noir',
-  'settings.prideWhiteHint': 'Une surface blanche lumineuse avec des détails pixel arc-en-ciel, dans la typographie partagée de TWENTY — pensée pour les écrans clairs et nets.',
-  'settings.prideBlackHint': 'Un noir pur avec des détails néon arc-en-ciel, dans la typographie partagée de TWENTY — pensé pour les écrans au noir profond.',
+  'settings.prideWhiteHint': 'Une surface blanche lumineuse avec des détails pixel arc-en-ciel, dans la typographie partagée de .twenty — pensée pour les écrans clairs et nets.',
+  'settings.prideBlackHint': 'Un noir pur avec des détails néon arc-en-ciel, dans la typographie partagée de .twenty — pensé pour les écrans au noir profond.',
 });
 
 /* ---- 7.4: UI sounds -------------------------------------------------- */
@@ -4339,7 +4345,7 @@ Object.assign(fr, {
 
 // Media tools: duplicate reuse, media health and storage breakdown.
 Object.assign(en, {
-  'dup.title': 'This file is already on twenty',
+  'dup.title': 'This file is already on .twenty',
   'dup.body': 'You have stored this exact file before. Reuse the existing copy instead of uploading it again — it looks identical and takes no extra space.',
   'dup.fromPost': 'First used in: {caption}',
   'dup.fromMessage': 'First used in a direct message.',
@@ -4397,7 +4403,7 @@ Object.assign(en, {
   'upload.destination': 'To {destination}',
 });
 Object.assign(fa, {
-  'dup.title': 'این فایل پیش‌تر در twenty ذخیره شده است',
+  'dup.title': 'این فایل پیش‌تر در .twenty ذخیره شده است',
   'dup.body': 'این فایل دقیقاً قبلاً ذخیره شده است. به‌جای بارگذاری دوباره، از نسخه موجود استفاده کنید — یکسان است و فضای اضافه نمی‌گیرد.',
   'dup.fromPost': 'نخستین‌بار در: {caption}',
   'dup.fromMessage': 'نخستین‌بار در یک پیام خصوصی.',
@@ -4455,7 +4461,7 @@ Object.assign(fa, {
   'upload.destination': 'به {destination}',
 });
 Object.assign(fr, {
-  'dup.title': 'Ce fichier est déjà sur twenty',
+  'dup.title': 'Ce fichier est déjà sur .twenty',
   'dup.body': 'Vous avez déjà enregistré ce fichier exact. Réutilisez la copie existante au lieu de la renvoyer — elle est identique et ne prend aucun espace supplémentaire.',
   'dup.fromPost': 'Utilisé d’abord dans : {caption}',
   'dup.fromMessage': 'Utilisé d’abord dans un message privé.',
@@ -4570,7 +4576,7 @@ Object.assign(en, {
   'settings.tools': 'Diagnostics and safety',
   'settings.toolsHint': 'Check your connection and track reports.',
   'settings.diag': 'Network diagnostics',
-  'settings.diagHint': 'Check your connection to twenty. Read-only.',
+  'settings.diagHint': 'Check your connection to .twenty. Read-only.',
   'settings.diagOpen': 'Run check',
   'settings.reports': 'Your reports',
   'settings.reportsHint': 'See the reports you have sent.',
@@ -4582,7 +4588,7 @@ Object.assign(en, {
   'settings.appHealthHint': 'Creator-only overview of counts and storage.',
   'settings.appHealthOpen': 'Open',
   'diag.title': 'Network diagnostics',
-  'diag.hint': 'A quick, read-only check of your connection to twenty. Nothing is changed and nothing is sent to a third party.',
+  'diag.hint': 'A quick, read-only check of your connection to .twenty. Nothing is changed and nothing is sent to a third party.',
   'diag.run': 'Run check',
   'diag.running': 'Checking…',
   'diag.online': 'Browser online',
@@ -4683,7 +4689,7 @@ Object.assign(fa, {
   'settings.tools': 'عیب‌یابی و ایمنی',
   'settings.toolsHint': 'اتصال خود را بررسی کنید و گزارش‌ها را دنبال کنید.',
   'settings.diag': 'عیب‌یابی شبکه',
-  'settings.diagHint': 'اتصال خود به twenty را بررسی کنید. فقط خواندنی.',
+  'settings.diagHint': 'اتصال خود به .twenty را بررسی کنید. فقط خواندنی.',
   'settings.diagOpen': 'اجرای بررسی',
   'settings.reports': 'گزارش‌های شما',
   'settings.reportsHint': 'گزارش‌هایی که فرستاده‌اید را ببینید.',
@@ -4695,7 +4701,7 @@ Object.assign(fa, {
   'settings.appHealthHint': 'نمای کلی مخصوص سازنده از آمار و فضا.',
   'settings.appHealthOpen': 'باز کردن',
   'diag.title': 'عیب‌یابی شبکه',
-  'diag.hint': 'یک بررسی سریع و فقط خواندنی از اتصال شما به twenty. چیزی تغییر نمی‌کند و چیزی به شخص ثالث فرستاده نمی‌شود.',
+  'diag.hint': 'یک بررسی سریع و فقط خواندنی از اتصال شما به .twenty. چیزی تغییر نمی‌کند و چیزی به شخص ثالث فرستاده نمی‌شود.',
   'diag.run': 'اجرای بررسی',
   'diag.running': 'در حال بررسی…',
   'diag.online': 'مرورگر آنلاین',
@@ -4796,7 +4802,7 @@ Object.assign(fr, {
   'settings.tools': 'Diagnostic et sécurité',
   'settings.toolsHint': 'Vérifiez votre connexion et suivez les signalements.',
   'settings.diag': 'Diagnostic réseau',
-  'settings.diagHint': 'Vérifiez votre connexion à twenty. Lecture seule.',
+  'settings.diagHint': 'Vérifiez votre connexion à .twenty. Lecture seule.',
   'settings.diagOpen': 'Lancer',
   'settings.reports': 'Vos signalements',
   'settings.reportsHint': 'Voyez les signalements que vous avez envoyés.',
@@ -4808,7 +4814,7 @@ Object.assign(fr, {
   'settings.appHealthHint': 'Aperçu réservé au créateur : comptes et stockage.',
   'settings.appHealthOpen': 'Ouvrir',
   'diag.title': 'Diagnostic réseau',
-  'diag.hint': 'Une vérification rapide et en lecture seule de votre connexion à twenty. Rien n’est modifié et rien n’est envoyé à un tiers.',
+  'diag.hint': 'Une vérification rapide et en lecture seule de votre connexion à .twenty. Rien n’est modifié et rien n’est envoyé à un tiers.',
   'diag.run': 'Lancer la vérification',
   'diag.running': 'Vérification…',
   'diag.online': 'Navigateur en ligne',

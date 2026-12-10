@@ -476,3 +476,97 @@ export function themePersianBand() {
     html: PERSIAN_BAND,
   });
 }
+
+/* '94-'98 — a bold woodcut frieze carved in ivory on the cobalt field: a stoop
+   of stairs, an arched doorway, a paned window, a botanical sprig, a seated cat
+   on a garden wall, an architectural arch, a gabled window and another flight of
+   steps, over an engraved chevron rule. Deep-blue interior lines give it the
+   linocut cut, with a touch of light blue in the arch and blossom. One inline
+   SVG, so it scales cleanly and never crowds the navigation (it sits on its own
+   band, exactly like the sword and the carpet). */
+const WOODCUT_BAND = `
+<svg class="crest-woodcut" viewBox="0 0 720 128" role="presentation" focusable="false">
+  <defs>
+    <pattern id="wcChevron" width="20" height="8" patternUnits="userSpaceOnUse">
+      <path d="M0 8 L10 0 L20 8" fill="none" stroke="#F5F0DF" stroke-width="2.2"/>
+    </pattern>
+    <g id="wcArch">
+      <path d="M0 66 V34 a34 34 0 0 1 68 0 V66" fill="none" stroke="#F5F0DF" stroke-width="5"/>
+      <path d="M10 66 V36 a24 24 0 0 1 48 0 V66" fill="none" stroke="#55A9D8" stroke-width="2.4"/>
+      <rect x="27" y="-6" width="14" height="7" fill="#F5F0DF"/>
+      <path d="M34 1 v0" stroke="#075A9C"/>
+    </g>
+    <g id="wcWindow">
+      <rect x="-8" y="-6" width="68" height="7" fill="#F5F0DF"/>
+      <rect x="0" y="0" width="52" height="60" fill="#F5F0DF"/>
+      <rect x="7" y="7" width="38" height="46" fill="#075A9C"/>
+      <rect x="9" y="9" width="15" height="20" fill="#F5F0DF"/>
+      <rect x="28" y="9" width="15" height="20" fill="#F5F0DF"/>
+      <rect x="9" y="32" width="15" height="19" fill="#F5F0DF"/>
+      <rect x="28" y="32" width="15" height="19" fill="#F5F0DF"/>
+    </g>
+  </defs>
+
+  <!-- engraved chevron rule along the base -->
+  <rect x="0" y="118" width="720" height="8" fill="url(#wcChevron)"/>
+
+  <!-- far-left: a stoop of stairs -->
+  <path d="M16 112 V96 H32 V80 H48 V64 H64 V112 Z" fill="#F5F0DF"/>
+  <path d="M16 96 H32 M32 80 H48 M48 64 H64" stroke="#075A9C" stroke-width="2"/>
+
+  <!-- an arched doorway -->
+  <path d="M92 112 V76 a18 18 0 0 1 36 0 V112 Z" fill="#F5F0DF"/>
+  <path d="M99 112 V78 a11 11 0 0 1 22 0 V112 Z" fill="#075A9C"/>
+  <circle cx="118" cy="98" r="2.4" fill="#F5F0DF"/>
+
+  <!-- a paned window -->
+  <use href="#wcWindow" x="156" y="52"/>
+
+  <!-- a botanical sprig with a blossom -->
+  <path d="M232 112 C232 92 244 84 244 70" stroke="#F5F0DF" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <ellipse cx="236" cy="92" rx="10" ry="5" fill="#F5F0DF" transform="rotate(-28 236 92)"/>
+  <ellipse cx="249" cy="84" rx="10" ry="5" fill="#F5F0DF" transform="rotate(30 249 84)"/>
+  <ellipse cx="240" cy="72" rx="9" ry="5" fill="#F5F0DF" transform="rotate(-20 240 72)"/>
+  <circle cx="244" cy="64" r="3.4" fill="#55A9D8"/>
+
+  <!-- a seated cat on a garden wall -->
+  <rect x="292" y="96" width="86" height="16" fill="#F5F0DF"/>
+  <rect x="292" y="96" width="86" height="3" fill="#075A9C"/>
+  <path d="M312 96 C308 78 316 66 332 66 C348 66 356 78 352 96 Z" fill="#F5F0DF"/>
+  <circle cx="332" cy="56" r="12" fill="#F5F0DF"/>
+  <path d="M322 48 L320 35 L331 44 Z" fill="#F5F0DF"/>
+  <path d="M342 48 L344 35 L333 44 Z" fill="#F5F0DF"/>
+  <path d="M352 90 C368 90 372 78 370 62" stroke="#F5F0DF" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <rect x="327" y="53" width="3" height="3" fill="#075A9C"/>
+  <rect x="336" y="53" width="3" height="3" fill="#075A9C"/>
+  <path d="M318 61 h-9 M346 61 h9" stroke="#075A9C" stroke-width="1.4"/>
+
+  <!-- an architectural arch -->
+  <use href="#wcArch" x="404" y="46"/>
+
+  <!-- a gabled window -->
+  <rect x="496" y="44" width="44" height="68" fill="#F5F0DF"/>
+  <rect x="503" y="51" width="30" height="54" fill="#075A9C"/>
+  <rect x="505" y="53" width="26" height="24" fill="#F5F0DF"/>
+  <rect x="505" y="80" width="26" height="23" fill="#F5F0DF"/>
+  <path d="M486 44 L518 28 L550 44 Z" fill="#F5F0DF"/>
+  <rect x="514" y="30" width="8" height="9" fill="#075A9C"/>
+
+  <!-- a flight of steps climbing to the right -->
+  <path d="M572 112 H588 V96 H604 V80 H620 V64 H636 V112 Z" fill="#F5F0DF"/>
+  <path d="M588 96 H604 M604 80 H620 M620 64 H636" stroke="#075A9C" stroke-width="2"/>
+
+  <!-- a small arched door at the end -->
+  <path d="M660 112 V74 a16 16 0 0 1 32 0 V112 Z" fill="#F5F0DF"/>
+  <path d="M667 112 V76 a9 9 0 0 1 18 0 V112 Z" fill="#075A9C"/>
+  <circle cx="682" cy="96" r="2.2" fill="#F5F0DF"/>
+</svg>`;
+
+/* '94-'98 — the woodcut frieze, on its own full-width band. */
+export function themeWoodcutBand() {
+  return el('span', {
+    class: 'woodcut-band',
+    'aria-hidden': 'true',
+    html: WOODCUT_BAND,
+  });
+}

@@ -62,8 +62,9 @@ export function renderSettings(mount) {
       const glyph = theme.id === 'iron' ? 'sword'
         : theme.id === 'pride-white' ? 'sun'
           : theme.id === 'pride-black' ? 'moon'
-            : theme.id === 'christmas' || theme.id === 'persian' ? 'ornament'
-              : null;
+            : theme.id === 'bluecut' ? 'theme'
+              : theme.id === 'christmas' || theme.id === 'persian' ? 'ornament'
+                : null;
       const p = theme.preview;
       /* A real miniature post card painted from the theme's own palette. The
          inline custom properties keep every preview independent of the theme
@@ -85,7 +86,7 @@ export function renderSettings(mount) {
       },
         el('span', { class: 'pv-bar' },
           el('span', { class: 'pv-mark' }),
-          el('span', { class: 'pv-word', text: theme.id === 'amber' ? '> twenty' : 'twenty' }),
+          el('span', { class: 'pv-word', text: theme.id === 'amber' ? '> .twenty' : '.twenty' }),
           el('span', { class: 'pv-dots' }, el('span'), el('span'), el('span')),
         ),
         el('span', { class: 'pv-card' },
@@ -132,6 +133,9 @@ export function renderSettings(mount) {
         : null,
       getTheme() === 'persian'
         ? el('p', { class: 'hint persian-hint' }, icon('ornament', 'sm'), t('settings.persianHint'))
+        : null,
+      getTheme() === 'bluecut'
+        ? el('p', { class: 'hint bluecut-hint' }, icon('theme', 'sm'), t('settings.bluecutHint'))
         : null,
       getTheme() === 'pride-white'
         ? el('p', { class: 'hint pride-hint' }, icon('sun', 'sm'), t('settings.prideWhiteHint'))
@@ -887,7 +891,7 @@ export function renderSettings(mount) {
         }, icon('history', 'sm'), t('settings.versionHistory')),
       ),
       el('p', { class: 'hint about-hint', text: t('settings.versionHistoryHint', { version: APP_VERSION }) }),
-      el('p', { class: 'muted about-copyright', text: `twenty © ${new Date().getFullYear()}` }),
+      el('p', { class: 'muted about-copyright', text: `.twenty © ${new Date().getFullYear()}` }),
     ]));
   }
 

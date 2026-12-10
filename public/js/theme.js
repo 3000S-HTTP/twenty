@@ -1,9 +1,10 @@
 /**
- * Theme switching. Ten explicit choices — light, dark, monochrome,
+ * Theme switching. Eleven explicit choices — light, dark, monochrome,
  * monochrome-dark, amber (a warm retro-terminal look), Iron Silver (a
  * gothic-knight pixel-chrome theme), Christmas (a cozy evergreen palette),
  * Persian Vintage (aged parchment, lapis and terracotta), Pride White (a clean,
- * bright white surface) and Pride Black (a true-black surface). The array
+ * bright white surface), Pride Black (a true-black surface) and '94-'98 (a bold
+ * cobalt woodcut/linocut print in blue and ivory). The array
  * order is the selector order: it fills a two-column grid row by row, so it
  * must stay exact.
  *
@@ -129,6 +130,20 @@ export const THEMES = [
     preview: {
       bg: '#000000', card: '#101012', ink: '#f4f5f7', muted: '#9da3ad',
       line: '#2c2f35', accent: '#f4f5f7', accent2: '#d3d7de', accentInk: '#0a0a0b',
+      font: PIXEL_FONT,
+    },
+  },
+  {
+    /* '94-'98 — a bold two-ink woodcut print: a cobalt field with ivory paper
+       panels, carved deep-blue linework and white-cut outlines. The decorative
+       band and textures live only under [data-theme='bluecut']. */
+    id: 'bluecut',
+    labelKey: 'settings.theme.bluecut',
+    colors: ['#1686C9', '#075A9C', '#F5F0DF'],
+    meta: '#1686C9',
+    preview: {
+      bg: '#1686C9', card: '#F5F0DF', ink: '#083f6e', muted: '#4a7397',
+      line: '#075A9C', accent: '#075A9C', accent2: '#0D70B5', accentInk: '#F5F0DF',
       font: PIXEL_FONT,
     },
   },

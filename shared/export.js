@@ -600,7 +600,7 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     {
       name: 'README.txt',
       data: [
-        'twenty data export',
+        '.twenty data export',
         `Generated: ${iso}`,
         `Account: @${user.username}`,
         '',

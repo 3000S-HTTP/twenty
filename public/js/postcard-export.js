@@ -3,7 +3,7 @@
  *
  * Everything is drawn locally on a <canvas> — no server, no third-party image
  * service, no paid plan. The card shows the post image plus its text, author,
- * date and a small twenty wordmark, and can be downloaded as a PNG or shared
+ * date and a small .twenty wordmark, and can be downloaded as a PNG or shared
  * through the OS share sheet.
  *
  * The generator never creates a post, never calls the API and never touches the
@@ -183,7 +183,7 @@ export async function composeCard(canvas, opts, data) {
 
   /* ---- head: brand + optional avatar ---- */
   let y = pad + Math.round(pad * 0.1);
-  const brand = data.brand || 'twenty';
+  const brand = data.brand || '.twenty';
   ctx.textAlign = ctxTextAlign;
   ctx.fillStyle = accent;
   ctx.font = `700 ${Math.round(w * 0.042)}px ${baseFont}`;
@@ -407,7 +407,7 @@ function buildData(post) {
     name,
     handle: author.username ? `@${author.username}` : '',
     dateText: date.toLocaleDateString(locale(), { year: 'numeric', month: 'short', day: 'numeric' }),
-    brand: 'twenty',
+    brand: '.twenty',
   };
 }
 

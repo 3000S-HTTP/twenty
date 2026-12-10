@@ -103,7 +103,7 @@ export function openNetworkDiagnostics() {
       clear(body);
       body.appendChild(spinner());
       const rows = [];
-      const lines = [`twenty network diagnostics — ${new Date().toISOString()}`];
+      const lines = [`.twenty network diagnostics — ${new Date().toISOString()}`];
 
       const online = navigator.onLine;
       rows.push(diagRow('diag.online', t(online ? 'diag.yes' : 'diag.no'), online ? 'ok' : 'bad'));

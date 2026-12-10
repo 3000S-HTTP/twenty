@@ -57,7 +57,7 @@ export function renderAuth(mount, options = {}) {
   function brand() {
     return el('div', { class: 'brand' },
       el('span', { class: 'logo-badge' }, brandIcon()),
-      el('span', { class: 'brand-name', text: 'twenty' }));
+      el('span', { class: 'brand-name', text: '.twenty' }));
   }
 
   function field(label, input, hint) {
