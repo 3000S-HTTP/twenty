@@ -873,20 +873,33 @@ function favoritesSection(profile, reload) {
 }
 
 function favoriteCard(favorite, all, isMe, reload) {
-  const group = FAVORITE_CATEGORIES.find((c) => c.key === favorite.category);
-  const card = el('div', { class: `favorite-card${isMe ? ' owner' : ''} fav-${favorite.category}` });
+  const group = FAVORITE_CATEGORIES.find((c) => c.key === favorite.category) || FAVORITE_CATEGORIES[0];
+  const card = el('div', {
+    class: `favorite-card${isMe ? ' owner' : ''} fav-${favorite.category}`,
+    // The full note is preserved and shown on hover; the compact square keeps
+    // only the title and by-line on the cover.
+    title: favorite.detail || favorite.subtitle || favorite.title,
+  });
 
-  card.appendChild(el('div', { class: 'favorite-top' },
-    el('span', { class: 'favorite-cat' }, icon((group || FAVORITE_CATEGORIES[0]).icon, 'sm')),
+  // The square cover: favorites store no image, so every item renders a
+  // deterministic pixel-artwork tile from its category — the category icon
+  // over a themed two-tone gradient with a checker texture. This is the
+  // fallback cover for all items and needs no schema change.
+  card.appendChild(el('div', { class: 'favorite-art', 'aria-hidden': 'true' },
+    el('span', { class: 'favorite-art-icon' }, icon(group.icon))));
+
+  card.appendChild(el('div', { class: 'favorite-tags' },
     favorite.visibility === 'only_me'
       ? el('span', { class: 'favorite-badge', title: t('favorites.visibilityOnlyMe') }, icon('lock', 'sm'))
       : favorite.visibility === 'friends'
         ? el('span', { class: 'favorite-badge', title: t('favorites.visibilityFriends') }, icon('people', 'sm'))
         : null,
   ));
-  card.appendChild(el('span', { class: 'favorite-title', dir: 'auto', text: favorite.title }));
-  if (favorite.subtitle) card.appendChild(el('span', { class: 'favorite-subtitle', dir: 'auto', text: favorite.subtitle }));
-  if (favorite.detail) card.appendChild(el('span', { class: 'favorite-detail', dir: 'auto', text: favorite.detail }));
+
+  const caption = el('div', { class: 'favorite-caption' },
+    el('span', { class: 'favorite-title', dir: 'auto', text: favorite.title }));
+  if (favorite.subtitle) caption.appendChild(el('span', { class: 'favorite-subtitle', dir: 'auto', text: favorite.subtitle }));
+  card.appendChild(caption);
 
   if (isMe) {
     const sameCat = all.filter((f) => f.category === favorite.category);

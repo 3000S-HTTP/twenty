@@ -4422,7 +4422,7 @@ body.chat-open .messages-layout .bubbles {
 .favorites-empty { margin: 0; }
 
 /* Each category is one short label above a single, horizontally scrollable
-   row of compact cards, so the shelf stays tidy no matter how many items an
+   row of square covers, so the shelf stays tidy no matter how many items an
    owner curates. Rows scroll in both LTR and RTL, and never wrap. */
 .favorites-groups { display: flex; flex-direction: column; gap: .75rem; }
 .favorites-group-head { display: flex; align-items: center; gap: .4rem; margin-bottom: .3rem; }
@@ -4437,11 +4437,11 @@ body.chat-open .messages-layout .bubbles {
 
 .favorites-row {
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   gap: .5rem;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: .1rem .1rem .45rem;
+  padding: .15rem .1rem .5rem;
   scroll-snap-type: x proximity;
   scroll-padding-inline-start: .1rem;
   scrollbar-width: thin;
@@ -4453,45 +4453,105 @@ body.chat-open .messages-layout .bubbles {
 .favorites-row::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
 .favorites-row::-webkit-scrollbar-thumb:hover { background: var(--accent); }
 
+/* Every favorite is a strict 1:1 square whose cover is pixel artwork: the
+   category icon over a two-tone themed gradient with a checker texture.
+   Favorites store no image, so this deterministic art is the fallback cover
+   for every item and never depends on external media. The title (and the
+   optional by-line) ride a bottom scrim so they stay readable in every theme;
+   the full note is kept as a tooltip and in the editor. */
 .favorite-card {
-  position: relative; display: flex; flex-direction: column; gap: .18rem;
-  flex: 0 0 auto; width: 168px; min-width: 0;
+  position: relative; flex: 0 0 auto;
+  width: var(--fav-size, 168px); aspect-ratio: 1 / 1;
   border: 2px solid var(--line); background: var(--card-2);
-  padding: .5rem .55rem;
+  overflow: hidden;
   scroll-snap-align: start;
-  transition: border-color .12s ease, background .12s ease;
+  transition: border-color .12s ease, transform .12s ease;
 }
-.favorite-card:hover { border-color: var(--accent); }
-.favorite-top { display: flex; align-items: center; justify-content: space-between; gap: .35rem; }
-.favorite-cat { color: var(--accent); line-height: 0; }
-.favorite-cat .pixel-icon { width: .95rem; height: .95rem; }
-.favorite-badge { display: inline-flex; color: var(--muted); line-height: 0; }
-.favorite-badge .pixel-icon { width: .8rem; height: .8rem; }
+.favorite-card:hover { border-color: var(--accent); transform: translateY(-2px); }
 
+/* Per-category tints drawn from the shared theme tokens, so all ten themes
+   (including Pride White / Pride Black) restyle the covers automatically. */
+.fav-albums { --fav-a: var(--blue); --fav-b: var(--accent); }
+.fav-movies { --fav-a: var(--accent); --fav-b: var(--accent-2); }
+.fav-documentaries { --fav-a: var(--green); --fav-b: var(--blue); }
+.fav-books { --fav-a: var(--yellow); --fav-b: var(--accent); }
+.fav-games { --fav-a: var(--green); --fav-b: var(--accent-2); }
+.fav-artists { --fav-a: var(--accent-2); --fav-b: var(--blue); }
+.fav-quotes { --fav-a: var(--accent); --fav-b: var(--yellow); }
+
+.favorite-art {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  background: linear-gradient(140deg, var(--fav-a, var(--accent)) 0 52%, var(--fav-b, var(--accent-2)) 52% 100%);
+}
+.favorite-art::after {
+  content: ''; position: absolute; inset: 0;
+  background-image:
+    linear-gradient(45deg, rgba(0, 0, 0, .12) 25%, transparent 25%, transparent 75%, rgba(0, 0, 0, .12) 75%),
+    linear-gradient(45deg, rgba(255, 255, 255, .1) 25%, transparent 25%, transparent 75%, rgba(255, 255, 255, .1) 75%);
+  background-size: 14px 14px, 14px 14px;
+  background-position: 0 0, 7px 7px;
+}
+.favorite-art-icon {
+  width: 44%; height: 44%; color: var(--accent-ink);
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, .28));
+}
+.favorite-art-icon .pixel-icon { width: 100%; height: 100%; }
+
+.favorite-tags {
+  position: absolute; top: .34rem; inset-inline-start: .34rem; z-index: 2;
+  display: flex; gap: .2rem;
+}
+.favorite-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.4rem; height: 1.4rem; color: #fff;
+  background: rgba(0, 0, 0, .5); border: 1px solid rgba(255, 255, 255, .24);
+}
+.favorite-badge .pixel-icon { width: .85rem; height: .85rem; }
+
+.favorite-caption {
+  position: absolute; inset-inline: 0; bottom: 0; z-index: 1;
+  display: flex; flex-direction: column; gap: .04rem;
+  padding: 1.3rem .5rem .45rem;
+  background: linear-gradient(to top, rgba(0, 0, 0, .72) 0%, rgba(0, 0, 0, .42) 46%, rgba(0, 0, 0, 0) 100%);
+  color: #fff;
+}
 .favorite-title {
-  font-family: var(--font-pixel); font-weight: 600; font-size: .84rem;
-  line-height: 1.28; overflow-wrap: anywhere;
+  font-family: var(--font-pixel); font-weight: 600; font-size: .82rem; line-height: 1.22;
+  overflow-wrap: anywhere; text-shadow: 0 1px 0 rgba(0, 0, 0, .5);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .favorite-subtitle {
-  font-size: .72rem; color: var(--muted); overflow-wrap: anywhere;
+  font-size: .7rem; line-height: 1.2; color: rgba(255, 255, 255, .82);
+  overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden;
 }
-.favorite-detail {
-  font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
-}
-.favorite-card.fav-quotes .favorite-detail {
-  border-inline-start: 3px solid var(--accent); padding-inline-start: .45rem; font-style: italic;
-}
-.favorite-controls { display: flex; align-items: center; gap: .1rem; margin-top: auto; padding-top: .15rem; }
-.favorite-controls .icon-btn { width: 1.6rem; height: 1.6rem; }
-.favorite-controls .icon-btn:disabled { opacity: .3; cursor: default; }
-.favorite-controls .danger:hover { color: var(--danger); }
 
+/* Owner controls ride the top corner and reveal on hover / keyboard focus;
+   on touch screens they stay visible so nothing needs a stray tap. */
+.favorite-controls {
+  position: absolute; top: .3rem; inset-inline-end: .3rem; z-index: 3;
+  display: flex; gap: .06rem; padding: .08rem;
+  background: rgba(0, 0, 0, .52); border: 1px solid rgba(255, 255, 255, .2);
+  opacity: 0; pointer-events: none;
+  transition: opacity .12s ease;
+}
+.favorite-card:hover .favorite-controls,
+.favorite-card:focus-within .favorite-controls { opacity: 1; pointer-events: auto; }
+.favorite-controls .icon-btn { width: 1.5rem; height: 1.5rem; color: #fff; }
+.favorite-controls .icon-btn:hover { background: rgba(255, 255, 255, .16); }
+.favorite-controls .icon-btn:disabled { opacity: .35; }
+.favorite-controls .danger:hover { color: #ff8a9a; }
+@media (hover: none) {
+  .favorite-controls { opacity: 1; pointer-events: auto; }
+}
+
+@media (max-width: 700px) {
+  .profile-favorites { --fav-size: 156px; }
+}
 @media (max-width: 460px) {
-  .profile-favorites { padding: .8rem .8rem; }
-  .favorite-card { width: 150px; }
+  .profile-favorites { padding: .8rem .8rem; --fav-size: 136px; }
+  .favorite-controls .icon-btn { width: 1.6rem; height: 1.6rem; }
 }
 
 /* ---------- layout density ----------------------------------------- */
@@ -4578,7 +4638,7 @@ body.chat-open .messages-layout .bubbles {
 [data-density='compact'] .favorites-groups { gap: .65rem; }
 [data-density='compact'] .favorites-group-head { margin-bottom: .35rem; }
 [data-density='compact'] .favorites-row { gap: .45rem; }
-[data-density='compact'] .favorite-card { padding: .45rem .5rem; gap: .2rem; }
+[data-density='compact'] .profile-favorites { --fav-size: 152px; }
 
 /* Settings, cards and shared lists */
 [data-density='compact'] .settings-card { padding: .85rem; gap: .6rem; }
