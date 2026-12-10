@@ -68,14 +68,15 @@ CREATE TABLE IF NOT EXISTS posts (
 -- clients, and every slide (including single-photo posts) is listed here in
 -- display order. Existing posts without rows fall back to `posts.image`.
 CREATE TABLE IF NOT EXISTS post_media (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  image      TEXT NOT NULL,
-  width      INTEGER,
-  height     INTEGER,
-  crop       TEXT NOT NULL DEFAULT '',
-  position   INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  image       TEXT NOT NULL,
+  width       INTEGER,
+  height      INTEGER,
+  crop        TEXT NOT NULL DEFAULT '',
+  position    INTEGER NOT NULL DEFAULT 0,
+  fingerprint TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
 );
 
 -- Custom profile presentation order. This is separate from publication time and
@@ -217,6 +218,7 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   height     INTEGER,
   duration   INTEGER,
   thumb      TEXT,
+  fingerprint TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -660,6 +662,8 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE INDEX IF NOT EXISTS idx_posts_user    ON posts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(id DESC);
 CREATE INDEX IF NOT EXISTS idx_post_media_post ON post_media(post_id, position);
+CREATE INDEX IF NOT EXISTS idx_post_media_fingerprint ON post_media(fingerprint);
+CREATE INDEX IF NOT EXISTS idx_message_attachments_fingerprint ON message_attachments(fingerprint);
 CREATE INDEX IF NOT EXISTS idx_profile_order_user ON profile_order(user_id, position);
 CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, id);
 CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id, id);

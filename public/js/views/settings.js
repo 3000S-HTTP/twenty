@@ -10,6 +10,7 @@ import { NOTIFICATION_CATEGORIES, getNotificationCategories, saveNotificationCat
 import { openEditProfile } from '../components.js';
 import { openVersionHistory } from '../release-history.js';
 import { APP_VERSION, openWhatsNew } from '../whats-new.js';
+import { openMediaHealth, openStorageBreakdown } from '../media-tools.js';
 
 function card(iconName, title, children) {
   return el('section', { class: 'frame settings-card' },
@@ -344,6 +345,23 @@ export function renderSettings(mount) {
         el('p', { class: 'hint', text: t('notifcat.hint') }),
         ...rows,
         el('p', { class: 'hint', text: t('notifcat.historyNote') }),
+      ]));
+    }
+
+    /* ---- media and storage tools ---- */
+    {
+      const toolRow = (iconName, labelKey, hintKey, openKey, onClick) => el('div', { class: 'settings-row media-tool-row' },
+        el('div', { class: 'media-tool-copy' },
+          el('span', { class: 'settings-label', text: t(labelKey) }),
+          el('span', { class: 'hint', text: t(hintKey) }),
+        ),
+        el('span', { class: 'spacer' }),
+        el('button', { class: 'btn sm', type: 'button', onClick }, icon(iconName, 'sm'), t(openKey)),
+      );
+      body.appendChild(card('images', 'settings.data', [
+        el('p', { class: 'hint', text: t('settings.dataHint') }),
+        toolRow('image', 'settings.mediaHealth', 'settings.mediaHealthHint', 'settings.mediaHealthOpen', openMediaHealth),
+        toolRow('music', 'settings.storage', 'settings.storageHint', 'settings.storageOpen', openStorageBreakdown),
       ]));
     }
 

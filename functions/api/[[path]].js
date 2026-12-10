@@ -883,6 +883,7 @@ async function normalizeAttachment(env, input) {
     width: dimension(input.width),
     height: dimension(input.height),
     duration,
+    fingerprint: normalizeFingerprint(input.fingerprint),
   };
 }
 
@@ -1148,6 +1149,220 @@ async function removeUpload(env, key) {
   } catch {
     /* already gone */
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Media tools: duplicates, health, storage                            */
+/* ------------------------------------------------------------------ */
+
+const MEDIA_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{3,150}$/;
+
+function normalizeFingerprint(value) {
+  const text = String(value || '').trim().toLowerCase();
+  return /^[0-9a-f]{16,128}$/.test(text) ? text : '';
+}
+
+/** True when this key still has a stored row (its bytes exist). */
+async function mediaKeyExists(env, key) {
+  if (!key || !MEDIA_KEY_RE.test(String(key))) return false;
+  try {
+    const row = await env.DB.prepare('SELECT 1 AS x FROM uploads WHERE key = ?').bind(String(key)).first();
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
+/** True when this key is already referenced by something this account owns, so
+ *  it may be reused in a new post without uploading the bytes again. */
+async function ownedMediaKey(env, userId, key) {
+  if (!key || !MEDIA_KEY_RE.test(String(key))) return false;
+  const checks = [
+    ['SELECT 1 AS x FROM post_media WHERE image = ? AND post_id IN (SELECT id FROM posts WHERE user_id = ?) LIMIT 1', [key, userId]],
+    ['SELECT 1 AS x FROM posts WHERE image = ? AND user_id = ? LIMIT 1', [key, userId]],
+    ['SELECT 1 AS x FROM message_attachments WHERE key = ? AND message_id IN (SELECT id FROM messages WHERE sender_id = ?) LIMIT 1', [key, userId]],
+    ['SELECT 1 AS x FROM songs WHERE (audio = ? OR cover = ?) AND user_id = ? LIMIT 1', [key, key, userId]],
+    ['SELECT 1 AS x FROM users WHERE avatar = ? AND id = ? LIMIT 1', [key, userId]],
+  ];
+  for (const [sql, args] of checks) {
+    try {
+      if (await env.DB.prepare(sql).bind(...args).first()) return true;
+    } catch {
+      /* a missing optional table simply cannot hold a reference */
+    }
+  }
+  return false;
+}
+
+/** Look up the viewer's own stored copies of a content hash. Account-scoped. */
+async function lookupDuplicateMedia(_request, env, { user, url }) {
+  const hash = normalizeFingerprint(url.searchParams.get('hash'));
+  const matches = [];
+  if (hash) {
+    const postRows = await env.DB.prepare(
+      `SELECT pm.id AS media_id, pm.image AS key, pm.width, pm.height, pm.created_at,
+              p.id AS post_id, p.caption
+         FROM post_media pm JOIN posts p ON p.id = pm.post_id
+        WHERE p.user_id = ? AND pm.fingerprint = ?
+        ORDER BY pm.id DESC LIMIT 8`,
+    ).bind(user.id, hash).all();
+    for (const row of postRows.results || []) {
+      matches.push({
+        scope: 'post', mediaId: Number(row.media_id), key: row.key,
+        postId: Number(row.post_id), label: row.caption || '',
+        width: row.width || null, height: row.height || null,
+        createdAt: row.created_at, url: `/img/${row.key}`,
+      });
+    }
+    const msgRows = await env.DB.prepare(
+      `SELECT a.message_id, a.key, a.kind, a.size, a.width, a.height, a.created_at, m.conversation_id
+         FROM message_attachments a JOIN messages m ON m.id = a.message_id
+        WHERE m.sender_id = ? AND a.fingerprint = ?
+        ORDER BY a.message_id DESC LIMIT 8`,
+    ).bind(user.id, hash).all();
+    for (const row of msgRows.results || []) {
+      matches.push({
+        scope: 'message', messageId: Number(row.message_id), key: row.key,
+        conversationId: Number(row.conversation_id), kind: row.kind,
+        size: Number(row.size) || 0, width: row.width || null, height: row.height || null,
+        createdAt: row.created_at, url: `/img/${row.key}`,
+      });
+    }
+  }
+  return json(200, { hash, matches });
+}
+
+/** Read-only existence report for everything this account owns. */
+async function mediaHealth(_request, env, { user }) {
+  const items = [];
+  const keys = new Set();
+  const pushSkeleton = (item) => { items.push(item); if (item.key) keys.add(item.key); };
+  const postRows = await env.DB.prepare(
+    `SELECT pm.id AS media_id, pm.image AS key, pm.created_at, p.id AS post_id, p.caption
+       FROM post_media pm JOIN posts p ON p.id = pm.post_id
+      WHERE p.user_id = ? ORDER BY pm.id DESC LIMIT 2000`,
+  ).bind(user.id).all();
+  for (const row of postRows.results || []) {
+    pushSkeleton({
+      id: `post:${row.media_id}`, scope: 'post', kind: 'image', key: row.key,
+      refId: Number(row.post_id), label: row.caption || '', createdAt: row.created_at, size: 0,
+    });
+  }
+  const msgRows = await env.DB.prepare(
+    `SELECT a.message_id, a.key, a.thumb, a.kind, a.size, a.created_at, m.conversation_id
+       FROM message_attachments a JOIN messages m ON m.id = a.message_id
+      WHERE m.sender_id = ? ORDER BY a.message_id DESC LIMIT 2000`,
+  ).bind(user.id).all();
+  for (const row of msgRows.results || []) {
+    pushSkeleton({
+      id: `msg:${row.message_id}`, scope: 'message', kind: row.kind || 'file', key: row.key,
+      refId: Number(row.conversation_id), messageId: Number(row.message_id),
+      label: '', createdAt: row.created_at, size: Number(row.size) || 0,
+    });
+    if (row.thumb) {
+      pushSkeleton({
+        id: `msgthumb:${row.message_id}`, scope: 'message-thumb', kind: 'image',
+        key: row.thumb, refId: Number(row.conversation_id), messageId: Number(row.message_id),
+        label: '', createdAt: row.created_at, size: Number(row.size) || 0,
+      });
+    }
+  }
+  const songRows = await env.DB.prepare(
+    'SELECT id, title, audio, cover, created_at FROM songs WHERE user_id = ? ORDER BY id DESC LIMIT 500',
+  ).bind(user.id).all();
+  for (const row of songRows.results || []) {
+    pushSkeleton({
+      id: `song:${row.id}:audio`, scope: 'song', kind: 'audio', key: row.audio,
+      refId: Number(row.id), label: row.title || '', createdAt: row.created_at, size: 0,
+    });
+    if (row.cover) {
+      pushSkeleton({
+        id: `song:${row.id}:cover`, scope: 'song-cover', kind: 'image', key: row.cover,
+        refId: Number(row.id), label: row.title || '', createdAt: row.created_at, size: 0,
+      });
+    }
+  }
+  // One batched lookup for the live keys, then mark each item.
+  const live = new Map();
+  const keyList = [...keys].filter((key) => MEDIA_KEY_RE.test(String(key)));
+  for (let i = 0; i < keyList.length; i += 50) {
+    const chunk = keyList.slice(i, i + 50);
+    const marks = chunk.map(() => '?').join(',');
+    const result = await env.DB.prepare(`SELECT key, size FROM uploads WHERE key IN (${marks})`)
+      .bind(...chunk).all();
+    for (const row of result.results || []) live.set(row.key, Number(row.size) || 0);
+  }
+  const summary = { total: items.length, ok: 0, missing: 0, invalid: 0 };
+  for (const item of items) {
+    const invalid = !item.key || !MEDIA_KEY_RE.test(String(item.key));
+    const exists = !invalid && live.has(item.key);
+    item.status = invalid ? 'invalid' : exists ? 'ok' : 'missing';
+    if (exists && !item.size) item.size = live.get(item.key) || 0;
+    summary[item.status] += 1;
+  }
+  return json(200, { checkedAt: Date.now(), summary, items });
+}
+
+/** Read-only storage breakdown by rough category; shared keys counted once. */
+async function storageBreakdown(_request, env, { user }) {
+  const seen = new Map();
+  const counts = { images: 0, media: 0, documents: 0, other: 0 };
+  const sizes = { images: 0, media: 0, documents: 0, other: 0 };
+  const entries = [];
+  const note = (key, category, knownSize) => {
+    if (!key || seen.has(String(key))) return;
+    seen.set(String(key), category);
+    entries.push({ key: String(key), category, knownSize: Number(knownSize) || 0 });
+  };
+  const attachmentCategory = (kind) => (
+    kind === 'video' || kind === 'videoNote' || kind === 'audio' || kind === 'voice' ? 'media'
+      : kind === 'image' ? 'images'
+        : kind === 'file' ? 'documents' : 'other'
+  );
+  const postRows = await env.DB.prepare(
+    'SELECT image FROM post_media WHERE post_id IN (SELECT id FROM posts WHERE user_id = ?)',
+  ).bind(user.id).all();
+  for (const row of postRows.results || []) note(row.image, 'images');
+  const msgRows = await env.DB.prepare(
+    `SELECT a.kind, a.key, a.thumb, a.size FROM message_attachments a
+       JOIN messages m ON m.id = a.message_id WHERE m.sender_id = ?`,
+  ).bind(user.id).all();
+  for (const row of msgRows.results || []) {
+    note(row.key, attachmentCategory(row.kind), row.size);
+    if (row.thumb) note(row.thumb, 'images');
+  }
+  const userRow2 = await env.DB.prepare('SELECT avatar FROM users WHERE id = ?').bind(user.id).first();
+  note(userRow2 && userRow2.avatar, 'images');
+  const songRows = await env.DB.prepare('SELECT audio, cover FROM songs WHERE user_id = ?').bind(user.id).all();
+  for (const row of songRows.results || []) {
+    note(row.audio, 'media');
+    note(row.cover, 'images');
+  }
+  const live = new Map();
+  const keyList = entries.map((entry) => entry.key).filter((key) => MEDIA_KEY_RE.test(key));
+  for (let i = 0; i < keyList.length; i += 50) {
+    const chunk = keyList.slice(i, i + 50);
+    const marks = chunk.map(() => '?').join(',');
+    const result = await env.DB.prepare(`SELECT key, size FROM uploads WHERE key IN (${marks})`)
+      .bind(...chunk).all();
+    for (const row of result.results || []) live.set(row.key, Number(row.size) || 0);
+  }
+  let unknownSizes = 0;
+  const largest = [];
+  for (const entry of entries) {
+    counts[entry.category] += 1;
+    const size = live.has(entry.key) ? live.get(entry.key) : entry.knownSize;
+    if (!size) unknownSizes += 1;
+    else largest.push({ key: entry.key, category: entry.category, size });
+    sizes[entry.category] += size;
+  }
+  const total = { count: 0, size: 0 };
+  for (const category of Object.keys(counts)) {
+    total.count += counts[category];
+    total.size += sizes[category];
+  }
+  largest.sort((a, b) => b.size - a.size);
+  return json(200, { counts, sizes, total, largest: largest.slice(0, 8), unknownSizes, checkedAt: Date.now() });
 }
 
 /* ------------------------------------------------------------------ */
@@ -2919,6 +3134,11 @@ async function createPost(request, env, { user }) {
   let contextMemoryAt = null;
   let contextSongId = null;
   let collaboratorNames = [];
+  // Optional duplicate-media reuse: a per-slide manifest where a string names an
+  // existing owned key to reuse and anything else means "use the next upload".
+  let reuseMedia = [];
+  // Optional per-slide SHA-256, stored so a later post can detect the duplicate.
+  let fingerprints = [];
   // Long-form article fields; empty for every note/photo/poll.
   let articleTitle = '';
   let articleBody = '';
@@ -2949,7 +3169,6 @@ async function createPost(request, env, { user }) {
     const gallery = form.getAll('images').filter((file) => file && typeof file !== 'string' && file.size > 0);
     const single = form.get('image');
     files = gallery.length ? gallery : (single && typeof single !== 'string' && single.size > 0 ? [single] : []);
-    if (!files.length) throw new HttpError(400, 'Please choose an image.');
     if (files.length > MAX_CAROUSEL_IMAGES) {
       throw new HttpError(400, `A post can hold up to ${MAX_CAROUSEL_IMAGES} photos.`);
     }
@@ -2999,6 +3218,27 @@ async function createPost(request, env, { user }) {
     contextMemoryAt = parseMemoryAt(form.get('contextMemoryAt'));
     contextSongId = await sanitizeContextSongId(env, user.id, form.get('contextSongId'));
     if (form.has('collaborators')) collaboratorNames = asList(form.get('collaborators'));
+    if (form.has('reuseMedia')) {
+      try {
+        const parsed = JSON.parse(form.get('reuseMedia'));
+        if (Array.isArray(parsed)) reuseMedia = parsed.map((value) => (typeof value === 'string' ? value : ''));
+      } catch {
+        reuseMedia = [];
+      }
+    }
+    if (form.has('fingerprints')) {
+      try {
+        const parsed = JSON.parse(form.get('fingerprints'));
+        if (Array.isArray(parsed)) fingerprints = parsed.map((value) => normalizeFingerprint(value));
+      } catch {
+        fingerprints = [];
+      }
+    }
+    let reusedOk = false;
+    for (const value of reuseMedia) {
+      if (value && (await ownedMediaKey(env, user.id, value)) && (await mediaKeyExists(env, value))) { reusedOk = true; break; }
+    }
+    if (!files.length && !reusedOk) throw new HttpError(400, 'Please choose an image.');
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -3015,9 +3255,34 @@ async function createPost(request, env, { user }) {
     throw error;
   }
 
-  const cover = keys[0] || '';
-  const coverDims = dims[0] || { width: null, height: null };
-  const coverCrop = crops[0] || '';
+  // Build the ordered slide list. A `reuseMedia` entry that names one of the
+  // viewer's own existing files reuses those bytes instead of a fresh upload, so
+  // the same picture is never stored twice. Metadata stays aligned through the
+  // slide's original index. Without a manifest this is the old files-in-order
+  // behaviour.
+  const slides = [];
+  let fileIndex = 0;
+  if (reuseMedia.length) {
+    for (let source = 0; source < reuseMedia.length; source += 1) {
+      const reuseKey = typeof reuseMedia[source] === 'string' ? reuseMedia[source] : '';
+      if (reuseKey && (await ownedMediaKey(env, user.id, reuseKey)) && (await mediaKeyExists(env, reuseKey))) {
+        slides.push({ key: reuseKey, source });
+      } else if (fileIndex < keys.length) {
+        slides.push({ key: keys[fileIndex++], source });
+      }
+    }
+    while (fileIndex < keys.length) slides.push({ key: keys[fileIndex++], source: slides.length });
+  } else {
+    for (const key of keys) slides.push({ key, source: slides.length });
+  }
+  if (!slides.length && (files.length || reuseMedia.length)) {
+    for (const key of keys) await removeUpload(env, key);
+    throw new HttpError(400, 'Please choose an image.');
+  }
+
+  const cover = slides[0] ? slides[0].key : '';
+  const coverDims = (slides[0] && dims[slides[0].source]) || { width: null, height: null };
+  const coverCrop = (slides[0] && crops[slides[0].source]) || '';
   const createdAt = Date.now();
   let postId;
   try {
@@ -3029,16 +3294,17 @@ async function createPost(request, env, { user }) {
     postId = result.meta.last_row_id;
     await syncMentions(env, 'post_mentions', 'post_id', postId, caption, user.id, { postId });
     await syncPostHashtags(env, postId, caption);
-    if (keys.length) {
-      await env.DB.batch(keys.map((key, index) => env.DB.prepare(
-        'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    if (slides.length) {
+      await env.DB.batch(slides.map((slide, position) => env.DB.prepare(
+        'INSERT INTO post_media (post_id, image, width, height, crop, position, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       ).bind(
         postId,
-        key,
-        (dims[index] && dims[index].width) || null,
-        (dims[index] && dims[index].height) || null,
-        crops[index] || '',
-        index,
+        slide.key,
+        (dims[slide.source] && dims[slide.source].width) || null,
+        (dims[slide.source] && dims[slide.source].height) || null,
+        crops[slide.source] || '',
+        position,
+        fingerprints[slide.source] || '',
         createdAt,
       )));
     }
@@ -3106,7 +3372,7 @@ async function deletePost(_request, env, { user, params }) {
   await pruneHashtags(env);
   await clearHomePin(env, id);
   const keys = new Set([row.image, ...(media.results || []).map((item) => item.image)].filter(Boolean));
-  for (const key of keys) await removeUpload(env, key);
+  await cleanupUploads(env, [...keys]);
   return json(200, { ok: true });
 }
 
@@ -3553,7 +3819,7 @@ async function updatePost(request, env, { user, params }) {
       .bind(id, replaced, width, height, imageCrop, Date.now())
       .run();
     await env.DB.prepare('UPDATE posts SET cover_media_id = NULL WHERE id = ?').bind(id).run();
-    for (const key of oldKeys) await removeUpload(env, key);
+    await cleanupUploads(env, [...oldKeys]);
   }
 
   if (metaTouched) {
@@ -4194,8 +4460,8 @@ async function sendMessage(request, env, { user, params }) {
   if (attachment) {
     await env.DB.prepare(
       `INSERT INTO message_attachments
-         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         messageId,
@@ -4208,6 +4474,7 @@ async function sendMessage(request, env, { user, params }) {
         attachment.height,
         attachment.duration,
         null,
+        attachment.fingerprint || '',
         Date.now(),
       )
       .run();
@@ -4825,11 +5092,11 @@ async function saveMessage(request, env, { user }) {
   if (attachment) {
     await env.DB.prepare(
       `INSERT INTO message_attachments
-         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       copyId, attachment.kind, attachment.key, attachment.mime, attachment.name, attachment.size,
-      attachment.width, attachment.height, attachment.duration, attachment.thumb, savedAt,
+      attachment.width, attachment.height, attachment.duration, attachment.thumb, attachment.fingerprint || '', savedAt,
     ).run();
   }
   await touchConversation(env, self.id);
@@ -5587,6 +5854,9 @@ const routes = [
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
   ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
   ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
+  ['GET', /^\/api\/me\/media\/lookup$/, true, lookupDuplicateMedia],
+  ['GET', /^\/api\/me\/media\/health$/, true, mediaHealth],
+  ['GET', /^\/api\/me\/storage$/, true, storageBreakdown],
   ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],

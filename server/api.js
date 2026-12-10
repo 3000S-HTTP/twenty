@@ -744,6 +744,7 @@ function normalizeAttachment(input) {
     width: dimension(input.width),
     height: dimension(input.height),
     duration,
+    fingerprint: normalizeFingerprint(input.fingerprint),
   };
 }
 
@@ -995,6 +996,216 @@ function removeUpload(filename) {
   } catch {
     /* already gone */
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Media tools: duplicates, health, storage                            */
+/* ------------------------------------------------------------------ */
+
+/** A stored upload key is a short, safe filename. Anything else is invalid. */
+const MEDIA_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{3,150}$/;
+
+/** True when this key is a real file on this server and safe to reuse. */
+function mediaKeyExists(key) {
+  if (!key || !MEDIA_KEY_RE.test(String(key))) return false;
+  try {
+    return statSync(join(UPLOAD_DIR, basename(String(key)))).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Size in bytes of a stored upload, or 0 when unknown/missing. */
+function mediaKeySize(key) {
+  try {
+    const stat = statSync(join(UPLOAD_DIR, basename(String(key))));
+    return stat.isFile() ? stat.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** True when this key is already referenced by something this account owns, so
+ *  it may be reused in a new post without uploading the bytes again. */
+function ownedMediaKey(userId, key) {
+  if (!key || !MEDIA_KEY_RE.test(String(key))) return false;
+  const checks = [
+    ['SELECT 1 FROM post_media WHERE image = ? AND post_id IN (SELECT id FROM posts WHERE user_id = ?) LIMIT 1', [key, userId]],
+    ['SELECT 1 FROM posts WHERE image = ? AND user_id = ? LIMIT 1', [key, userId]],
+    ['SELECT 1 FROM message_attachments WHERE key = ? AND message_id IN (SELECT id FROM messages WHERE sender_id = ?) LIMIT 1', [key, userId]],
+    ['SELECT 1 FROM songs WHERE (audio = ? OR cover = ?) AND user_id = ? LIMIT 1', [key, key, userId]],
+    ['SELECT 1 FROM users WHERE avatar = ? AND id = ? LIMIT 1', [key, userId]],
+  ];
+  for (const [sql, args] of checks) {
+    if (db.prepare(sql).get(...args)) return true;
+  }
+  return false;
+}
+
+function normalizeFingerprint(value) {
+  const text = String(value || '').trim().toLowerCase();
+  return /^[0-9a-f]{16,128}$/.test(text) ? text : '';
+}
+
+/** Offer the viewer their own previously uploaded copies of a fingerprint.
+ *  Account-scoped: only media referenced by this person's posts and messages. */
+function lookupDuplicateMedia(_req, res, { user, url }) {
+  const hash = normalizeFingerprint(url.searchParams.get('hash'));
+  const matches = [];
+  if (hash) {
+    for (const row of db.prepare(
+      `SELECT pm.id AS media_id, pm.image AS key, pm.width, pm.height, pm.created_at,
+              p.id AS post_id, p.caption
+         FROM post_media pm JOIN posts p ON p.id = pm.post_id
+        WHERE p.user_id = ? AND pm.fingerprint = ?
+        ORDER BY pm.id DESC LIMIT 8`,
+    ).all(user.id, hash)) {
+      matches.push({
+        scope: 'post', mediaId: Number(row.media_id), key: row.key,
+        postId: Number(row.post_id), label: row.caption || '',
+        width: row.width || null, height: row.height || null,
+        createdAt: row.created_at, url: `/img/${row.key}`,
+      });
+    }
+    for (const row of db.prepare(
+      `SELECT a.message_id, a.key, a.kind, a.size, a.width, a.height, a.created_at, m.conversation_id
+         FROM message_attachments a JOIN messages m ON m.id = a.message_id
+        WHERE m.sender_id = ? AND a.fingerprint = ?
+        ORDER BY a.message_id DESC LIMIT 8`,
+    ).all(user.id, hash)) {
+      matches.push({
+        scope: 'message', messageId: Number(row.message_id), key: row.key,
+        conversationId: Number(row.conversation_id), kind: row.kind,
+        size: Number(row.size) || 0, width: row.width || null, height: row.height || null,
+        createdAt: row.created_at, url: `/img/${row.key}`,
+      });
+    }
+  }
+  json(res, 200, { hash, matches });
+}
+
+/** Walk everything this account owns and report whether its bytes still exist.
+ *  Read-only: a missing file is reported, never deleted or altered. */
+function mediaHealth(_req, res, { user }) {
+  const items = [];
+  const push = (item) => {
+    const exists = mediaKeyExists(item.key);
+    const invalid = !item.key || !MEDIA_KEY_RE.test(String(item.key));
+    items.push({
+      ...item,
+      size: exists ? mediaKeySize(item.key) : (Number(item.size) || 0),
+      status: invalid ? 'invalid' : exists ? 'ok' : 'missing',
+    });
+  };
+  for (const row of db.prepare(
+    `SELECT pm.id AS media_id, pm.image AS key, pm.created_at, p.id AS post_id, p.caption
+       FROM post_media pm JOIN posts p ON p.id = pm.post_id
+      WHERE p.user_id = ? ORDER BY pm.id DESC LIMIT 2000`,
+  ).all(user.id)) {
+    push({
+      id: `post:${row.media_id}`, scope: 'post', kind: 'image', key: row.key,
+      refId: Number(row.post_id), label: row.caption || '', createdAt: row.created_at,
+    });
+  }
+  for (const row of db.prepare(
+    `SELECT a.message_id, a.key, a.thumb, a.kind, a.size, a.created_at, m.conversation_id
+       FROM message_attachments a JOIN messages m ON m.id = a.message_id
+      WHERE m.sender_id = ? ORDER BY a.message_id DESC LIMIT 2000`,
+  ).all(user.id)) {
+    push({
+      id: `msg:${row.message_id}`, scope: 'message', kind: row.kind || 'file', key: row.key,
+      refId: Number(row.conversation_id), messageId: Number(row.message_id),
+      label: '', createdAt: row.created_at,
+    });
+    if (row.thumb) {
+      push({
+        id: `msgthumb:${row.message_id}`, scope: 'message-thumb', kind: 'image',
+        key: row.thumb, refId: Number(row.conversation_id), messageId: Number(row.message_id),
+        label: '', createdAt: row.created_at, size: row.size || 0,
+      });
+    }
+  }
+  for (const row of db.prepare(
+    'SELECT id, title, audio, cover, created_at FROM songs WHERE user_id = ? ORDER BY id DESC LIMIT 500',
+  ).all(user.id)) {
+    push({
+      id: `song:${row.id}:audio`, scope: 'song', kind: 'audio', key: row.audio,
+      refId: Number(row.id), label: row.title || '', createdAt: row.created_at,
+    });
+    if (row.cover) {
+      push({
+        id: `song:${row.id}:cover`, scope: 'song-cover', kind: 'image', key: row.cover,
+        refId: Number(row.id), label: row.title || '', createdAt: row.created_at,
+      });
+    }
+  }
+  const summary = { total: items.length, ok: 0, missing: 0, invalid: 0 };
+  for (const item of items) summary[item.status] += 1;
+  json(res, 200, { checkedAt: now(), summary, items });
+}
+
+/** A read-only breakdown of the account's own media by rough category. Shared
+ *  keys are counted once, and no storage quota is invented. */
+function storageBreakdown(_req, res, { user }) {
+  const seen = new Map(); // key -> category, so a reused file is counted once
+  const counts = { images: 0, media: 0, documents: 0, other: 0 };
+  const sizes = { images: 0, media: 0, documents: 0, other: 0 };
+  const largest = [];
+  let missingSize = 0;
+
+  const add = (key, category, knownSize) => {
+    if (!key || seen.has(String(key))) return;
+    seen.set(String(key), category);
+    counts[category] += 1;
+    const size = mediaKeySize(key) || Number(knownSize) || 0;
+    if (!size) missingSize += 1;
+    else largest.push({ key: String(key), category, size });
+    sizes[category] += size;
+  };
+  const attachmentCategory = (kind) => (
+    kind === 'video' || kind === 'videoNote' || kind === 'audio' || kind === 'voice' ? 'media'
+      : kind === 'image' ? 'images'
+        : kind === 'file' ? 'documents' : 'other'
+  );
+
+  for (const row of db.prepare(
+    'SELECT image FROM post_media WHERE post_id IN (SELECT id FROM posts WHERE user_id = ?)',
+  ).all(user.id)) add(row.image, 'images');
+
+  for (const row of db.prepare(
+    `SELECT a.kind, a.key, a.thumb, a.size FROM message_attachments a
+       JOIN messages m ON m.id = a.message_id WHERE m.sender_id = ?`,
+  ).all(user.id)) {
+    add(row.key, attachmentCategory(row.kind), row.size);
+    if (row.thumb) add(row.thumb, 'images');
+  }
+
+  for (const row of db.prepare(
+    'SELECT avatar FROM users WHERE id = ?',
+  ).all(user.id)) add(row.avatar, 'images');
+
+  for (const row of db.prepare(
+    'SELECT audio, cover FROM songs WHERE user_id = ?',
+  ).all(user.id)) {
+    add(row.audio, 'media');
+    add(row.cover, 'images');
+  }
+
+  const total = { count: 0, size: 0 };
+  for (const category of Object.keys(counts)) {
+    total.count += counts[category];
+    total.size += sizes[category];
+  }
+  largest.sort((a, b) => b.size - a.size);
+  json(res, 200, {
+    counts, sizes, total,
+    // The biggest own files, so a large item can be inspected in one place.
+    largest: largest.slice(0, 8),
+    // Sizes we could not read (a missing or legacy file) are excluded rather
+    // than guessed, so the number is always a floor, never an invention.
+    unknownSizes: missingSize,
+    checkedAt: now(),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1321,15 +1532,18 @@ async function updateProfile(req, res, { user }) {
 
   let avatar = user.avatar;
   let avatarCrop = user.avatar_crop || '';
+  // The previous picture is only released after the row is updated, so a key
+  // still used by a post the person reused it in is never removed.
+  let releasedAvatar = null;
   const avatarFile = files.find((f) => f.name === 'avatar');
   if (avatarFile && avatarFile.data.length) {
     const saved = saveUpload(avatarFile, 'av', MAX_AVATAR_BYTES);
-    if (user.avatar) removeUpload(user.avatar);
+    releasedAvatar = user.avatar || null;
     avatar = saved;
     // A brand-new picture starts with a fresh crop unless one is supplied.
     avatarCrop = '';
   } else if (String(fields.removeAvatar) === 'true') {
-    if (user.avatar) removeUpload(user.avatar);
+    releasedAvatar = user.avatar || null;
     avatar = null;
     avatarCrop = '';
   }
@@ -1344,6 +1558,7 @@ async function updateProfile(req, res, { user }) {
     avatarCrop,
     user.id,
   );
+  if (releasedAvatar) cleanupUploads([releasedAvatar]);
   json(res, 200, { user: publicUser(userRow(user.id), user.id) });
 }
 
@@ -2741,6 +2956,11 @@ async function createPost(req, res, { user }) {
   let contextMemoryAt = null;
   let contextSongId = null;
   let collaboratorNames = [];
+  // Optional duplicate-media reuse: a per-slide manifest where a string names an
+  // existing owned key to reuse and anything else means "use the next upload".
+  let reuseMedia = [];
+  // Optional per-slide SHA-256, stored so a later post can detect the duplicate.
+  let fingerprints = [];
   // Long-form article fields; empty for every note/photo/poll.
   let articleTitle = '';
   let articleBody = '';
@@ -2772,7 +2992,6 @@ async function createPost(req, res, { user }) {
     const gallery = parsed.files.filter((file) => file.name === 'images' && file.data && file.data.length);
     const single = parsed.files.filter((file) => file.name === 'image' && file.data && file.data.length);
     files = gallery.length ? gallery : single;
-    if (!files.length) throw new HttpError(400, 'Please choose an image.');
     if (files.length > MAX_CAROUSEL_IMAGES) {
       throw new HttpError(400, `A post can hold up to ${MAX_CAROUSEL_IMAGES} photos.`);
     }
@@ -2818,6 +3037,25 @@ async function createPost(req, res, { user }) {
     contextMemoryAt = parseMemoryAt(parsed.fields.contextMemoryAt);
     contextSongId = sanitizeContextSongId(user.id, parsed.fields.contextSongId);
     if (parsed.fields.collaborators) collaboratorNames = asList(parsed.fields.collaborators);
+    if (parsed.fields.reuseMedia) {
+      try {
+        const list = JSON.parse(parsed.fields.reuseMedia);
+        if (Array.isArray(list)) reuseMedia = list.map((value) => (typeof value === 'string' ? value : ''));
+      } catch {
+        reuseMedia = [];
+      }
+    }
+    if (parsed.fields.fingerprints) {
+      try {
+        const list = JSON.parse(parsed.fields.fingerprints);
+        if (Array.isArray(list)) fingerprints = list.map(normalizeFingerprint);
+      } catch {
+        fingerprints = [];
+      }
+    }
+    if (!files.length && !reuseMedia.some((value) => value && ownedMediaKey(user.id, value) && mediaKeyExists(value))) {
+      throw new HttpError(400, 'Please choose an image.');
+    }
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -2830,9 +3068,36 @@ async function createPost(req, res, { user }) {
     throw error;
   }
 
-  const cover = keys[0] || '';
-  const coverDims = dims[0] || { width: null, height: null };
-  const coverCrop = crops[0] || '';
+  // Build the ordered slide list. A `reuseMedia` entry that names one of the
+  // viewer's own existing files reuses those bytes instead of a fresh upload, so
+  // the same picture is never stored twice. Metadata stays aligned through the
+  // slide's original index. Without a manifest this is the old files-in-order
+  // behaviour.
+  const slides = [];
+  let fileIndex = 0;
+  if (reuseMedia.length) {
+    reuseMedia.forEach((entry, source) => {
+      const reuseKey = typeof entry === 'string' ? entry : '';
+      if (reuseKey && ownedMediaKey(user.id, reuseKey) && mediaKeyExists(reuseKey)) {
+        slides.push({ key: reuseKey, source });
+      } else if (fileIndex < keys.length) {
+        slides.push({ key: keys[fileIndex++], source });
+      }
+    });
+    while (fileIndex < keys.length) slides.push({ key: keys[fileIndex++], source: slides.length });
+  } else {
+    for (const key of keys) slides.push({ key, source: slides.length });
+  }
+  // A text note, article or poll legitimately has no slides. Only a request that
+  // actually carried media must end up with at least one.
+  if (!slides.length && (files.length || reuseMedia.length)) {
+    for (const key of keys) removeUpload(key);
+    throw new HttpError(400, 'Please choose an image.');
+  }
+
+  const cover = slides[0] ? slides[0].key : '';
+  const coverDims = (slides[0] && dims[slides[0].source]) || { width: null, height: null };
+  const coverCrop = (slides[0] && crops[slides[0].source]) || '';
   const createdAt = now();
   let id;
   try {
@@ -2843,17 +3108,19 @@ async function createPost(req, res, { user }) {
     syncMentions('post_mentions', 'post_id', id, caption, user.id, { postId: id });
     syncPostHashtags(id, caption);
     const insertMedia = db.prepare(
-      'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO post_media (post_id, image, width, height, crop, position, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
     const mediaIds = [];
-    keys.forEach((key, index) => {
+    slides.forEach((slide, position) => {
+      const source = slide.source;
       const inserted = insertMedia.run(
         id,
-        key,
-        (dims[index] && dims[index].width) || null,
-        (dims[index] && dims[index].height) || null,
-        crops[index] || '',
-        index,
+        slide.key,
+        (dims[source] && dims[source].width) || null,
+        (dims[source] && dims[source].height) || null,
+        crops[source] || '',
+        position,
+        fingerprints[source] || '',
         createdAt,
       );
       mediaIds.push(Number(inserted.lastInsertRowid));
@@ -2900,7 +3167,7 @@ function deletePost(req, res, { user, params }) {
   pruneHashtags();
   clearHomePin(id);
   const keys = new Set([row.image, ...media.map((item) => item.image)].filter(Boolean));
-  for (const key of keys) removeUpload(key);
+  cleanupUploads([...keys]);
   json(res, 200, { ok: true });
 }
 
@@ -3344,7 +3611,7 @@ async function updatePost(req, res, { user, params }) {
       'INSERT INTO post_media (post_id, image, width, height, crop, position, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
     ).run(id, replaced, width, height, imageCrop, now());
     db.prepare('UPDATE posts SET cover_media_id = NULL WHERE id = ?').run(id);
-    for (const key of oldKeys) removeUpload(key);
+    cleanupUploads([...oldKeys]);
   }
 
   if (metaTouched) {
@@ -3939,8 +4206,8 @@ async function sendMessage(req, res, { user, params }) {
   if (attachment) {
     db.prepare(
       `INSERT INTO message_attachments
-         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       messageId,
       attachment.kind,
@@ -3952,6 +4219,7 @@ async function sendMessage(req, res, { user, params }) {
       attachment.height,
       attachment.duration,
       null,
+      attachment.fingerprint || '',
       now(),
     );
     attachmentRow = db.prepare('SELECT * FROM message_attachments WHERE message_id = ?').get(messageId);
@@ -4658,11 +4926,11 @@ async function saveMessage(req, res, { user }) {
   if (attachment) {
     db.prepare(
       `INSERT INTO message_attachments
-         (message_id, kind, key, mime, name, size, width, height, duration, thumb, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (message_id, kind, key, mime, name, size, width, height, duration, thumb, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       copyId, attachment.kind, attachment.key, attachment.mime, attachment.name, attachment.size,
-      attachment.width, attachment.height, attachment.duration, attachment.thumb, savedAt,
+      attachment.width, attachment.height, attachment.duration, attachment.thumb, attachment.fingerprint || '', savedAt,
     );
   }
   touchConversation(self.id);
@@ -5349,6 +5617,9 @@ const routes = [
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
   ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
   ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
+  ['GET', /^\/api\/me\/media\/lookup$/, true, lookupDuplicateMedia],
+  ['GET', /^\/api\/me\/media\/health$/, true, mediaHealth],
+  ['GET', /^\/api\/me\/storage$/, true, storageBreakdown],
   ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],

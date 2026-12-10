@@ -10,6 +10,7 @@ import {
   CompressionError, VoiceRecorder, VideoRecorder, audioPlayer, videoPlayer, imageThumb, fileCard,
   formatDuration,
 } from '../media.js';
+import { sha256Hex, resolveDuplicate } from '../media-tools.js';
 
 /** The direct-message reaction set. This is intentionally separate from post
  *  likes, and never includes the retired "smile". */
@@ -1299,12 +1300,19 @@ export async function renderMessages(mount, { id } = {}) {
       return t('messages.compressionFailed');
     }
 
-    async function sendPrepared(prepared, { caption, signal, onProgress }) {
-      const uploaded = await uploadBlob(
-        prepared.blob,
-        { kind: prepared.kind, name: prepared.name },
-        { onProgress, signal },
-      );
+    async function sendPrepared(prepared, { caption, signal, onProgress, reuseKey }) {
+      let uploaded;
+      if (reuseKey) {
+        // Reuse an already-stored copy owned by this account: no second upload,
+        // no extra bytes. The server re-derives the real size and type.
+        uploaded = { key: reuseKey, mime: prepared.blob.type || '', size: prepared.blob.size };
+      } else {
+        uploaded = await uploadBlob(
+          prepared.blob,
+          { kind: prepared.kind, name: prepared.name },
+          { onProgress, signal },
+        );
+      }
       const { message } = await api.sendMessage(targetId, {
         body: caption || '',
         replyTo: repliedTo ? repliedTo.id : undefined,
@@ -1436,10 +1444,21 @@ export async function renderMessages(mount, { id } = {}) {
           try {
             if (!prepared) prepared = await prepareAttachment(file, { compress: false });
             if (prepared.blob.size > MAX_ATTACHMENT_BYTES) throw new CompressionError('needsCompression');
+            // Offer to reuse a copy this account already stored for an identical
+            // file, before spending bandwidth on a fresh upload.
+            let reuseKey = '';
+            const hash = await sha256Hex(prepared.blob);
+            if (/^[0-9a-f]{64}$/.test(hash)) {
+              const decision = await resolveDuplicate(hash);
+              if (decision.action === 'cancel') { status.textContent = ''; return; }
+              if (decision.action === 'reuse' && decision.key) reuseKey = decision.key;
+            }
+            status.textContent = reuseKey ? t('dup.useExisting') : t('messages.uploading');
             await sendPrepared(prepared, {
               caption: caption.value.trim(),
               signal: controller.signal,
               onProgress: (ratio) => showProgress(ratio),
+              reuseKey,
             });
             close();
             toast(t('messages.attachmentSent'), 'success');

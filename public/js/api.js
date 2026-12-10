@@ -176,6 +176,10 @@ export const api = {
   notificationCategories: () => request('GET', '/api/me/notification-categories'),
   setNotificationCategories: (categories) => request('PUT', '/api/me/notification-categories', { categories }),
 
+  lookupMedia: (hash) => request('GET', `/api/me/media/lookup${qs({ hash })}`),
+  mediaHealth: () => request('GET', '/api/me/media/health'),
+  storage: () => request('GET', '/api/me/storage'),
+
   feed: ({ before, limit, mode, reposts, order, hashtag } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),

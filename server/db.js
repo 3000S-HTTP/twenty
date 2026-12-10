@@ -83,14 +83,17 @@ CREATE TABLE IF NOT EXISTS posts (
 );
 
 CREATE TABLE IF NOT EXISTS post_media (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-  image      TEXT NOT NULL,
-  width      INTEGER,
-  height     INTEGER,
-  crop       TEXT NOT NULL DEFAULT '',
-  position   INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  image       TEXT NOT NULL,
+  width       INTEGER,
+  height      INTEGER,
+  crop        TEXT NOT NULL DEFAULT '',
+  position    INTEGER NOT NULL DEFAULT 0,
+  -- Optional SHA-256 of the stored bytes, used only to offer duplicate media
+  -- reuse. Legacy rows keep '' and are simply never reported as duplicates.
+  fingerprint TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS profile_order (
@@ -203,6 +206,9 @@ CREATE TABLE IF NOT EXISTS message_attachments (
   height     INTEGER,
   duration   INTEGER,
   thumb      TEXT,
+  -- Optional SHA-256 of the stored bytes for duplicate detection; '' on
+  -- legacy rows, which are never treated as duplicates.
+  fingerprint TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -616,6 +622,18 @@ const postMediaColumns = db.prepare('PRAGMA table_info(post_media)').all();
 if (!postMediaColumns.some((column) => column.name === 'crop')) {
   db.exec("ALTER TABLE post_media ADD COLUMN crop TEXT NOT NULL DEFAULT ''");
 }
+// Optional per-slide SHA-256 for the duplicate-media helper. Legacy rows keep
+// '' and are never treated as duplicates.
+if (!postMediaColumns.some((column) => column.name === 'fingerprint')) {
+  db.exec("ALTER TABLE post_media ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''");
+}
+const attachmentColumns = db.prepare('PRAGMA table_info(message_attachments)').all();
+if (!attachmentColumns.some((column) => column.name === 'fingerprint')) {
+  db.exec("ALTER TABLE message_attachments ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''");
+}
+// Indexes used by the duplicate-media and media-health lookups (safe twice).
+db.exec('CREATE INDEX IF NOT EXISTS idx_post_media_fingerprint ON post_media(fingerprint)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_message_attachments_fingerprint ON message_attachments(fingerprint)');
 
 // Optional performer credit for a profile song.
 const songColumns = db.prepare('PRAGMA table_info(songs)').all();

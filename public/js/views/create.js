@@ -8,6 +8,7 @@ import { applyCrop } from '../crop.js';
 import { buildPollComposer } from '../poll.js';
 import { openMultiUserPicker } from '../components.js';
 import { createUploadManager } from '../upload-manager.js';
+import { resolveDuplicate } from '../media-tools.js';
 import { hashtagSuggest } from '../hashtag-suggest.js';
 import { formatBytes } from '../media.js';
 import { articleToolbar } from '../article.js';
@@ -67,6 +68,14 @@ export async function renderCreate(mount) {
       if (uploadController) uploadController.abort();
     },
     onRetry: () => submitPhotos(),
+    onMove: (id, delta) => moveSelected(id, delta),
+    onRemove: (id) => removeSelected(id),
+    onClear: () => {
+      if (uploading) return;
+      clearSelection();
+      uploadQueue.hide();
+      paint();
+    },
   });
 
   /* ---- photo mode ---- */
@@ -364,6 +373,7 @@ export async function renderCreate(mount) {
 
   function paintPhoto() {
     if (!selected.length) {
+      uploadQueue.hide();
       photoShareBtn.disabled = true;
       stage.append(
         drop,
@@ -375,6 +385,8 @@ export async function renderCreate(mount) {
 
     if (!selected.some((item) => item.key === coverKey)) coverKey = selected[0].key;
     const coverIndex = selected.findIndex((item) => item.key === coverKey);
+
+    if (!uploading) syncQueue();
 
     const editor = el('div', { class: 'media-editor' });
     selected.forEach((item, index) => editor.appendChild(mediaThumb(item, index)));
@@ -590,6 +602,15 @@ export async function renderCreate(mount) {
           toast(t('create.duplicate'), 'error');
           continue;
         }
+        // Offer to reuse a copy this account already stored: identical bytes,
+        // no second upload. Declining (or no match) falls through to a normal
+        // upload, so this can only ever save space, never block a post.
+        let reuseKey = '';
+        if (/^[0-9a-f]{64}$/.test(hash)) {
+          const decision = await resolveDuplicate(hash);
+          if (decision.action === 'cancel') continue;
+          if (decision.action === 'reuse' && decision.key) reuseKey = decision.key;
+        }
         selected.push({
           ...optimized,
           name: file.name,
@@ -597,6 +618,7 @@ export async function renderCreate(mount) {
           originalSize: file.size,
           compressed: optimized.blob.size < file.size,
           hash,
+          reuseKey,
           key,
           url: URL.createObjectURL(optimized.blob),
           crop: null,
@@ -629,13 +651,62 @@ export async function renderCreate(mount) {
     }
   }
 
+  function queueItemFor(item) {
+    return {
+      id: item.key,
+      name: item.name,
+      size: item.size,
+      kind: 'image',
+      destinationKey: 'upload.destinationPost',
+      note: item.reuseKey
+        ? t('dup.useExisting')
+        : item.compressed && item.originalSize
+          ? t('upload.compressedFrom', { from: formatBytes(item.originalSize), to: formatBytes(item.size) })
+          : t('upload.originalSize', { size: formatBytes(item.size) }),
+    };
+  }
+
+  function syncQueue() {
+    uploadQueue.setItems(selected.map(queueItemFor));
+    if (selected.length) uploadQueue.show();
+    else uploadQueue.hide();
+  }
+
+  function moveSelected(id, delta) {
+    if (uploading) return;
+    const from = selected.findIndex((item) => item.key === id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= selected.length) return;
+    const [moved] = selected.splice(from, 1);
+    selected.splice(to, 0, moved);
+    paint();
+  }
+
+  function removeSelected(id) {
+    if (uploading) return;
+    const index = selected.findIndex((item) => item.key === id);
+    if (index < 0) return;
+    revoke(selected[index]);
+    selected.splice(index, 1);
+    if (coverKey === id) coverKey = null;
+    paint();
+  }
+
   function buildPhotoForm() {
     const form = new FormData();
-    if (selected.length === 1) {
+    const reuse = selected.map((item) => item.reuseKey || '');
+    const anyReuse = reuse.some(Boolean);
+    const toUpload = selected.filter((item) => !item.reuseKey);
+    if (selected.length === 1 && !selected[0].reuseKey) {
       form.append('image', selected[0].blob, uploadName(selected[0]));
     } else {
-      for (const item of selected) form.append('images', item.blob, uploadName(item));
+      for (const item of toUpload) form.append('images', item.blob, uploadName(item));
     }
+    // One fingerprint per slide, so the server can recognise this exact file
+    // next time; and, when a slide reuses an existing copy, the manifest the
+    // server reads to point at it instead of a fresh upload.
+    if (anyReuse) form.append('reuseMedia', JSON.stringify(reuse));
+    form.append('fingerprints', JSON.stringify(selected.map((item) => item.hash || '')));
     form.append('caption', caption.value);
     form.append('previewDisabled', String(previewDisabled));
     form.append('dims', JSON.stringify(selected.map((item) => ({
@@ -662,14 +733,7 @@ export async function renderCreate(mount) {
     if (!selected.length || uploading) return;
     uploading = true;
     errorBox.replaceChildren();
-    uploadQueue.setItems(selected.map((item) => ({
-      id: item.key,
-      name: item.name,
-      size: item.size,
-      note: item.compressed && item.originalSize
-        ? t('upload.compressedFrom', { from: formatBytes(item.originalSize), to: formatBytes(item.size) })
-        : t('upload.originalSize', { size: formatBytes(item.size) }),
-    })));
+    uploadQueue.setItems(selected.map(queueItemFor));
     uploadQueue.show();
     uploadQueue.start();
     clear(photoShareBtn);
