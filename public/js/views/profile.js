@@ -10,6 +10,7 @@ import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { compressAudio, probeMedia, formatBytes, CompressionError } from '../media.js';
 import { applyCrop } from '../crop.js';
 import { t, formatNumber } from '../i18n.js';
+import { openReportDialog } from '../report-center.js';
 
 /* Songs may be up to 5 MB; the hosted backend splits larger clips into parts. */
 const MAX_AUDIO_BYTES = 5_000_000;
@@ -417,6 +418,16 @@ export async function renderProfile(mount, { username }) {
               }
             },
           }, icon(muted ? 'volume' : 'volumeOff', 'sm'), el('span', { text: muted ? t('mute.unmute') : t('mute.action') })));
+          sheet.appendChild(el('button', {
+            class: 'sheet-item danger', type: 'button',
+            onClick: () => {
+              close();
+              openReportDialog({
+                targetType: 'user', targetId: user.id,
+                label: user.displayName || user.username,
+              });
+            },
+          }, icon('flag', 'sm'), el('span', { text: t('report.thisUser') })));
           box.appendChild(sheet);
         });
       });

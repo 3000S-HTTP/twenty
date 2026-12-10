@@ -11,6 +11,8 @@ import { openEditProfile } from '../components.js';
 import { openVersionHistory } from '../release-history.js';
 import { APP_VERSION, openWhatsNew } from '../whats-new.js';
 import { openMediaHealth, openStorageBreakdown } from '../media-tools.js';
+import { openMyReports, openReportQueue } from '../report-center.js';
+import { openNetworkDiagnostics, openAppHealth } from '../diagnostics.js';
 
 function card(iconName, title, children) {
   return el('section', { class: 'frame settings-card' },
@@ -362,6 +364,30 @@ export function renderSettings(mount) {
         el('p', { class: 'hint', text: t('settings.dataHint') }),
         toolRow('image', 'settings.mediaHealth', 'settings.mediaHealthHint', 'settings.mediaHealthOpen', openMediaHealth),
         toolRow('music', 'settings.storage', 'settings.storageHint', 'settings.storageOpen', openStorageBreakdown),
+      ]));
+    }
+
+    /* ---- diagnostics, reports and creator tools ---- */
+    {
+      const toolRow = (iconName, labelKey, hintKey, openKey, onClick) => el('div', { class: 'settings-row media-tool-row' },
+        el('div', { class: 'media-tool-copy' },
+          el('span', { class: 'settings-label', text: t(labelKey) }),
+          el('span', { class: 'hint', text: t(hintKey) }),
+        ),
+        el('span', { class: 'spacer' }),
+        el('button', { class: 'btn sm', type: 'button', onClick }, icon(iconName, 'sm'), t(openKey)),
+      );
+      const rows = [
+        toolRow('activity', 'settings.diag', 'settings.diagHint', 'settings.diagOpen', openNetworkDiagnostics),
+        toolRow('flag', 'settings.reports', 'settings.reportsHint', 'settings.reportsOpen', openMyReports),
+      ];
+      if (state.user?.canPinHome) {
+        rows.push(toolRow('shield', 'settings.reportQueue', 'settings.reportQueueHint', 'settings.reportQueueOpen', openReportQueue));
+        rows.push(toolRow('server', 'settings.appHealth', 'settings.appHealthHint', 'settings.appHealthOpen', openAppHealth));
+      }
+      body.appendChild(card('shield', 'settings.tools', [
+        el('p', { class: 'hint', text: t('settings.toolsHint') }),
+        ...rows,
       ]));
     }
 

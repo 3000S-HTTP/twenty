@@ -8,6 +8,7 @@ import { openMultiUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
 import { renderRichText } from '../rich.js';
 import { REACTIONS } from '../reactions.js';
+import { openReportDialog } from '../report-center.js';
 
 export async function renderPost(mount, { id }) {
   const wrap = el('div', { class: 'container' });
@@ -351,6 +352,13 @@ export async function renderPost(mount, { id }) {
           }
         },
       }, t('action.delete')) : null,
+      state.user && comment.author.id !== state.user.id ? el('button', {
+        class: 'rm', type: 'button',
+        onClick: () => openReportDialog({
+          targetType: 'comment', targetId: comment.id,
+          label: typeof comment.body === 'string' ? comment.body.trim().slice(0, 100) : '',
+        }),
+      }, icon('flag', 'sm'), t('report.title')) : null,
     ));
     bubble.appendChild(actions);
 

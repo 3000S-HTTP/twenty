@@ -39,3 +39,11 @@ export function broadcast(event, data, { except } = {}) {
     for (const res of set) write(res, event, data);
   }
 }
+
+/** How many live SSE streams are open right now (across every user). Used only
+ *  by the creator's read-only app-health panel. */
+export function clientCount() {
+  let total = 0;
+  for (const set of clients.values()) total += set.size;
+  return total;
+}

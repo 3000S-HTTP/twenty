@@ -180,6 +180,13 @@ export const api = {
   mediaHealth: () => request('GET', '/api/me/media/health'),
   storage: () => request('GET', '/api/me/storage'),
 
+  health: () => request('GET', '/api/health'),
+  myReports: () => request('GET', '/api/me/reports'),
+  createReport: (data) => request('POST', '/api/reports', data),
+  reports: (status) => request('GET', `/api/reports${qs({ status })}`),
+  updateReport: (id, data) => request('PATCH', `/api/reports/${Number(id)}`, data),
+  appHealth: () => request('GET', '/api/app/health'),
+
   feed: ({ before, limit, mode, reposts, order, hashtag } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),

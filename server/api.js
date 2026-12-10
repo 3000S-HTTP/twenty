@@ -1,5 +1,5 @@
 import { join, basename } from 'node:path';
-import { writeFileSync, readFileSync, unlinkSync, statSync } from 'node:fs';
+import { writeFileSync, readFileSync, unlinkSync, statSync, readdirSync } from 'node:fs';
 import { buildZip, collectExport } from '../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../shared/hashtags.js';
 import {
@@ -1205,6 +1205,183 @@ function storageBreakdown(_req, res, { user }) {
     // than guessed, so the number is always a floor, never an invention.
     unknownSizes: missingSize,
     checkedAt: now(),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Report Center + diagnostics                                         */
+/* ------------------------------------------------------------------ */
+
+const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user']);
+const REPORT_REASONS = new Set(['spam', 'harassment', 'hate', 'violence', 'sexual', 'selfharm', 'misinformation', 'other']);
+const REPORT_STATUSES = new Set(['open', 'reviewing', 'resolved', 'dismissed']);
+
+/** Resolve a (type, id) report target to a small, safe preview. The preview is
+ *  derived at read time, so a later-deleted target never breaks the history. */
+function reportPreview(type, id) {
+  if (type === 'post') {
+    const row = db.prepare('SELECT id, user_id, caption FROM posts WHERE id = ?').get(id);
+    return row
+      ? { exists: true, ownerId: row.user_id, label: (row.caption || 'Photo post').slice(0, 140), href: `/p/${row.id}` }
+      : { exists: false };
+  }
+  if (type === 'comment') {
+    const row = db.prepare('SELECT id, user_id, body, post_id FROM comments WHERE id = ?').get(id);
+    return row
+      ? { exists: true, ownerId: row.user_id, label: (row.body || 'Comment').slice(0, 140), href: `/p/${row.post_id}` }
+      : { exists: false };
+  }
+  if (type === 'message') {
+    const row = db.prepare('SELECT id, sender_id, body, conversation_id FROM messages WHERE id = ?').get(id);
+    return row
+      ? {
+        exists: true, ownerId: row.sender_id, label: (row.body || 'Message').slice(0, 140),
+        href: `/messages/${row.conversation_id}`, conversationId: row.conversation_id,
+      }
+      : { exists: false };
+  }
+  if (type === 'user') {
+    const row = db.prepare('SELECT id, username, display_name, deleted_at FROM users WHERE id = ?').get(id);
+    return row && !row.deleted_at
+      ? { exists: true, ownerId: row.id, label: row.display_name || row.username, href: `/u/${row.username}` }
+      : { exists: false };
+  }
+  return { exists: false };
+}
+
+function reportView(row, withReporter) {
+  const target = reportPreview(row.target_type, row.target_id);
+  const view = {
+    id: Number(row.id),
+    targetType: row.target_type,
+    targetId: Number(row.target_id),
+    reason: row.reason,
+    note: row.note,
+    status: row.status,
+    resolution: row.resolution,
+    available: target.exists,
+    target: target.exists ? { label: target.label, href: target.href } : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (withReporter) {
+    const reporter = userRow(row.reporter_id);
+    view.reporter = reporter ? reporter.username : null;
+    view.reporterName = reporter ? reporter.display_name : null;
+  }
+  return view;
+}
+
+async function createReport(req, res, { user }) {
+  rateLimit(req, 'report', 30, 60 * 60 * 1000);
+  const body = await readJson(req);
+  const targetType = String(body.targetType || '');
+  const targetId = toStringId(body.targetId);
+  const reason = String(body.reason || '');
+  const note = clampText(body.note, 500);
+  if (!REPORT_TARGETS.has(targetType) || !targetId) throw new HttpError(400, 'Choose something to report.');
+  if (!REPORT_REASONS.has(reason)) throw new HttpError(400, 'Choose a reason for the report.');
+  const target = reportPreview(targetType, targetId);
+  if (!target.exists) throw new HttpError(404, 'That content is no longer available.');
+  if (target.ownerId === user.id) throw new HttpError(400, 'You cannot report your own content.');
+  if (targetType === 'message') {
+    const conv = db.prepare('SELECT user_a, user_b FROM conversations WHERE id = ?').get(target.conversationId);
+    if (!conv || (conv.user_a !== user.id && conv.user_b !== user.id)) {
+      throw new HttpError(403, 'You cannot report that message.');
+    }
+  }
+  const existing = db.prepare(
+    "SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ? AND status IN ('open', 'reviewing') LIMIT 1",
+  ).get(user.id, targetType, targetId);
+  if (existing) {
+    const row = db.prepare('SELECT * FROM reports WHERE id = ?').get(existing.id);
+    return json(res, 200, { report: reportView(row, false), duplicate: true });
+  }
+  const stamp = now();
+  const result = db.prepare(
+    "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
+  ).run(user.id, targetType, targetId, reason, note, stamp, stamp);
+  json(res, 201, { report: reportView(db.prepare('SELECT * FROM reports WHERE id = ?').get(Number(result.lastInsertRowid)), false) });
+}
+
+function myReports(_req, res, { user }) {
+  const rows = db.prepare('SELECT * FROM reports WHERE reporter_id = ? ORDER BY id DESC LIMIT 200').all(user.id);
+  const open = rows.filter((row) => row.status === 'open' || row.status === 'reviewing').length;
+  json(res, 200, { reports: rows.map((row) => reportView(row, false)), open });
+}
+
+function listReports(_req, res, { user, url }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can review reports.');
+  const status = String(url.searchParams.get('status') || '');
+  const rows = REPORT_STATUSES.has(status)
+    ? db.prepare('SELECT * FROM reports WHERE status = ? ORDER BY id DESC LIMIT 300').all(status)
+    : db.prepare("SELECT * FROM reports ORDER BY (status = 'open') DESC, id DESC LIMIT 300").all();
+  const counts = {};
+  for (const id of REPORT_STATUSES) {
+    const row = db.prepare('SELECT COUNT(*) AS n FROM reports WHERE status = ?').get(id);
+    counts[id] = Number(row.n) || 0;
+  }
+  json(res, 200, { reports: rows.map((row) => reportView(row, true)), counts });
+}
+
+async function updateReport(req, res, { user, params }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can review reports.');
+  const id = toStringId(params.id);
+  const row = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
+  if (!row) throw new HttpError(404, 'That report is gone.');
+  const body = await readJson(req);
+  const status = String(body.status || '');
+  if (!REPORT_STATUSES.has(status)) throw new HttpError(400, 'Unknown report status.');
+  const resolution = clampText(body.resolution, 500);
+  db.prepare('UPDATE reports SET status = ?, resolution = ?, handled_by = ?, updated_at = ? WHERE id = ?')
+    .run(status, resolution, user.id, now(), id);
+  json(res, 200, { report: reportView(db.prepare('SELECT * FROM reports WHERE id = ?').get(id), true) });
+}
+
+/** Minimal public probe for the in-app Network Diagnostics tool. Exposes no
+ *  account, content or schema data — only that the API answered. */
+function publicHealth(_req, res) {
+  json(res, 200, { ok: true, time: now(), uptime: Math.round(process.uptime()) });
+}
+
+/** Creator-only aggregate app health. Counts and totals only. */
+function appHealth(_req, res, { user }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can view app health.');
+  const count = (sql) => Number((db.prepare(sql).get() || {}).n) || 0;
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const name of readdirSync(UPLOAD_DIR)) {
+      try {
+        const stat = statSync(join(UPLOAD_DIR, name));
+        if (stat.isFile()) { files += 1; bytes += stat.size; }
+      } catch { /* skip unreadable entry */ }
+    }
+  } catch { /* upload dir may not exist yet */ }
+  // Bounded missing-media scan: report how many of the sampled references have
+  // no file. This never deletes anything and never walks unbounded history.
+  let missing = 0;
+  const sample = [];
+  for (const row of db.prepare('SELECT image FROM post_media ORDER BY id DESC LIMIT 2000').all()) sample.push(row.image);
+  for (const row of db.prepare('SELECT key FROM message_attachments ORDER BY message_id DESC LIMIT 2000').all()) sample.push(row.key);
+  for (const key of sample) if (key && !mediaKeyExists(key)) missing += 1;
+  const counts = {
+    users: count('SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL'),
+    posts: count('SELECT COUNT(*) AS n FROM posts'),
+    comments: count('SELECT COUNT(*) AS n FROM comments'),
+    messages: count('SELECT COUNT(*) AS n FROM messages'),
+    notifications: count('SELECT COUNT(*) AS n FROM notifications'),
+    openReports: count("SELECT COUNT(*) AS n FROM reports WHERE status IN ('open', 'reviewing')"),
+    uploads: files,
+  };
+  json(res, 200, {
+    ok: true,
+    checkedAt: now(),
+    uptime: Math.round(process.uptime()),
+    counts,
+    storage: { files, bytes },
+    media: { sampled: sample.length, missing },
+    realtime: sse.clientCount ? sse.clientCount() : undefined,
   });
 }
 
@@ -5620,6 +5797,12 @@ const routes = [
   ['GET', /^\/api\/me\/media\/lookup$/, true, lookupDuplicateMedia],
   ['GET', /^\/api\/me\/media\/health$/, true, mediaHealth],
   ['GET', /^\/api\/me\/storage$/, true, storageBreakdown],
+  ['GET', /^\/api\/health$/, false, publicHealth],
+  ['GET', /^\/api\/me\/reports$/, true, myReports],
+  ['GET', /^\/api\/reports$/, true, listReports],
+  ['POST', /^\/api\/reports$/, true, createReport],
+  ['PATCH', /^\/api\/reports\/(\d+)$/, true, updateReport],
+  ['GET', /^\/api\/app\/health$/, true, appHealth],
   ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],
@@ -5690,6 +5873,7 @@ const PARAM_KEYS = {
   getHashtag: ['tag'],
   followHashtag: ['tag'],
   unfollowHashtag: ['tag'],
+  updateReport: ['id'],
 };
 
 /** Main API entry point. Returns true when the request was handled. */

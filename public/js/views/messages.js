@@ -11,6 +11,7 @@ import {
   formatDuration,
 } from '../media.js';
 import { sha256Hex, resolveDuplicate } from '../media-tools.js';
+import { openReportDialog } from '../report-center.js';
 
 /** The direct-message reaction set. This is intentionally separate from post
  *  likes, and never includes the retired "smile". */
@@ -620,6 +621,14 @@ export async function renderMessages(mount, { id } = {}) {
           setSelectMode(true);
           toggleSelect(message.id);
         }));
+        if (!message.mine) {
+          sheet.appendChild(item(t('report.thisMessage'), 'flag', true, () => {
+            openReportDialog({
+              targetType: 'message', targetId: message.id,
+              label: typeof message.body === 'string' ? message.body.trim().slice(0, 100) : '',
+            });
+          }));
+        }
         if (message.mine) sheet.appendChild(item(t('action.delete'), 'trash', true, () => removeOne(message)));
         box.appendChild(sheet);
       });

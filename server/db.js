@@ -167,6 +167,20 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS reports (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL,
+  target_id   INTEGER NOT NULL,
+  reason      TEXT NOT NULL,
+  note        TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'open',
+  resolution  TEXT NOT NULL DEFAULT '',
+  handled_by  INTEGER,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS conversations (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   user_a          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -272,6 +286,8 @@ CREATE INDEX IF NOT EXISTS idx_reposts_user     ON reposts(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_reactions_msg ON message_reactions(message_id);
 CREATE INDEX IF NOT EXISTS idx_pinned_conv      ON pinned_messages(conversation_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_attach_key   ON message_attachments(key);
+CREATE INDEX IF NOT EXISTS idx_reports_status   ON reports(status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports(reporter_id, id DESC);
 
 -- One Web Push subscription per browser/device. The bytes needed to encrypt a
 -- payload for the device are the endpoint plus the p256dh/auth client keys.

@@ -12,6 +12,7 @@ import { renderRichText, firstUrl, getLinkPreview } from './rich.js';
 import { pollWidget } from './poll.js';
 import { openLikesModal } from './components.js';
 import { articlePreview, renderArticle, editArticleDialog } from './article.js';
+import { openReportDialog } from './report-center.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -1068,6 +1069,14 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
           class: 'sheet-item', type: 'button',
           onClick: () => { close(); openPostToCard(post); },
         }, icon('image', 'sm'), el('span', { text: t('cardgen.action') })));
+        sheet.appendChild(el('button', {
+          class: 'sheet-item danger', type: 'button',
+          onClick: () => {
+            close();
+            const caption = typeof post.caption === 'string' ? post.caption.trim().slice(0, 100) : '';
+            openReportDialog({ targetType: 'post', targetId: post.id, label: caption });
+          },
+        }, icon('flag', 'sm'), el('span', { text: t('report.thisPost') })));
         box.appendChild(sheet);
       });
     });

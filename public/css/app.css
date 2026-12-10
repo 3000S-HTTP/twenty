@@ -4850,3 +4850,125 @@ body.chat-open .messages-layout .bubbles {
   .health-actions { grid-column: 1 / -1; justify-content: flex-end; }
   .health-label { white-space: normal; }
 }
+
+/* ---------- report center ---------------------------------------------- */
+.report-target,
+.report-note,
+.report-resolution {
+  display: block;
+  padding: .45rem .6rem;
+  margin: .2rem 0 .7rem;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 3px);
+  font-size: .84rem;
+  line-height: 1.45;
+}
+.report-target { color: var(--muted); font-style: italic; }
+.report-note { margin: 0; font-size: .8rem; }
+.report-resolution { margin: 0; font-size: .8rem; color: var(--accent); }
+
+.report-body { margin-top: .4rem; }
+.report-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.report-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .6rem;
+  align-items: start;
+  padding: .6rem;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 3px);
+}
+.report-ico { color: var(--muted); padding-top: .1rem; }
+.report-copy { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
+.report-kind { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; }
+.report-badge {
+  font-family: var(--font-pixel);
+  font-size: .68rem;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: .1rem .35rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.report-status {
+  font-size: .72rem;
+  padding: .1rem .4rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.report-status.state-open { color: var(--accent); border-color: var(--accent); }
+.report-status.state-reviewing { color: var(--accent); border-color: var(--accent); }
+.report-status.state-resolved { color: var(--muted); }
+.report-status.state-dismissed { color: var(--muted); opacity: .8; }
+.report-label { font-size: .84rem; line-height: 1.4; overflow-wrap: anywhere; }
+.report-filters { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0; }
+
+.report-queue-row { grid-template-columns: minmax(0, 1fr); }
+.report-decision { display: flex; flex-direction: column; gap: .4rem; }
+.report-decision-note {
+  width: 100%;
+  padding: .4rem .55rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 3px);
+  font-size: .82rem;
+}
+.report-decision-actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
+
+/* ---------- network diagnostics ---------------------------------------- */
+.diag-body { margin-top: .5rem; }
+.diag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
+.diag-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .55rem;
+  padding: .45rem .55rem;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 3px);
+}
+.diag-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.diag-row.state-ok .diag-dot { background: var(--accent); }
+.diag-row.state-warn .diag-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--card-2), 0 0 0 4px var(--accent); }
+.diag-row.state-bad .diag-dot { background: var(--danger); }
+.diag-copy { display: flex; flex-direction: column; gap: .05rem; min-width: 0; }
+.diag-label { font-size: .84rem; }
+.diag-value { font-family: var(--font-pixel); font-size: .78rem; text-align: end; }
+.diag-row.state-bad .diag-value { color: var(--danger); }
+
+/* ---------- creator app health ----------------------------------------- */
+.apphealth-body { margin-top: .5rem; }
+.health-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: .45rem;
+  margin-bottom: .7rem;
+}
+.health-metric {
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+  padding: .55rem;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 3px);
+}
+.health-metric-ico { color: var(--muted); }
+.health-metric-value { font-family: var(--font-pixel); font-size: 1.05rem; font-weight: 700; }
+.apphealth-line {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin: .25rem 0;
+  font-size: .84rem;
+}
+.apphealth-line.warn { color: var(--danger); }
+
+@media (max-width: 560px) {
+  .diag-value { white-space: nowrap; }
+  .report-decision-actions { justify-content: flex-start; }
+}

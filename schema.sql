@@ -180,6 +180,24 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at INTEGER NOT NULL
 );
 
+-- User-submitted content reports. A report is a durable record the reporter can
+-- track; resolving one never deletes the reported content on its own. Targets
+-- are (type, id) pairs resolved at read time so a removed post/comment/message
+-- simply shows as "no longer available" without breaking the report history.
+CREATE TABLE IF NOT EXISTS reports (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL,
+  target_id   INTEGER NOT NULL,
+  reason      TEXT NOT NULL,
+  note        TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'open',
+  resolution  TEXT NOT NULL DEFAULT '',
+  handled_by  INTEGER,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS conversations (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   user_a          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -670,6 +688,8 @@ CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id, id);
 CREATE INDEX IF NOT EXISTS idx_comments_root ON comments(root_id, id);
 CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status, id DESC);
+CREATE INDEX IF NOT EXISTS idx_reports_reporter ON reports(reporter_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_songs_user    ON songs(user_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_one_per_user ON songs(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);

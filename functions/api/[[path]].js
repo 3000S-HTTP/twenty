@@ -1366,6 +1366,187 @@ async function storageBreakdown(_request, env, { user }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Report Center + diagnostics                                         */
+/* ------------------------------------------------------------------ */
+
+const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user']);
+const REPORT_REASONS = new Set(['spam', 'harassment', 'hate', 'violence', 'sexual', 'selfharm', 'misinformation', 'other']);
+const REPORT_STATUSES = new Set(['open', 'reviewing', 'resolved', 'dismissed']);
+
+async function reportPreview(env, type, id) {
+  if (type === 'post') {
+    const row = await env.DB.prepare('SELECT id, user_id, caption FROM posts WHERE id = ?').bind(id).first();
+    return row
+      ? { exists: true, ownerId: row.user_id, label: (row.caption || 'Photo post').slice(0, 140), href: `/p/${row.id}` }
+      : { exists: false };
+  }
+  if (type === 'comment') {
+    const row = await env.DB.prepare('SELECT id, user_id, body, post_id FROM comments WHERE id = ?').bind(id).first();
+    return row
+      ? { exists: true, ownerId: row.user_id, label: (row.body || 'Comment').slice(0, 140), href: `/p/${row.post_id}` }
+      : { exists: false };
+  }
+  if (type === 'message') {
+    const row = await env.DB.prepare('SELECT id, sender_id, body, conversation_id FROM messages WHERE id = ?').bind(id).first();
+    return row
+      ? {
+        exists: true, ownerId: row.sender_id, label: (row.body || 'Message').slice(0, 140),
+        href: `/messages/${row.conversation_id}`, conversationId: row.conversation_id,
+      }
+      : { exists: false };
+  }
+  if (type === 'user') {
+    const row = await env.DB.prepare('SELECT id, username, display_name, deleted_at FROM users WHERE id = ?').bind(id).first();
+    return row && !row.deleted_at
+      ? { exists: true, ownerId: row.id, label: row.display_name || row.username, href: `/u/${row.username}` }
+      : { exists: false };
+  }
+  return { exists: false };
+}
+
+async function reportView(env, row, withReporter) {
+  const target = await reportPreview(env, row.target_type, row.target_id);
+  const view = {
+    id: Number(row.id),
+    targetType: row.target_type,
+    targetId: Number(row.target_id),
+    reason: row.reason,
+    note: row.note,
+    status: row.status,
+    resolution: row.resolution,
+    available: target.exists,
+    target: target.exists ? { label: target.label, href: target.href } : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (withReporter) {
+    const reporter = await userRow(env, row.reporter_id);
+    view.reporter = reporter ? reporter.username : null;
+    view.reporterName = reporter ? reporter.display_name : null;
+  }
+  return view;
+}
+
+async function createReport(request, env, { user }) {
+  const body = await readJson(request);
+  const targetType = String(body.targetType || '');
+  const targetId = toStringId(body.targetId);
+  const reason = String(body.reason || '');
+  const note = clampText(body.note, 500);
+  if (!REPORT_TARGETS.has(targetType) || !targetId) throw new HttpError(400, 'Choose something to report.');
+  if (!REPORT_REASONS.has(reason)) throw new HttpError(400, 'Choose a reason for the report.');
+  const target = await reportPreview(env, targetType, targetId);
+  if (!target.exists) throw new HttpError(404, 'That content is no longer available.');
+  if (target.ownerId === user.id) throw new HttpError(400, 'You cannot report your own content.');
+  if (targetType === 'message') {
+    const conv = await env.DB.prepare('SELECT user_a, user_b FROM conversations WHERE id = ?').bind(target.conversationId).first();
+    if (!conv || (conv.user_a !== user.id && conv.user_b !== user.id)) {
+      throw new HttpError(403, 'You cannot report that message.');
+    }
+  }
+  const existing = await env.DB.prepare(
+    "SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ? AND status IN ('open', 'reviewing') LIMIT 1",
+  ).bind(user.id, targetType, targetId).first();
+  if (existing) {
+    const row = await env.DB.prepare('SELECT * FROM reports WHERE id = ?').bind(existing.id).first();
+    return json(200, { report: await reportView(env, row, false), duplicate: true });
+  }
+  const stamp = Date.now();
+  const result = await env.DB.prepare(
+    "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
+  ).bind(user.id, targetType, targetId, reason, note, stamp, stamp).run();
+  const row = await env.DB.prepare('SELECT * FROM reports WHERE id = ?').bind(result.meta.last_row_id).first();
+  return json(201, { report: await reportView(env, row, false) });
+}
+
+async function myReports(_request, env, { user }) {
+  const rows = await env.DB.prepare('SELECT * FROM reports WHERE reporter_id = ? ORDER BY id DESC LIMIT 200').bind(user.id).all();
+  const list = rows.results || [];
+  const open = list.filter((row) => row.status === 'open' || row.status === 'reviewing').length;
+  const reports = [];
+  for (const row of list) reports.push(await reportView(env, row, false));
+  return json(200, { reports, open });
+}
+
+async function listReports(_request, env, { user, url }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can review reports.');
+  const status = String(url.searchParams.get('status') || '');
+  const query = REPORT_STATUSES.has(status)
+    ? env.DB.prepare('SELECT * FROM reports WHERE status = ? ORDER BY id DESC LIMIT 300').bind(status)
+    : env.DB.prepare("SELECT * FROM reports ORDER BY (status = 'open') DESC, id DESC LIMIT 300");
+  const rows = (await query.all()).results || [];
+  const reports = [];
+  for (const row of rows) reports.push(await reportView(env, row, true));
+  const counts = {};
+  for (const id of REPORT_STATUSES) {
+    const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM reports WHERE status = ?').bind(id).first();
+    counts[id] = Number(row && row.n) || 0;
+  }
+  return json(200, { reports, counts });
+}
+
+async function updateReport(request, env, { user, params }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can review reports.');
+  const id = toStringId(params.id);
+  const row = await env.DB.prepare('SELECT * FROM reports WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'That report is gone.');
+  const body = await readJson(request);
+  const status = String(body.status || '');
+  if (!REPORT_STATUSES.has(status)) throw new HttpError(400, 'Unknown report status.');
+  const resolution = clampText(body.resolution, 500);
+  await env.DB.prepare('UPDATE reports SET status = ?, resolution = ?, handled_by = ?, updated_at = ? WHERE id = ?')
+    .bind(status, resolution, user.id, Date.now(), id).run();
+  const updated = await env.DB.prepare('SELECT * FROM reports WHERE id = ?').bind(id).first();
+  return json(200, { report: await reportView(env, updated, true) });
+}
+
+/** Minimal public probe for the in-app Network Diagnostics tool. */
+function publicHealth() {
+  return json(200, { ok: true, time: Date.now() });
+}
+
+/** Creator-only aggregate app health. Counts and totals only. */
+async function appHealth(_request, env, { user }) {
+  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can view app health.');
+  const count = async (sql) => Number(((await env.DB.prepare(sql).first()) || {}).n) || 0;
+  const counts = {
+    users: await count('SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL'),
+    posts: await count('SELECT COUNT(*) AS n FROM posts'),
+    comments: await count('SELECT COUNT(*) AS n FROM comments'),
+    messages: await count('SELECT COUNT(*) AS n FROM messages'),
+    notifications: await count('SELECT COUNT(*) AS n FROM notifications'),
+    openReports: await count("SELECT COUNT(*) AS n FROM reports WHERE status IN ('open', 'reviewing')"),
+    uploads: await count('SELECT COUNT(*) AS n FROM uploads'),
+  };
+  const storageRow = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM uploads').first();
+  const storage = { files: Number(storageRow && storageRow.n) || 0, bytes: Number(storageRow && storageRow.bytes) || 0 };
+  // Bounded missing-media sample: compare referenced keys against the uploads
+  // table in chunks. Read-only; nothing is removed.
+  const sample = new Set();
+  const postRows = await env.DB.prepare('SELECT image FROM post_media ORDER BY id DESC LIMIT 2000').all();
+  for (const row of postRows.results || []) if (row.image) sample.add(row.image);
+  const msgRows = await env.DB.prepare('SELECT key FROM message_attachments ORDER BY message_id DESC LIMIT 2000').all();
+  for (const row of msgRows.results || []) if (row.key) sample.add(row.key);
+  const keyList = [...sample];
+  const present = new Set();
+  for (let i = 0; i < keyList.length; i += 50) {
+    const chunk = keyList.slice(i, i + 50);
+    const marks = chunk.map(() => '?').join(',');
+    const found = await env.DB.prepare(`SELECT key FROM uploads WHERE key IN (${marks})`).bind(...chunk).all();
+    for (const row of found.results || []) present.add(row.key);
+  }
+  const missing = keyList.filter((key) => !present.has(key)).length;
+  return json(200, {
+    ok: true,
+    checkedAt: Date.now(),
+    counts,
+    storage,
+    media: { sampled: keyList.length, missing },
+    realtime: undefined,
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Handlers                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -5857,6 +6038,12 @@ const routes = [
   ['GET', /^\/api\/me\/media\/lookup$/, true, lookupDuplicateMedia],
   ['GET', /^\/api\/me\/media\/health$/, true, mediaHealth],
   ['GET', /^\/api\/me\/storage$/, true, storageBreakdown],
+  ['GET', /^\/api\/health$/, false, publicHealth],
+  ['GET', /^\/api\/me\/reports$/, true, myReports],
+  ['GET', /^\/api\/reports$/, true, listReports],
+  ['POST', /^\/api\/reports$/, true, createReport],
+  ['PATCH', /^\/api\/reports\/(\d+)$/, true, updateReport],
+  ['GET', /^\/api\/app\/health$/, true, appHealth],
   ['GET', /^\/api\/posts\/(\d+)\/collaborators$/, true, listCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators$/, true, addCollaborators],
   ['POST', /^\/api\/posts\/(\d+)\/collaborators\/respond$/, true, respondCollaboration],
@@ -5927,6 +6114,7 @@ const PARAM_KEYS = {
   getHashtag: ['tag'],
   followHashtag: ['tag'],
   unfollowHashtag: ['tag'],
+  updateReport: ['id'],
 };
 
 async function route(request, env, context) {
