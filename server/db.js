@@ -814,7 +814,7 @@ CREATE INDEX IF NOT EXISTS idx_hashtag_follows_user ON hashtag_follows(user_id, 
 CREATE INDEX IF NOT EXISTS idx_hashtag_follows_tag  ON hashtag_follows(hashtag_id);
 
 -- Profile favorites: a short, optional, ordered list the owner curates across
--- six categories (albums, movies, books, games, artists, quotes). Every field
+-- seven categories (albums, movies, documentaries, books, games, artists, quotes). Every field
 -- is optional beyond a title, visibility is enforced when the profile is read,
 -- and the rows cascade away with the account. Purely additive.
 CREATE TABLE IF NOT EXISTS profile_favorites (

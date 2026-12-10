@@ -806,6 +806,7 @@ function openSongUpload(reload, replacing = false) {
 const FAVORITE_CATEGORIES = [
   { key: 'albums', icon: 'music' },
   { key: 'movies', icon: 'video' },
+  { key: 'documentaries', icon: 'film' },
   { key: 'books', icon: 'file' },
   { key: 'games', icon: 'target' },
   { key: 'artists', icon: 'user' },

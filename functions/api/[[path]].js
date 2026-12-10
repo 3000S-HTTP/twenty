@@ -72,9 +72,13 @@ const MAX_CONTEXT_PLACE = 120;
 const MAX_ARTICLE_TITLE = 120;
 const MAX_ARTICLE_BODY = 20000;
 
-/* Profile favorites: a small, ordered, optional list across six categories.
- * Visibility is always enforced when the profile is read. */
-const FAVORITE_CATEGORIES = new Set(['albums', 'movies', 'books', 'games', 'artists', 'quotes']);
+/* Profile favorites: a small, ordered, optional list across seven categories.
+ * Visibility is always enforced when the profile is read. The category is a
+ * plain label with no schema constraint, so adding one to this set is purely
+ * additive and every existing row keeps its stored category untouched. */
+const FAVORITE_CATEGORIES = new Set([
+  'albums', 'movies', 'documentaries', 'books', 'games', 'artists', 'quotes',
+]);
 const FAVORITE_VISIBILITY = new Set(['everyone', 'friends', 'only_me']);
 const MAX_FAVORITES = 60;
 const MAX_FAVORITE_TITLE = 120;

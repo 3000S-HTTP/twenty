@@ -3826,6 +3826,7 @@ Object.assign(en, {
   'favorites.delete': 'Delete favorite',
   'favorites.albums': 'Albums',
   'favorites.movies': 'Movies',
+  'favorites.documentaries': 'Documentaries',
   'favorites.books': 'Books',
   'favorites.games': 'Games',
   'favorites.artists': 'Artists',
@@ -3852,7 +3853,7 @@ Object.assign(en, {
   'favorites.moveDown': 'Move down',
   'favorites.addCategory': 'Add to {category}',
   'favorites.emptyCategory': 'Nothing here yet.',
-  'favorites.emptyOwn': 'Curate a short list of the albums, films, books, games, artists and quotes you love.',
+  'favorites.emptyOwn': 'Curate a short list of the albums, films, documentaries, books, games, artists and quotes you love.',
 });
 Object.assign(fa, {
   'favorites.title': 'موردعلاقه‌ها',
@@ -3863,6 +3864,7 @@ Object.assign(fa, {
   'favorites.delete': 'حذف موردعلاقه',
   'favorites.albums': 'آلبوم‌ها',
   'favorites.movies': 'فیلم‌ها',
+  'favorites.documentaries': 'مستندها',
   'favorites.books': 'کتاب‌ها',
   'favorites.games': 'بازی‌ها',
   'favorites.artists': 'هنرمندان',
@@ -3889,7 +3891,7 @@ Object.assign(fa, {
   'favorites.moveDown': 'پایین بردن',
   'favorites.addCategory': 'افزودن به {category}',
   'favorites.emptyCategory': 'هنوز چیزی اینجا نیست.',
-  'favorites.emptyOwn': 'فهرست کوتاهی از آلبوم‌ها، فیلم‌ها، کتاب‌ها، بازی‌ها، هنرمندان و نقل‌قول‌هایی که دوست دارید بچینید.',
+  'favorites.emptyOwn': 'فهرست کوتاهی از آلبوم‌ها، فیلم‌ها، مستندها، کتاب‌ها، بازی‌ها، هنرمندان و نقل‌قول‌هایی که دوست دارید بچینید.',
 });
 Object.assign(fr, {
   'favorites.title': 'Favoris',
@@ -3900,6 +3902,7 @@ Object.assign(fr, {
   'favorites.delete': 'Supprimer le favori',
   'favorites.albums': 'Albums',
   'favorites.movies': 'Films',
+  'favorites.documentaries': 'Documentaires',
   'favorites.books': 'Livres',
   'favorites.games': 'Jeux',
   'favorites.artists': 'Artistes',
@@ -3926,7 +3929,7 @@ Object.assign(fr, {
   'favorites.moveDown': 'Descendre',
   'favorites.addCategory': 'Ajouter à {category}',
   'favorites.emptyCategory': 'Rien ici pour le moment.',
-  'favorites.emptyOwn': 'Composez une courte liste des albums, films, livres, jeux, artistes et citations que vous aimez.',
+  'favorites.emptyOwn': 'Composez une courte liste des albums, films, documentaires, livres, jeux, artistes et citations que vous aimez.',
 });
 
 /* ---- Layout density ---------------------------------------------- */
