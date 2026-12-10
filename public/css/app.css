@@ -313,16 +313,18 @@ html[lang='fa'] {
    shapes. It is an opt-in theme; no other theme is touched. */
 [data-theme='bluecut'] {
   color-scheme: light;
-  --bg: #1686C9;         /* cobalt field */
-  --bg-2: #0D70B5;       /* printed grid on the field */
+  /* The field is a cobalt that is dark enough for ivory text to clear WCAG AA
+     (4.6:1). The grid lines are a deeper cut so they still read against it. */
+  --bg: #0D70B5;         /* cobalt field */
+  --bg-2: #075A9C;       /* printed grid on the field */
   --card: #F5F0DF;       /* ivory paper */
   --card-2: #E8E3D3;     /* shaded paper */
   --ink: #083f6e;        /* deep-blue ink on paper */
-  --muted: #4a7397;      /* faded ink */
+  --muted: #3a6488;      /* faded ink, readable on ivory and shaded paper */
   --line: #075A9C;       /* carved outline */
   --shadow: #04355c;     /* hard print shadow */
   --accent: #075A9C;     /* deep blue */
-  --accent-2: #0D70B5;   /* mid blue */
+  --accent-2: #0A66AC;   /* mid blue */
   --accent-ink: #F5F0DF; /* ivory on deep blue */
   --green: #2f6f57;
   --blue: #075A9C;
@@ -333,8 +335,8 @@ html[lang='fa'] {
   --like: #8f2f2a;
   /* Woodcut tokens: two inks only — cobalt field and ivory paper — plus the
      carved whites and deep blues the print is cut from. */
-  --cobalt: #1686C9;
-  --cobalt-2: #0D70B5;
+  --cobalt: #0D70B5;
+  --cobalt-2: #0A66AC;
   --cobalt-deep: #075A9C;
   --cobalt-night: #04355c;
   --light-blue: #55A9D8;
@@ -342,9 +344,19 @@ html[lang='fa'] {
   --ivory-2: #E8E3D3;
   --ink-deep: #083f6e;
   --field-ink: #F5F0DF;    /* ivory text sitting directly on the cobalt field */
-  --field-muted: #cfe6f6;  /* paler blue for secondary text on the field */
+  --field-muted: #e8f3fb;  /* paler blue for secondary text on the field */
   --carve: #F5F0DF;        /* white-cut linework */
   --carve-soft: rgba(245, 240, 223, .5);
+  /* Semantic text/icon inks, so components inherit the right ink for their
+     surface instead of hardcoding a colour: paper panels take --ink, the cobalt
+     field takes --field-ink. */
+  --text-on-paper: #083f6e;
+  --text-on-paper-muted: #3a6488;
+  --text-on-field: #F5F0DF;
+  --text-on-field-muted: #e8f3fb;
+  --icon-on-paper: #083f6e;
+  --icon-on-paper-accent: #075A9C;
+  --icon-on-field: #F5F0DF;
   /* Hand-cut hatching and cross-hatching, drawn as tiny repeating gradients so
      the texture stays crisp and costs nothing to paint. */
   --hatch: repeating-linear-gradient(45deg, rgba(7, 90, 156, .16) 0 1.5px, transparent 1.5px 5px);
@@ -1200,7 +1212,11 @@ body {
 [data-theme='bluecut'] ::selection { background: var(--field-ink); color: var(--cobalt-deep); }
 
 /* Two inks: text on the field is ivory; text on an ivory panel is deep blue. */
-[data-theme='bluecut'] body { color: var(--field-ink); }
+[data-theme='bluecut'] body { color: var(--text-on-field); }
+
+/* Paper surfaces: anything that paints itself an ivory panel or a shaded
+   scrap re-inks its text to deep blue, so descendants never inherit the
+   field's ivory by accident. New paper components belong in this list. */
 [data-theme='bluecut'] .frame,
 [data-theme='bluecut'] .topbar,
 [data-theme='bluecut'] .mobile-nav,
@@ -1209,14 +1225,44 @@ body {
 [data-theme='bluecut'] .dropdown,
 [data-theme='bluecut'] .popover,
 [data-theme='bluecut'] .sheet,
-[data-theme='bluecut'] .toast { color: var(--ink); }
+[data-theme='bluecut'] .toast,
+[data-theme='bluecut'] .empty-state,
+[data-theme='bluecut'] .profile-card,
+[data-theme='bluecut'] .settings-card,
+[data-theme='bluecut'] .auth-card,
+[data-theme='bluecut'] .theme-option,
+[data-theme='bluecut'] .choice-option,
+[data-theme='bluecut'] .reaction-option,
+[data-theme='bluecut'] .post-grid .grid-item,
+[data-theme='bluecut'] .tabs button,
+[data-theme='bluecut'] .lang-chip,
+[data-theme='bluecut'] .callout,
+[data-theme='bluecut'] .icon-btn:not(.plain) { color: var(--text-on-paper); }
 
 /* Field headings are white cuts; field captions use the paler field blue. */
 [data-theme='bluecut'] .page-title,
 [data-theme='bluecut'] .page-title .pixel-icon,
 [data-theme='bluecut'] .hashtag-section .section-title,
-[data-theme='bluecut'] .hashtag-section .section-title .pixel-icon { color: var(--field-ink); }
-[data-theme='bluecut'] .hashtag-section .muted { color: var(--field-muted); }
+[data-theme='bluecut'] .hashtag-section .section-title .pixel-icon { color: var(--text-on-field); }
+[data-theme='bluecut'] .hashtag-section .muted,
+[data-theme='bluecut'] .notif-empty { color: var(--text-on-field-muted); }
+
+/* Section-title glyphs follow their own heading, so they read on the field
+   (ivory) and on ivory panels (deep blue) alike. */
+[data-theme='bluecut'] .grid-title .pixel-icon,
+[data-theme='bluecut'] .section-title .pixel-icon { color: inherit; }
+
+/* Ghost buttons sit on either surface: they inherit the surrounding ink and
+   draw their outline in that same ink, so they can never vanish. */
+[data-theme='bluecut'] .btn-ghost { color: inherit; border-color: currentColor; }
+[data-theme='bluecut'] .btn-ghost:hover { background: rgba(4, 53, 92, .22); }
+
+/* Focus: a two-tone cut, so the ring reads on the cobalt field (ivory) and on
+   ivory paper (dark) alike. */
+[data-theme='bluecut'] :focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--field-ink), 0 0 0 6px var(--cobalt-night);
+}
 
 /* Ivory paper panels: faint cut-line hatching and carved deep-blue edges. */
 [data-theme='bluecut'] .frame {
@@ -1251,6 +1297,13 @@ body {
 [data-theme='bluecut'] input[type='file'],
 [data-theme='bluecut'] textarea,
 [data-theme='bluecut'] select { border-color: var(--cobalt-deep); background-color: var(--card); }
+/* Placeholders keep the faded-ink tone but at full strength so they clear AA on
+   ivory and on the shaded paper. */
+[data-theme='bluecut'] input::placeholder,
+[data-theme='bluecut'] textarea::placeholder { color: var(--text-on-paper-muted); opacity: 1; }
+/* The photo-grid hover scrim is deepened so the white overlay counts reach AA
+   whatever image is underneath. */
+[data-theme='bluecut'] .post-grid .grid-item .grid-overlay { background: rgba(4, 53, 92, .66); }
 
 /* Section headings inside panels get a carved rule that runs to the edge. */
 [data-theme='bluecut'] .grid-title::after,
@@ -1315,6 +1368,7 @@ body {
 .woodcut-band .crest-woodcut { width: min(720px, 97vw); max-width: 100%; height: auto; }
 [data-theme='bluecut'] .woodcut-band {
   display: flex;
+  color: var(--text-on-field);
   /* The frieze is carved into the top of the cobalt field: ivory shapes cut
      out of a cobalt strip, so the white linework always reads. */
   background-color: var(--cobalt);
@@ -1336,7 +1390,15 @@ body {
     repeating-linear-gradient(45deg, var(--pv-accent) 0 2px, transparent 2px 5px);
   opacity: .7;
 }
-.theme-option[data-theme-id='bluecut'] .theme-label .pixel-icon { color: var(--cobalt-deep); }
+.theme-option[data-theme-id='bluecut'] .theme-label .pixel-icon { color: var(--cobalt-deep, #075A9C); }
+/* The preview wordmark sits on the miniature cobalt field, so it is a white
+   cut; otherwise it inherits the deep-blue ink used for the ivory card. The
+   pv token is set inline per tile, so this holds in every active theme. */
+.theme-option[data-theme-id='bluecut'] .pv-word { color: var(--pv-accent-ink); }
+/* Under '94-'98 the settings theme glyphs sit on ivory paper: the two Pride
+   glyph colours are tuned for their own grounds, so re-ink them here. */
+[data-theme='bluecut'] .theme-option[data-theme-id='pride-white'] .theme-label .pixel-icon,
+[data-theme='bluecut'] .theme-option[data-theme-id='pride-black'] .theme-label .pixel-icon { color: var(--cobalt-deep); }
 
 /* The settings hint for '94-'98 uses a quiet carved-blue mark. */
 .bluecut-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }

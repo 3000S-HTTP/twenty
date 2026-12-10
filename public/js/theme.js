@@ -139,11 +139,11 @@ export const THEMES = [
        band and textures live only under [data-theme='bluecut']. */
     id: 'bluecut',
     labelKey: 'settings.theme.bluecut',
-    colors: ['#1686C9', '#075A9C', '#F5F0DF'],
-    meta: '#1686C9',
+    colors: ['#0D70B5', '#075A9C', '#F5F0DF'],
+    meta: '#0D70B5',
     preview: {
-      bg: '#1686C9', card: '#F5F0DF', ink: '#083f6e', muted: '#4a7397',
-      line: '#075A9C', accent: '#075A9C', accent2: '#0D70B5', accentInk: '#F5F0DF',
+      bg: '#0D70B5', card: '#F5F0DF', ink: '#083f6e', muted: '#3a6488',
+      line: '#075A9C', accent: '#075A9C', accent2: '#0A66AC', accentInk: '#F5F0DF',
       font: PIXEL_FONT,
     },
   },
