@@ -8,10 +8,10 @@ import { playSound } from './sounds.js';
 import { openPostToCard } from './postcard-export.js';
 import { applyCrop, croppedImg } from './crop.js';
 import { openCropEditor, cropPayload } from './imgedit.js';
-import { renderRichText, firstUrl, getLinkPreview, buildPreviewContent } from './rich.js';
+import { renderRichText, firstUrl, getLinkPreview, cssUrl } from './rich.js';
 import { pollWidget } from './poll.js';
 import { openLikesModal } from './components.js';
-import { articlePreview, articleExcerpt, renderArticle, editArticleDialog } from './article.js';
+import { articlePreview, renderArticle, editArticleDialog } from './article.js';
 import { openReportDialog } from './report-center.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
@@ -1257,38 +1257,10 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
   );
 }
 
-/** Full-width article card for the profile grid. It opens the internal reader
- *  and shows the complete title (no clamp), so a long headline is never cut
- *  off. */
-function articleGridItem(post, { reposted = false } = {}) {
-  const title = post.article.title || t('article.untitled');
-  const excerpt = articleExcerpt(post.article.body || '');
-  return el('button', {
-    class: 'grid-item grid-article',
-    type: 'button',
-    'aria-label': title,
-    onClick: () => navigate(`/p/${post.id}`),
-  },
-    el('span', { class: 'grid-article-body' },
-      el('span', { class: 'grid-article-head' },
-        el('span', { class: 'grid-article-icon' }, icon('article')),
-        el('span', { class: 'grid-article-tag' }, icon('pencil', 'sm'), t('article.label')),
-      ),
-      el('span', { class: 'grid-article-title', dir: 'auto', text: title }),
-      excerpt ? el('span', { class: 'grid-article-excerpt', dir: 'auto', text: excerpt }) : null,
-    ),
-    reposted
-      ? el('span', {
-          class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label'),
-        }, icon('repost', 'sm'))
-      : null,
-    gridCardStats(post),
-  );
-}
-
-/** Always-visible like/comment footer for the full-width profile cards. */
-function gridCardStats(post) {
-  return el('span', { class: 'grid-card-stats' },
+/** The hover overlay shared by every profile grid tile: the like count (a click
+ *  opens the likes list) and the comment count. */
+function gridStatsOverlay(post) {
+  return el('span', { class: 'grid-overlay' },
     el('span', {
       class: 'grid-like-count',
       onClick: (event) => {
@@ -1300,8 +1272,44 @@ function gridCardStats(post) {
   );
 }
 
+/** Square article tile for the profile grid. It keeps the existing square cell
+ *  and opens the internal reader: the article mark, a clamped headline (a clean
+ *  ellipsis, never a mid-line cut) and the type label. The complete title stays
+ *  available as the tile tooltip and in the opened post, so nothing grows the
+ *  post or pushes the grid around. */
+function articleGridItem(post, { reposted = false } = {}) {
+  const title = post.article.title || t('article.untitled');
+  return el('button', {
+    class: 'grid-item grid-article',
+    type: 'button',
+    'aria-label': title,
+    title,
+    onClick: () => navigate(`/p/${post.id}`),
+  },
+    el('span', { class: 'grid-article-body' },
+      el('span', { class: 'grid-article-head' },
+        el('span', { class: 'grid-article-icon' }, icon('article', 'sm')),
+        el('span', { class: 'grid-article-tag' }, t('article.label')),
+      ),
+      el('span', { class: 'grid-article-title', dir: 'auto', text: title }),
+    ),
+    reposted
+      ? el('span', {
+          class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label'),
+        }, icon('repost', 'sm'))
+      : null,
+    gridStatsOverlay(post),
+  );
+}
+
 function domainOf(url) {
   try { return new URL(url).hostname.replace(/^www\./i, ''); } catch { return url; }
+}
+
+/** First letter of a domain, used as a dependable pixel "favicon". */
+function monogramOf(value) {
+  const text = String(value || '').replace(/^www\./i, '').trim();
+  return text ? text[0].toUpperCase() : '?';
 }
 
 /** Square poll tile for the profile grid. It opens the internal post. */
@@ -1331,46 +1339,94 @@ function pollGridItem(post, { reposted = false } = {}) {
   );
 }
 
-/** Full-width link card for the profile grid. It reuses the shared preview
- *  markup (complete image, untruncated title) but the whole card opens the
- *  internal .twenty post; the external destination opens only from the post
- *  itself, and the raw URL is never the tile text. */
+/** Square link tile for the profile grid. It keeps the existing square cell and
+ *  the whole tile opens the internal .twenty post (never the external site); the
+ *  external link opens only from the preview card inside the opened post, and
+ *  the raw URL is never tile text.
+ *
+ *  When the page has artwork, the complete picture is shown in the square cell
+ *  (`object-fit: contain`) over a softly blurred copy of itself, with a gradient
+ *  scrim so an overlaid title stays legible. Without artwork the tile becomes a
+ *  centred text card. */
 function linkGridItem(post, url, { reposted = false } = {}) {
   const domain = domainOf(url);
-  const card = el('span', { class: 'link-preview grid-link-card' });
-  const showFallback = () => {
-    clear(card);
-    card.classList.add('no-media');
-    card.appendChild(buildPreviewContent({ siteName: domain }, url));
-  };
-  // Paint the domain immediately so the tile is never blank while the metadata
-  // loads; a usable preview replaces it below.
-  showFallback();
+  const monogram = el('span', { class: 'grid-link-monogram', 'aria-hidden': 'true', text: monogramOf(domain) });
+  const favicon = el('span', { class: 'grid-link-favicon' });
+  const domainEl = el('span', { class: 'grid-link-domain', dir: 'ltr', text: domain });
+  const titleEl = el('span', { class: 'grid-link-title', dir: 'auto', text: domain });
+  const descEl = el('span', { class: 'grid-link-desc', dir: 'auto' });
+  const media = el('span', { class: 'grid-link-media' });
+  const blur = el('span', { class: 'grid-link-media-bg', 'aria-hidden': 'true' });
+  const scrim = el('span', { class: 'grid-link-scrim', 'aria-hidden': 'true' });
+  const badge = el('span', { class: 'grid-link-badge', 'aria-hidden': 'true' }, icon('link', 'sm'));
+  // The title/description live in their own block wrapper so `-webkit-line-clamp`
+  // actually applies: a clamped box that is itself a flex item is blockified by
+  // the browser and would silently lose its ellipsis.
+  const text = el('span', { class: 'grid-link-text' }, titleEl, descEl);
+  const content = el('span', { class: 'grid-link-content' },
+    monogram,
+    text,
+    el('span', { class: 'grid-link-brand' }, favicon, domainEl),
+  );
   const tile = el('button', {
     class: 'grid-item grid-link',
     type: 'button',
     'aria-label': t('post.openPost'),
     title: t('post.openPost'),
   },
-    card,
+    media,
+    blur,
+    scrim,
+    content,
+    badge,
     reposted
       ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
       : null,
-    gridCardStats(post),
+    gridStatsOverlay(post),
   );
   // Internal navigation only. The external destination lives inside the post.
   tile.addEventListener('click', () => navigate(`/p/${post.id}`));
+
+  const setFaviconMonogram = (name) => {
+    favicon.replaceChildren(el('span', { class: 'grid-link-favicon-mono', text: monogramOf(name) }));
+  };
 
   // No `isConnected` guard: the profile builds this tile before the section is
   // appended, and a warm preview cache can resolve in the same microtask — the
   // tile is still the element that gets appended, so populating it now is
   // correct and anything later is a no-op.
   getLinkPreview(url).then((data) => {
-    if (!data || !data.ok) return; // keep the domain fallback
-    clear(card);
-    card.classList.toggle('no-media', !data.image);
-    card.appendChild(buildPreviewContent(data, url));
-  }).catch(() => { /* keep the domain fallback */ });
+    if (!data || !data.ok) { setFaviconMonogram(domain); return; }
+    if (data.siteName) {
+      domainEl.textContent = data.siteName;
+      monogram.textContent = monogramOf(data.siteName);
+    }
+    if (data.title) { titleEl.textContent = data.title; tile.title = data.title; }
+    if (data.description) descEl.textContent = data.description;
+    if (data.image) {
+      blur.style.backgroundImage = cssUrl(data.image);
+      const img = el('img', {
+        src: data.image, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
+      });
+      img.addEventListener('load', () => { img.classList.add('ready'); tile.classList.add('has-image'); });
+      img.addEventListener('error', () => {
+        img.remove();
+        blur.style.backgroundImage = '';
+        tile.classList.remove('has-image');
+      });
+      media.appendChild(img);
+    }
+    if (data.favicon) {
+      const iconImg = el('img', {
+        src: `/api/link-icon?url=${encodeURIComponent(data.favicon)}`,
+        alt: '', loading: 'lazy', referrerpolicy: 'no-referrer',
+      });
+      iconImg.addEventListener('error', () => { iconImg.remove(); setFaviconMonogram(data.siteName || domain); });
+      favicon.appendChild(iconImg);
+    } else {
+      setFaviconMonogram(data.siteName || domain);
+    }
+  }).catch(() => { setFaviconMonogram(domain); });
   return tile;
 }
 

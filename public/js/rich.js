@@ -162,7 +162,7 @@ function urlSlot(url, previews) {
 }
 
 /** Quote a value inside a CSS `url()` so an odd image URL can never break out. */
-function cssUrl(value) {
+export function cssUrl(value) {
   const raw = String(value || '');
   return `url("${raw.replace(/["\\\r\n]/g, (ch) => (ch === '\r' || ch === '\n' ? '' : `\\${ch}`))}")`;
 }
@@ -212,7 +212,9 @@ function previewBody(data, url) {
   }
   site.appendChild(el('span', { class: 'link-preview-domain', dir: 'ltr', text: data.siteName || host }));
   body.appendChild(site);
-  if (data.title) body.appendChild(el('span', { class: 'link-preview-title', dir: 'auto', text: data.title }));
+  // A long headline is clamped to a few clean lines with an ellipsis (never cut
+  // mid-line); the full text stays available as a tooltip and in the opened link.
+  if (data.title) body.appendChild(el('span', { class: 'link-preview-title', dir: 'auto', text: data.title, title: data.title }));
   if (data.description) body.appendChild(el('span', { class: 'link-preview-desc', dir: 'auto', text: data.description }));
   return body;
 }

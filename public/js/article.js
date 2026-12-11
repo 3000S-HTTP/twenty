@@ -208,7 +208,7 @@ export function articlePreview(post) {
     el('div', { class: 'article-preview-head' },
       el('span', { class: 'article-preview-label' }, icon('article', 'sm'), t('article.label')),
     ),
-    el('h3', { class: 'article-preview-title', dir: 'auto', text: title }),
+    el('h3', { class: 'article-preview-title', dir: 'auto', text: title, title }),
     el('p', { class: 'article-preview-excerpt', dir: 'auto', text: articleExcerpt(post.article.body) }),
     el('span', { class: 'article-preview-more' }, t('article.readMore'), icon('chevronRight', 'sm')),
   );
