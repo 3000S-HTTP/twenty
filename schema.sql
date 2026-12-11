@@ -62,6 +62,13 @@ CREATE TABLE IF NOT EXISTS posts (
   preview_disabled INTEGER NOT NULL DEFAULT 0,
   hidden_from_profile INTEGER NOT NULL DEFAULT 0,
   poll_id          INTEGER,
+  -- Pixel Weather: an optional per-post mood key ('' = none). Presentation only.
+  weather          TEXT NOT NULL DEFAULT '',
+  -- Post DNA edit history. `edit_count` is the number of recorded caption
+  -- edits; NULL means the post predates edit tracking ("unavailable", never a
+  -- fake zero). `edited_at` is the time of the most recent recorded edit.
+  edited_at        INTEGER,
+  edit_count       INTEGER,
   created_at       INTEGER NOT NULL
 );
 
@@ -582,6 +589,27 @@ CREATE TABLE IF NOT EXISTS post_contexts (
   place     TEXT NOT NULL DEFAULT '',
   memory_at INTEGER,
   song_id   INTEGER
+);
+
+-- Post music: one optional track per post. It backs both standalone Music
+-- Posts (is_primary = 1, no image) and an optional clip on an image post.
+-- `audio`/`cover` are upload keys; when a post references the author's own
+-- profile song without trimming, `song_id` points at that `songs` row and the
+-- audio bytes are shared (never copied, never deleted while the song remains).
+CREATE TABLE IF NOT EXISTS post_music (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  song_id    INTEGER,
+  title      TEXT NOT NULL DEFAULT '',
+  artist     TEXT NOT NULL DEFAULT '',
+  album      TEXT NOT NULL DEFAULT '',
+  audio      TEXT NOT NULL DEFAULT '',
+  cover      TEXT,
+  duration   REAL,
+  clip_start REAL NOT NULL DEFAULT 0,
+  clip_end   REAL,
+  source     TEXT NOT NULL DEFAULT 'upload',
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_post_collab_user ON post_collaborators(user_id, status);

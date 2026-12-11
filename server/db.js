@@ -643,6 +643,18 @@ if (!postColumns.some((column) => column.name === 'article_title')) {
 if (!postColumns.some((column) => column.name === 'article_body')) {
   db.exec("ALTER TABLE posts ADD COLUMN article_body TEXT NOT NULL DEFAULT ''");
 }
+// Pixel Weather (optional per-post mood) and Post DNA edit history. Additive:
+// a legacy row keeps `edit_count` NULL, which the panel reports as
+// "unavailable" — never a fabricated zero.
+if (!postColumns.some((column) => column.name === 'weather')) {
+  db.exec("ALTER TABLE posts ADD COLUMN weather TEXT NOT NULL DEFAULT ''");
+}
+if (!postColumns.some((column) => column.name === 'edited_at')) {
+  db.exec('ALTER TABLE posts ADD COLUMN edited_at INTEGER');
+}
+if (!postColumns.some((column) => column.name === 'edit_count')) {
+  db.exec('ALTER TABLE posts ADD COLUMN edit_count INTEGER');
+}
 
 const postMediaColumns = db.prepare('PRAGMA table_info(post_media)').all();
 if (!postMediaColumns.some((column) => column.name === 'crop')) {
@@ -750,6 +762,27 @@ CREATE TABLE IF NOT EXISTS post_contexts (
   memory_at INTEGER,
   song_id   INTEGER
 );
+
+-- Post music: one optional track per post. Backs standalone Music Posts
+-- (is_primary = 1, no image) and optional clips on image posts. audio/cover
+-- are upload keys; when the author's own profile song is used untrimmed,
+-- song_id points at that row and the bytes are shared, never copied.
+CREATE TABLE IF NOT EXISTS post_music (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  song_id    INTEGER,
+  title      TEXT NOT NULL DEFAULT '',
+  artist     TEXT NOT NULL DEFAULT '',
+  album      TEXT NOT NULL DEFAULT '',
+  audio      TEXT NOT NULL DEFAULT '',
+  cover      TEXT,
+  duration   REAL,
+  clip_start REAL NOT NULL DEFAULT 0,
+  clip_end   REAL,
+  source     TEXT NOT NULL DEFAULT 'upload',
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_post_music_primary ON post_music(is_primary, created_at);
 
 CREATE INDEX IF NOT EXISTS idx_post_collab_user ON post_collaborators(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_post_collab_post ON post_collaborators(post_id, status);

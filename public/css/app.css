@@ -5682,3 +5682,339 @@ body.chat-open .messages-layout .bubbles {
 .account-remove:hover { color: var(--danger); }
 .account-menu-actions { display: flex; flex-direction: column; gap: .25rem; margin-top: .3rem; }
 .account-add { color: var(--accent); }
+
+/* ================================================================== */
+/* Release 10 — Post DNA, Pixel Weather and music                     */
+/* ================================================================== */
+
+/* ---------- Pixel Weather ----------------------------------------- */
+
+/* The mood chip used in the post meta row and inside Post DNA. The label always
+   uses the theme's primary ink so it stays readable on every surface, while the
+   glyph keeps a mid-tone mood tint that reads on both light and dark cards.
+   (The decorative weather layer below paints its own explicit colours, so it
+   never inherits these chip tints.) */
+.weather-slot { display: inline-flex; align-items: center; }
+.weather-chip {
+  display: inline-flex; align-items: center; gap: .34rem;
+  padding: .14rem .45rem; font-family: var(--font-pixel);
+  font-size: .76rem; line-height: 1.35; font-weight: 600;
+  color: var(--ink);
+  border: 2px solid var(--line); background: var(--card-2);
+  max-width: 100%;
+}
+.weather-chip.compact { font-size: .72rem; padding: .1rem .35rem; }
+.weather-chip-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.weather-glyph {
+  line-height: 0; flex: none;
+  /* Mostly the theme's ink so the icon keeps its contrast on any surface, with
+     a subtle dash of the mood tint for identity. */
+  color: color-mix(in srgb, var(--weather-ink, var(--accent)) 25%, var(--ink));
+}
+.weather-glyph svg { width: 12px; height: 12px; display: block; fill: currentColor; }
+.weather-select { width: 100%; }
+
+/* Mood tints for the chip glyph only. */
+.weather-chip.weather-sunny  { --weather-ink: #b26b00; }
+.weather-chip.weather-clear  { --weather-ink: #1f7fb8; }
+.weather-chip.weather-cloudy { --weather-ink: #55627a; }
+.weather-chip.weather-foggy  { --weather-ink: #5f6b7d; }
+.weather-chip.weather-snowy  { --weather-ink: #2f7bb0; }
+.weather-chip.weather-stormy { --weather-ink: #6544cf; }
+.weather-chip.weather-windy  { --weather-ink: #2f7a54; }
+.weather-chip.weather-night  { --weather-ink: #33418a; }
+.weather-chip.weather-sunset { --weather-ink: #bd5326; }
+
+/* Decorative layers. They are inert, never block a tap and never cover text
+   with solid colour — only a faint tint plus a few moving pixels. */
+.post-media-weather { position: relative; }
+.post-weather-slot { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.weather-layer {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  mix-blend-mode: normal;
+}
+.weather-layer .weather-glow { position: absolute; inset: 0; display: block; }
+.weather-particles { position: absolute; inset: 0; }
+.weather-particles i {
+  position: absolute; top: -8%; display: block;
+  width: 2px; height: 7px; background: currentColor; opacity: 0;
+  will-change: transform, opacity;
+}
+
+.weather-layer.weather-sunny { color: #ffcf75; }
+.weather-layer.weather-sunny .weather-glow { background: radial-gradient(circle at 82% 14%, color-mix(in srgb, #ffcf75 42%, transparent), transparent 46%); }
+.weather-layer.weather-sunny .weather-particles i { width: 3px; height: 3px; background: #fff4c9; animation: weather-float 4s linear infinite; }
+
+.weather-layer.weather-clear { color: #a9d8ff; }
+.weather-layer.weather-clear .weather-glow { background: radial-gradient(circle at 78% 12%, color-mix(in srgb, #bfe6ff 30%, transparent), transparent 50%); }
+.weather-layer.weather-clear .weather-particles i { width: 2px; height: 2px; background: #eaf7ff; animation: weather-float 6s linear infinite; }
+
+.weather-layer.weather-cloudy { color: #b7c1d6; }
+.weather-layer.weather-cloudy .weather-glow { background: linear-gradient(180deg, color-mix(in srgb, #9fb0c8 30%, transparent), transparent 70%); }
+.weather-layer.weather-cloudy .weather-particles i { width: 16px; height: 4px; background: #d7dfeb; animation: weather-drift 9s linear infinite; }
+
+.weather-layer.weather-rainy { color: #7fb8e6; }
+.weather-layer.weather-rainy .weather-glow { background: linear-gradient(180deg, color-mix(in srgb, #4d7fae 26%, transparent), transparent 75%); }
+.weather-layer.weather-rainy .weather-particles i { width: 2px; height: 9px; background: #a9d6ff; animation: weather-fall 1.1s linear infinite; }
+
+.weather-layer.weather-stormy { color: #9f8bdc; }
+.weather-layer.weather-stormy .weather-glow { background: linear-gradient(180deg, color-mix(in srgb, #3b3266 40%, transparent), transparent 80%); }
+.weather-layer.weather-stormy .weather-particles i { width: 2px; height: 10px; background: #cfc2ff; animation: weather-fall .8s linear infinite; }
+
+.weather-layer.weather-snowy { color: #eaf6ff; }
+.weather-layer.weather-snowy .weather-glow { background: linear-gradient(180deg, color-mix(in srgb, #dcefff 26%, transparent), transparent 72%); }
+.weather-layer.weather-snowy .weather-particles i { width: 3px; height: 3px; background: #ffffff; animation: weather-snow 5s linear infinite; }
+
+.weather-layer.weather-foggy { color: #cfd6df; }
+.weather-layer.weather-foggy .weather-glow { background: linear-gradient(180deg, color-mix(in srgb, #cfd6df 22%, transparent), transparent 80%); }
+.weather-layer.weather-foggy .weather-particles i { width: 26px; height: 3px; background: #e7ecf2; animation: weather-drift 12s linear infinite; }
+
+.weather-layer.weather-windy { color: #c9d7c0; }
+.weather-layer.weather-windy .weather-glow { background: linear-gradient(150deg, color-mix(in srgb, #c9d7c0 18%, transparent), transparent 70%); }
+.weather-layer.weather-windy .weather-particles i { width: 14px; height: 2px; background: #e7f0e2; animation: weather-drift 4.5s linear infinite; }
+
+.weather-layer.weather-night { color: #8ea6d8; }
+.weather-layer.weather-night .weather-glow { background: linear-gradient(180deg, color-mix(in srgb, #101a3a 48%, transparent), transparent 85%); }
+.weather-layer.weather-night .weather-particles i { width: 2px; height: 2px; background: #dfe8ff; animation: weather-float 7s linear infinite; }
+
+.weather-layer.weather-sunset { color: #ffb27a; }
+.weather-layer.weather-sunset .weather-glow { background: linear-gradient(0deg, color-mix(in srgb, #ff9d63 38%, transparent), transparent 62%); }
+.weather-layer.weather-sunset .weather-particles i { width: 2px; height: 2px; background: #ffe3c4; animation: weather-float 6s linear infinite; }
+
+@keyframes weather-fall {
+  0% { opacity: 0; transform: translateY(-10%); }
+  20% { opacity: .85; }
+  100% { opacity: 0; transform: translateY(760%); }
+}
+@keyframes weather-float {
+  0% { opacity: 0; transform: translateY(0); }
+  30% { opacity: .8; }
+  100% { opacity: 0; transform: translateY(50px); }
+}
+@keyframes weather-drift {
+  0% { opacity: 0; transform: translateX(-20px); }
+  25% { opacity: .7; }
+  100% { opacity: 0; transform: translateX(60px); }
+}
+@keyframes weather-snow {
+  0% { opacity: 0; transform: translateY(-10%) translateX(0); }
+  20% { opacity: .9; }
+  100% { opacity: 0; transform: translateY(700%) translateX(18px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .weather-particles i { animation: none !important; opacity: .55; }
+}
+
+/* ---------- Post DNA ---------------------------------------------- */
+
+.post-dna { border-top: 2px dashed var(--line); padding-top: .45rem; }
+.dna-toggle {
+  display: inline-flex; align-items: center; gap: .35rem;
+  background: none; border: 0; padding: .1rem 0; cursor: pointer;
+  font-family: var(--font-pixel); font-size: .78rem; color: var(--muted);
+}
+.dna-toggle:hover { color: var(--accent); }
+.dna-toggle:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.dna-toggle .pixel-icon { width: .95rem; height: .95rem; }
+.dna-toggle .pixel-icon:last-child { transition: transform .15s ease; }
+.dna-toggle[aria-expanded='true'] .pixel-icon:last-child { transform: rotate(180deg); }
+.dna-body {
+  display: grid; gap: .18rem; margin-top: .45rem;
+  padding: .55rem .6rem; border: 2px solid var(--line); background: var(--card-2);
+}
+.dna-body[hidden] { display: none; }
+.dna-row { display: flex; align-items: baseline; justify-content: space-between; gap: .7rem; font-size: .78rem; line-height: 1.55; }
+.dna-key { color: var(--muted); flex: none; }
+.dna-val { text-align: end; min-width: 0; overflow-wrap: anywhere; }
+.dna-serial { font-family: var(--font-pixel); letter-spacing: .12em; color: var(--accent); }
+.dna-muted { color: var(--muted); }
+.dna-color { display: inline-flex; align-items: center; gap: .35rem; }
+.dna-swatch { width: .85rem; height: .85rem; border: 2px solid var(--line); display: inline-block; }
+.dna-hex { font-size: .72rem; color: var(--muted); }
+.dna-eng { display: inline-flex; align-items: center; gap: .2rem; margin-inline-start: .5rem; }
+.dna-eng .pixel-icon { width: .8rem; height: .8rem; }
+.dna-eng:first-child { margin-inline-start: 0; }
+
+/* ---------- Music player ------------------------------------------ */
+
+.music-player {
+  display: flex; align-items: center; gap: .7rem;
+  border: 2px solid var(--line); background: var(--card-2); padding: .55rem;
+  min-width: 0;
+}
+.music-art {
+  flex: none; width: 72px; height: 72px; display: grid; place-items: center;
+  border: 2px solid var(--line); background: var(--card); color: var(--accent);
+  overflow: hidden;
+}
+.music-art.compact { width: 46px; height: 46px; }
+.music-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.music-art .pixel-icon { width: 1.6rem; height: 1.6rem; }
+.music-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+.music-title {
+  font-family: var(--font-pixel); font-weight: 600; font-size: .94rem; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.music-artist, .music-album {
+  font-size: .76rem; line-height: 1.3; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.music-album { font-size: .7rem; }
+.music-progress-row { display: flex; align-items: center; gap: .4rem; margin-top: .3rem; }
+.music-time {
+  flex: none; font-size: .66rem; color: var(--muted);
+  font-variant-numeric: tabular-nums; direction: ltr;
+}
+.music-progress {
+  position: relative; flex: 1; height: .55rem; cursor: pointer;
+  background: var(--card); border: 2px solid var(--line); overflow: hidden;
+}
+.music-progress:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.music-progress-bar { display: block; height: 100%; width: 0; background: var(--accent); transition: width .12s linear; }
+.music-play {
+  flex: none; width: 2.4rem; height: 2.4rem; display: grid; place-items: center;
+  padding: 0; cursor: pointer; border: 2px solid var(--line);
+  background: var(--accent); color: var(--accent-ink);
+}
+.music-play:hover { background: var(--accent-2); }
+.music-play:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.music-play .pixel-icon { width: 1.1rem; height: 1.1rem; }
+.music-player.compact { padding: .45rem; gap: .55rem; }
+.music-player.compact .music-play { width: 2rem; height: 2rem; }
+.music-player.compact .music-title { font-size: .85rem; }
+
+/* A standalone Music Post reads as a record sleeve, never as a photo. */
+.music-post { padding: .85rem; background: var(--card-2); }
+.music-post .music-player { background: var(--card); padding: .75rem; gap: .9rem; }
+.music-post .music-art { width: 96px; height: 96px; }
+.music-post .music-title { font-size: 1.05rem; }
+.music-post .music-play { width: 2.9rem; height: 2.9rem; }
+.music-post .weather-layer { opacity: .8; }
+
+/* The compact music mark in an image post's header, beside the username. It
+   carries only the title, artist and a small play/pause control, and truncates
+   long text rather than pushing the header out of shape. */
+.music-head-slot { display: inline-flex; align-items: center; min-width: 0; max-width: min(100%, 18rem); }
+/* Below the desktop breakpoint there is not enough room for the username, the
+   music mark and the post actions in one line. Let the header wrap and give the
+   music mark a row of its own so the title and artist stay legible. */
+@media (max-width: 560px) {
+  .post-head.has-music { flex-wrap: wrap; }
+  .post-head.has-music .music-head-slot { order: 1; flex: 1 1 100%; max-width: none; }
+  .post-head.has-music .music-chip { max-width: 100%; }
+}
+.music-chip {
+  display: inline-flex; align-items: center; gap: .34rem;
+  min-width: 0; max-width: min(100%, 18rem);
+  padding: .06rem .45rem .06rem .12rem;
+  font-size: .74rem; line-height: 1.35;
+  color: var(--ink);
+  border: 2px solid var(--line); background: var(--card-2);
+}
+.music-chip-play {
+  flex: none; width: 1.35rem; height: 1.35rem; display: grid; place-items: center;
+  padding: 0; cursor: pointer; border: 0;
+  background: var(--accent); color: var(--accent-ink);
+}
+.music-chip-play:hover { background: var(--accent-2); }
+.music-chip-play:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.music-chip-play .pixel-icon { width: .8rem; height: .8rem; }
+.music-chip-text { display: inline-flex; align-items: baseline; gap: .3rem; min-width: 0; max-width: 100%; }
+.music-chip-title, .music-chip-artist {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.music-chip-title { font-family: var(--font-pixel); font-weight: 600; }
+.music-chip-artist, .music-chip-sep { color: var(--muted); }
+.music-chip-sep { flex: none; }
+
+/* ---------- Music composer + trim editor --------------------------- */
+
+.music-composer { display: flex; flex-direction: column; gap: .6rem; }
+.music-composer-body { display: flex; flex-direction: column; gap: .55rem; }
+.music-cover-pick {
+  flex: none; width: 56px; height: 56px; display: grid; place-items: center;
+  border: 2px solid var(--line); background: var(--card); color: var(--accent); overflow: hidden;
+}
+.music-cover-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.music-cover-empty { line-height: 0; }
+
+.trim-editor { display: flex; flex-direction: column; gap: .6rem; }
+.trim-wave-wrap {
+  position: relative; border: 2px solid var(--line); background: var(--card-2);
+  overflow: hidden; touch-action: none;
+}
+.trim-wave {
+  display: block; width: 100%; height: 64px;
+  --wave-active: var(--accent);
+  --wave-idle: color-mix(in srgb, var(--muted) 40%, transparent);
+}
+.trim-overlay {
+  position: absolute; top: 0; bottom: 0; pointer-events: none;
+  border-inline: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.trim-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; font-size: .78rem; }
+.trim-side { display: inline-flex; align-items: center; gap: .3rem; }
+.trim-key { color: var(--muted); }
+.trim-clock { font-variant-numeric: tabular-nums; direction: ltr; }
+.trim-length { margin-inline-start: auto; font-family: var(--font-pixel); color: var(--accent); }
+.trim-sliders { display: flex; flex-direction: column; gap: .35rem; }
+.trim-range { width: 100%; accent-color: var(--accent); }
+
+/* ---------- Music tile in the profile grid ------------------------ */
+
+.post-grid .grid-item.grid-music { padding: 0; }
+.grid-music-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.grid-music-fallback { display: grid; place-items: center; color: var(--accent); background: var(--card-2); }
+.grid-music-fallback .pixel-icon { width: 2.1rem; height: 2.1rem; }
+.grid-music-scrim { position: absolute; inset: 0; background: linear-gradient(180deg, transparent 34%, rgba(10, 12, 26, .78)); }
+.grid-music-body {
+  position: absolute; inset-inline: 0; bottom: 0;
+  display: flex; flex-direction: column; gap: .05rem;
+  padding: .42rem; text-align: start; color: #fff; z-index: 2;
+}
+.grid-music-badge { display: inline-flex; color: #fff; line-height: 0; opacity: .9; }
+.grid-music-badge .pixel-icon { width: .8rem; height: .8rem; }
+.grid-music-title {
+  font-family: var(--font-pixel); font-weight: 600; font-size: .8rem; line-height: 1.2;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0, 0, 0, .6);
+}
+.grid-music-artist {
+  font-size: .68rem; line-height: 1.2; opacity: .85;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ---------- Small screens ----------------------------------------- */
+
+@media (max-width: 560px) {
+  .music-player { gap: .5rem; padding: .5rem; }
+  .music-art { width: 56px; height: 56px; }
+  .music-post { padding: .6rem; }
+  .music-post .music-art { width: 74px; height: 74px; }
+  .music-post .music-title { font-size: .96rem; }
+  .music-progress-row { gap: .3rem; }
+  .music-chip { font-size: .7rem; padding: .04rem .34rem .04rem .1rem; }
+  .music-chip-play { width: 1.25rem; height: 1.25rem; }
+  .music-chip-play .pixel-icon { width: .72rem; height: .72rem; }
+  .music-chip-text { gap: .25rem; }
+  .weather-chip { font-size: .72rem; }
+  .dna-row { font-size: .75rem; }
+  .trim-wave { height: 54px; }
+  .grid-music-title { font-size: .72rem; }
+  .grid-music-artist { font-size: .62rem; }
+}
+
+@media (max-width: 380px) {
+  .music-art { width: 48px; height: 48px; }
+  .music-post .music-art { width: 62px; height: 62px; }
+  .music-title { font-size: .82rem; }
+  .music-chip { font-size: .66rem; }
+  .music-chip-play { width: 1.15rem; height: 1.15rem; }
+  .dna-key { font-size: .72rem; }
+}
+
+/* Blue-cut and iron print themes get a dashed carved rule for the panel. */
+[data-theme='bluecut'] .dna-body,
+[data-theme='iron'] .dna-body,
+[data-theme='persian'] .dna-body { border-style: dashed; }

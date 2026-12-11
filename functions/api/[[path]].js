@@ -9,6 +9,7 @@
 
 import { buildZip, collectExport } from '../../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
+import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../../shared/postdna.js';
 
 const SESSION_COOKIE = 'pg_session';
 /* A long-lived, HttpOnly per-browser id groups the sessions that belong to one
@@ -71,6 +72,14 @@ const MAX_CONTEXT_PLACE = 120;
  * text — never HTML — and bounded so one post stays small. */
 const MAX_ARTICLE_TITLE = 120;
 const MAX_ARTICLE_BODY = 20000;
+
+/* Post music: a standalone Music Post or an optional 30–45s clip on an image
+ * post. Nothing here downloads or re-encodes audio on the server. */
+const MAX_MUSIC_TITLE = 80;
+const MAX_MUSIC_ARTIST = 80;
+const MAX_MUSIC_ALBUM = 80;
+const MIN_MUSIC_CLIP = 30;
+const MAX_MUSIC_CLIP = MAX_CLIP_SECONDS;
 
 /* Profile favorites: a small, ordered, optional list across seven categories.
  * Visibility is always enforced when the profile is read. The category is a
@@ -451,6 +460,26 @@ function postContext(row) {
   return { story, place, memoryAt, song };
 }
 
+/** Optional post music, or null when the post has none. */
+function postMusic(row) {
+  const audio = row.music_audio ? mediaUrl(row.music_audio) : '';
+  if (!audio) return null;
+  return {
+    title: row.music_title || '',
+    artist: row.music_artist || '',
+    album: row.music_album || '',
+    audio,
+    cover: row.music_cover ? mediaUrl(row.music_cover) : null,
+    duration: row.music_duration === null || row.music_duration === undefined
+      ? null : Number(row.music_duration),
+    clipStart: Number(row.music_clip_start) || 0,
+    clipEnd: row.music_clip_end === null || row.music_clip_end === undefined
+      ? null : Number(row.music_clip_end),
+    isPrimary: !!Number(row.music_is_primary || 0),
+    songId: row.music_song_id || null,
+  };
+}
+
 /* Home pin ---------------------------------------------------------- */
 
 const HOME_PIN_KEY = 'home_pin';
@@ -500,6 +529,11 @@ function postView(row, pinnedId = null) {
     coverMediaId: cover && cover.id !== null ? cover.id : null,
     coverCrop: row.cover_crop ? cropValue(row.cover_crop) : (cover ? cover.crop : null),
     caption: row.caption || '',
+    weather: row.weather || '',
+    editedAt: row.edited_at === null || row.edited_at === undefined ? null : Number(row.edited_at),
+    editCount: row.edit_count === null || row.edit_count === undefined ? null : Number(row.edit_count),
+    serial: postSerial(row.id, row.created_at),
+    music: postMusic(row),
     article: row.article_body
       ? { title: row.article_title || '', body: row.article_body }
       : null,
@@ -689,6 +723,10 @@ const POST_SELECT = `
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
     pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
     s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
+    mu.title AS music_title, mu.artist AS music_artist, mu.album AS music_album,
+    mu.audio AS music_audio, mu.cover AS music_cover, mu.duration AS music_duration,
+    mu.clip_start AS music_clip_start, mu.clip_end AS music_clip_end,
+    mu.source AS music_source, mu.is_primary AS music_is_primary, mu.song_id AS music_song_id,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -709,6 +747,7 @@ const POST_SELECT = `
   LEFT JOIN post_spoilers pe ON pe.post_id = p.id
   LEFT JOIN post_contexts pcx ON pcx.post_id = p.id
   LEFT JOIN songs s ON s.id = pcx.song_id
+  LEFT JOIN post_music mu ON mu.post_id = p.id
 `;
 
 /* A repost joins the reshared post with the resharer. The two leading `?`
@@ -722,6 +761,10 @@ const REPOST_SELECT = `
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
     pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
     s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
+    mu.title AS music_title, mu.artist AS music_artist, mu.album AS music_album,
+    mu.audio AS music_audio, mu.cover AS music_cover, mu.duration AS music_duration,
+    mu.clip_start AS music_clip_start, mu.clip_end AS music_clip_end,
+    mu.source AS music_source, mu.is_primary AS music_is_primary, mu.song_id AS music_song_id,
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -745,6 +788,7 @@ const REPOST_SELECT = `
   LEFT JOIN post_spoilers pe ON pe.post_id = p.id
   LEFT JOIN post_contexts pcx ON pcx.post_id = p.id
   LEFT JOIN songs s ON s.id = pcx.song_id
+  LEFT JOIN post_music mu ON mu.post_id = p.id
 `;
 
 const CONV_SELECT = `
@@ -3531,6 +3575,138 @@ async function savePostContext(env, postId, story, place, memoryAt, songId) {
   ).bind(postId, story, place, memoryAt, songId).run();
 }
 
+/** Normalize a music request from JSON or multipart into a plain object (no
+ *  file handling). Returns null when the request carries no music at all. */
+function normalizeMusicMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const sourceDuration = Number(raw.duration ?? raw.sourceDuration) || 0;
+  const clip = normalizeClip(raw.clipStart, raw.clipEnd, sourceDuration);
+  return {
+    primary: !!(raw.primary || raw.isPrimary),
+    songId: toStringId(raw.songId),
+    title: clampText(raw.title, MAX_MUSIC_TITLE),
+    artist: clampText(raw.artist, MAX_MUSIC_ARTIST),
+    album: clampText(raw.album, MAX_MUSIC_ALBUM),
+    clipStart: clip.start,
+    clipEnd: clip.end,
+    sourceDuration,
+  };
+}
+
+function musicMetaFromForm(form) {
+  if (String(form.get('musicPresent')) !== 'true') return null;
+  return normalizeMusicMeta({
+    primary: String(form.get('musicPrimary')) === 'true',
+    songId: form.get('musicSongId'),
+    title: form.get('musicTitle'),
+    artist: form.get('musicArtist'),
+    album: form.get('musicAlbum'),
+    clipStart: form.get('musicClipStart'),
+    clipEnd: form.get('musicClipEnd'),
+    duration: form.get('musicDuration'),
+  });
+}
+
+/** Turn a music request into a storable record, uploading only genuinely new
+ *  bytes. Reusing the author's own profile song shares its bytes (no copy). */
+async function resolvePostMusic(env, userId, meta, audioFile, coverFile, isPrimary, existing = null) {
+  const created = [];
+  try {
+    const song = meta.songId
+      ? await env.DB.prepare('SELECT * FROM songs WHERE id = ? AND user_id = ?').bind(meta.songId, userId).first()
+      : null;
+    let audioKey = '';
+    let songId = null;
+    let source = 'upload';
+    let title = meta.title;
+    let artist = meta.artist;
+
+    if (audioFile && typeof audioFile !== 'string' && audioFile.size > 0) {
+      audioKey = await saveAudio(env, audioFile, 'music', MAX_AUDIO_BYTES);
+      created.push(audioKey);
+      if (song) { if (!title) title = song.title || ''; if (!artist) artist = song.artist || ''; }
+    } else if (song) {
+      audioKey = song.audio;
+      songId = song.id;
+      source = 'profile';
+      if (!title) title = song.title || '';
+      if (!artist) artist = song.artist || '';
+    } else if (existing && existing.audio) {
+      // Metadata-only edit of an existing clip: keep its exact audio bytes.
+      audioKey = existing.audio;
+      songId = existing.song_id ? existing.song_id : null;
+      source = existing.source || 'upload';
+      if (!title) title = existing.title || '';
+      if (!artist) artist = existing.artist || '';
+    } else {
+      throw new HttpError(400, 'Add an audio file or pick one of your songs.');
+    }
+
+    let coverKey = null;
+    if (coverFile && typeof coverFile !== 'string' && coverFile.size > 0) {
+      coverKey = await saveUpload(env, coverFile, 'musiccover', MAX_IMAGE_BYTES);
+      created.push(coverKey);
+    } else if (song && song.cover) {
+      coverKey = song.cover;
+    } else if (existing && existing.cover) {
+      coverKey = existing.cover;
+    }
+
+    // Image-post clips are capped at 45s; standalone music keeps the full track.
+    let clipStart = meta.clipStart;
+    let clipEnd = meta.clipEnd;
+    if (!isPrimary && meta.sourceDuration > MAX_CLIP_SECONDS) {
+      if (clipEnd === null) clipEnd = clipStart + MAX_CLIP_SECONDS;
+      else if (clipEnd - clipStart > MAX_CLIP_SECONDS) clipEnd = clipStart + MAX_CLIP_SECONDS;
+    }
+
+    let duration = null;
+    if (clipEnd !== null) duration = Math.round((clipEnd - clipStart) * 1000) / 1000;
+    else if (meta.sourceDuration > 0) duration = Math.round(meta.sourceDuration * 1000) / 1000;
+
+    return {
+      created,
+      record: {
+        songId,
+        title,
+        artist,
+        album: meta.album,
+        audio: audioKey,
+        cover: coverKey,
+        duration,
+        clipStart,
+        clipEnd,
+        source,
+        isPrimary: isPrimary ? 1 : 0,
+      },
+    };
+  } catch (error) {
+    for (const key of created) await removeUpload(env, key);
+    throw error;
+  }
+}
+
+async function savePostMusic(env, postId, record) {
+  await env.DB.prepare(
+    `INSERT INTO post_music (post_id, song_id, title, artist, album, audio, cover, duration, clip_start, clip_end, source, is_primary, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(post_id) DO UPDATE SET song_id = excluded.song_id, title = excluded.title,
+       artist = excluded.artist, album = excluded.album, audio = excluded.audio, cover = excluded.cover,
+       duration = excluded.duration, clip_start = excluded.clip_start, clip_end = excluded.clip_end,
+       source = excluded.source, is_primary = excluded.is_primary`,
+  ).bind(
+    postId, record.songId, record.title, record.artist, record.album, record.audio, record.cover,
+    record.duration, record.clipStart, record.clipEnd, record.source, record.isPrimary, Date.now(),
+  ).run();
+}
+
+/** Remove a post's music row, returning the audio/cover keys it held. */
+async function removePostMusicRow(env, postId) {
+  const row = await env.DB.prepare('SELECT audio, cover FROM post_music WHERE post_id = ?').bind(postId).first();
+  await env.DB.prepare('DELETE FROM post_music WHERE post_id = ?').bind(postId).run();
+  return row ? [row.audio, row.cover].filter(Boolean) : [];
+}
+
 /* ------------------------------------------------------------------ */
 /* Collaborative posts                                                 */
 /* ------------------------------------------------------------------ */
@@ -3637,6 +3813,11 @@ async function createPost(request, env, { user }) {
   // Long-form article fields; empty for every note/photo/poll.
   let articleTitle = '';
   let articleBody = '';
+  // Pixel Weather mood ('' = none) and the optional Music Post / image clip.
+  let weather = '';
+  let musicMeta = null;
+  let musicAudioFile = null;
+  let musicCoverFile = null;
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image. A poll carries its own content, so a caption is
@@ -3658,7 +3839,9 @@ async function createPost(request, env, { user }) {
       articleTitle = clampText(body.article.title, MAX_ARTICLE_TITLE);
       articleBody = normalizeArticleBody(body.article.body ?? body.article.content);
     }
-    if (!caption && !pollInput && !articleBody) throw new HttpError(400, 'A note cannot be empty.');
+    weather = sanitizeWeather(body.weather);
+    musicMeta = normalizeMusicMeta(body.music);
+    if (!caption && !pollInput && !articleBody && !musicMeta) throw new HttpError(400, 'A note cannot be empty.');
   } else if (contentType.includes('multipart/form-data')) {
     const form = await request.formData();
     const gallery = form.getAll('images').filter((file) => file && typeof file !== 'string' && file.size > 0);
@@ -3733,7 +3916,13 @@ async function createPost(request, env, { user }) {
     for (const value of reuseMedia) {
       if (value && (await ownedMediaKey(env, user.id, value)) && (await mediaKeyExists(env, value))) { reusedOk = true; break; }
     }
-    if (!files.length && !reusedOk) throw new HttpError(400, 'Please choose an image.');
+    weather = sanitizeWeather(form.get('weather'));
+    musicMeta = musicMetaFromForm(form);
+    musicAudioFile = form.get('musicAudio');
+    musicCoverFile = form.get('musicCover');
+    if (musicAudioFile && typeof musicAudioFile === 'string') musicAudioFile = null;
+    if (musicCoverFile && typeof musicCoverFile === 'string') musicCoverFile = null;
+    if (!files.length && !reusedOk && !musicMeta) throw new HttpError(400, 'Please choose an image.');
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
@@ -3779,12 +3968,25 @@ async function createPost(request, env, { user }) {
   const coverDims = (slides[0] && dims[slides[0].source]) || { width: null, height: null };
   const coverCrop = (slides[0] && crops[slides[0].source]) || '';
   const createdAt = Date.now();
+
+  // A music request with no image is a standalone Music Post; with an image it
+  // is an optional clip on that post.
+  let musicResolved = null;
+  try {
+    if (musicMeta) {
+      musicResolved = await resolvePostMusic(env, user.id, musicMeta, musicAudioFile, musicCoverFile, !slides.length);
+    }
+  } catch (error) {
+    for (const key of keys) await removeUpload(env, key);
+    throw error;
+  }
+
   let postId;
   try {
     const result = await env.DB.prepare(
-      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, article_title, article_body, comments_enabled, preview_disabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
+      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, article_title, article_body, comments_enabled, preview_disabled, weather, edit_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?)',
     )
-      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, articleTitle, articleBody, previewDisabled ? 1 : 0, createdAt)
+      .bind(user.id, cover, coverDims.width, coverDims.height, coverCrop, caption, articleTitle, articleBody, previewDisabled ? 1 : 0, weather, createdAt)
       .run();
     postId = result.meta.last_row_id;
     await syncMentions(env, 'post_mentions', 'post_id', postId, caption, user.id, { postId });
@@ -3833,6 +4035,7 @@ async function createPost(request, env, { user }) {
       if (statements.length) await env.DB.batch(statements);
     }
     await savePostContext(env, postId, contextStory, contextPlace, contextMemoryAt, contextSongId);
+    if (musicResolved) await savePostMusic(env, postId, musicResolved.record);
     await inviteCollaborators(env, postId, user, collaboratorNames);
   } catch (error) {
     // The post row (and any media rows) must not survive a failed transaction.
@@ -3843,12 +4046,18 @@ async function createPost(request, env, { user }) {
         /* the poll may not have been created */
       }
       try {
+        await env.DB.prepare('DELETE FROM post_music WHERE post_id = ?').bind(postId).run();
+      } catch {
+        /* the music row may not have been created */
+      }
+      try {
         await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId).run();
       } catch {
         /* the row may not have been created */
       }
     }
     for (const key of keys) await removeUpload(env, key);
+    if (musicResolved) for (const key of musicResolved.created) await removeUpload(env, key);
     throw error;
   }
 
@@ -3862,11 +4071,17 @@ async function deletePost(_request, env, { user, params }) {
   if (!row) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const media = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ?').bind(id).all();
+  const music = await env.DB.prepare('SELECT audio, cover FROM post_music WHERE post_id = ?').bind(id).first();
   await env.DB.prepare('DELETE FROM polls WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
   await pruneHashtags(env);
   await clearHomePin(env, id);
-  const keys = new Set([row.image, ...(media.results || []).map((item) => item.image)].filter(Boolean));
+  const keys = new Set([
+    row.image,
+    ...(media.results || []).map((item) => item.image),
+    music && music.audio,
+    music && music.cover,
+  ].filter(Boolean));
   await cleanupUploads(env, [...keys]);
   return json(200, { ok: true });
 }
@@ -4163,6 +4378,13 @@ async function updatePost(request, env, { user, params }) {
   // edit never disturbs a long-form post; they change only when sent.
   let articleTitle = row.article_title || '';
   let articleBody = row.article_body || '';
+  // Pixel Weather + post music edits. Music is only touched when the request
+  // carries it, so a caption-only edit never disturbs an existing track.
+  let weather = row.weather || '';
+  let musicTouched = false;
+  let musicMeta = null;
+  let musicAudioFile = null;
+  let musicCoverFile = null;
 
   const applyPresentation = async (get) => {
     const spoilerValue = get('spoiler');
@@ -4187,6 +4409,8 @@ async function updatePost(request, env, { user, params }) {
     }
     const mediaSpoilerValue = get('mediaSpoilers');
     if (mediaSpoilerValue !== undefined) mediaSpoilerList = asList(mediaSpoilerValue);
+    const weatherValue = get('weather');
+    if (weatherValue !== undefined) weather = sanitizeWeather(weatherValue);
     const imageCropValue = get('imageCrop');
     if (imageCropValue !== undefined) {
       imageCrop = sanitizeCrop(imageCropValue);
@@ -4237,6 +4461,17 @@ async function updatePost(request, env, { user, params }) {
     if (form.has('caption')) caption = clampText(form.get('caption'), 500);
     if (form.has('previewDisabled')) previewDisabled = String(form.get('previewDisabled')) === 'true';
     await applyPresentation((key) => (form.has(key) ? form.get(key) : undefined));
+    if (String(form.get('musicPresent')) === 'true') {
+      musicTouched = true;
+      musicMeta = musicMetaFromForm(form);
+      musicAudioFile = form.get('musicAudio');
+      musicCoverFile = form.get('musicCover');
+      if (musicAudioFile && typeof musicAudioFile === 'string') musicAudioFile = null;
+      if (musicCoverFile && typeof musicCoverFile === 'string') musicCoverFile = null;
+    } else if (String(form.get('musicPresent')) === 'remove') {
+      musicTouched = true;
+      musicMeta = null;
+    }
   } else {
     const body = await readJson(request);
     if (body.caption !== undefined) caption = clampText(body.caption, row.image ? 500 : 280);
@@ -4252,9 +4487,16 @@ async function updatePost(request, env, { user, params }) {
       }
     }
     await applyPresentation((key) => (key in body ? body[key] : undefined));
+    if (body.music !== undefined) {
+      musicTouched = true;
+      musicMeta = normalizeMusicMeta(body.music);
+    }
   }
 
-  if (!image && !caption && !articleBody) throw new HttpError(400, 'A note cannot be empty.');
+  const hasMusic = musicTouched
+    ? !!musicMeta
+    : !!(await env.DB.prepare('SELECT 1 AS x FROM post_music WHERE post_id = ?').bind(id).first());
+  if (!image && !caption && !articleBody && !hasMusic) throw new HttpError(400, 'A note cannot be empty.');
 
   const mediaRows = await env.DB.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')
     .bind(id)
@@ -4298,9 +4540,15 @@ async function updatePost(request, env, { user, params }) {
       .run();
   }
 
-  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, article_title = ?, article_body = ?, preview_disabled = ? WHERE id = ?')
-    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, articleTitle, articleBody, previewDisabled ? 1 : 0, id)
+  const captionChanged = caption !== (row.caption || '');
+  await env.DB.prepare('UPDATE posts SET image = ?, width = ?, height = ?, image_crop = ?, cover_media_id = ?, cover_crop = ?, caption = ?, article_title = ?, article_body = ?, preview_disabled = ?, weather = ?, edited_at = ? WHERE id = ?')
+    .bind(image, width, height, imageCrop, coverMediaId, coverCrop, caption, articleTitle, articleBody, previewDisabled ? 1 : 0, weather, Date.now(), id)
     .run();
+  // Only a real caption change advances the recorded count; a legacy NULL base
+  // becomes 1 (the first tracked edit) rather than a fabricated zero.
+  if (captionChanged) {
+    await env.DB.prepare('UPDATE posts SET edit_count = COALESCE(edit_count, 0) + 1 WHERE id = ?').bind(id).run();
+  }
   await syncMentions(env, 'post_mentions', 'post_id', id, caption, user.id, { postId: id });
   await syncPostHashtags(env, id, caption);
 
@@ -4332,6 +4580,19 @@ async function updatePost(request, env, { user, params }) {
       .filter((mediaId) => Number.isInteger(mediaId) && known.has(mediaId))
       .map((mediaId) => env.DB.prepare('INSERT OR IGNORE INTO post_media_spoilers (media_id) VALUES (?)').bind(mediaId));
     if (statements.length) await env.DB.batch(statements);
+  }
+
+  if (musicTouched) {
+    // Resolve first (this uploads any new bytes), so a failure leaves the
+    // existing track untouched. Then swap the row and clean up any upload keys
+    // the old track held that nothing else references.
+    const existingMusic = await env.DB.prepare('SELECT * FROM post_music WHERE post_id = ?').bind(id).first();
+    const resolved = musicMeta
+      ? await resolvePostMusic(env, user.id, musicMeta, musicAudioFile, musicCoverFile, !image, existingMusic)
+      : null;
+    const oldKeys = await removePostMusicRow(env, id);
+    if (resolved) await savePostMusic(env, id, resolved.record);
+    await cleanupUploads(env, oldKeys);
   }
 
   const updated = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, user.id, id).first();
@@ -6018,6 +6279,7 @@ async function uploadReferenced(env, key) {
     ['SELECT 1 AS x FROM saved_item_attachments WHERE key = ? OR thumb = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM posts WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM post_media WHERE image = ? LIMIT 1', [key]],
+    ['SELECT 1 AS x FROM post_music WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
@@ -6060,6 +6322,8 @@ async function filterUnreferencedUploads(env, keys) {
       `SELECT thumb AS k FROM saved_item_attachments WHERE thumb IN (${marks})`,
       `SELECT image AS k FROM posts WHERE image IN (${marks})`,
       `SELECT image AS k FROM post_media WHERE image IN (${marks})`,
+      `SELECT audio AS k FROM post_music WHERE audio IN (${marks})`,
+      `SELECT cover AS k FROM post_music WHERE cover IN (${marks})`,
       `SELECT audio AS k FROM songs WHERE audio IN (${marks})`,
       `SELECT cover AS k FROM songs WHERE cover IN (${marks})`,
       `SELECT avatar AS k FROM users WHERE avatar IN (${marks})`,

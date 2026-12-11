@@ -12,6 +12,8 @@ import { resolveDuplicate } from '../media-tools.js';
 import { hashtagSuggest } from '../hashtag-suggest.js';
 import { formatBytes } from '../media.js';
 import { articleToolbar } from '../article.js';
+import { weatherSelectOptions, weatherLabel } from '../weather.js';
+import { buildMusicComposer } from '../music.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -45,7 +47,8 @@ export async function renderCreate(mount) {
   const noteTab = el('button', { type: 'button' }, icon('pencil', 'sm'), ' ', t('create.note'));
   const articleTab = el('button', { type: 'button' }, icon('article', 'sm'), ' ', t('create.article'));
   const pollTab = el('button', { type: 'button' }, icon('poll', 'sm'), ' ', t('create.poll'));
-  tabs.append(photoTab, noteTab, articleTab, pollTab);
+  const musicTab = el('button', { type: 'button' }, icon('music', 'sm'), ' ', t('create.music'));
+  tabs.append(photoTab, noteTab, musicTab, articleTab, pollTab);
 
   const stage = el('div', { class: 'frame', style: { padding: '1rem' } });
   wrap.append(tabs, stage);
@@ -151,6 +154,7 @@ export async function renderCreate(mount) {
 
   photoTab.addEventListener('click', () => { if (mode !== 'photo') { mode = 'photo'; paint(); } });
   noteTab.addEventListener('click', () => { if (mode !== 'note') { mode = 'note'; paint(); } });
+  musicTab.addEventListener('click', () => { if (mode !== 'music') { mode = 'music'; paint(); } });
   articleTab.addEventListener('click', () => { if (mode !== 'article') { mode = 'article'; paint(); } });
   pollTab.addEventListener('click', () => { if (mode !== 'poll') { mode = 'poll'; paint(); } });
 
@@ -222,12 +226,19 @@ export async function renderCreate(mount) {
     contextPlace: '',
     contextMemoryAt: '',
     contextSongId: '',
+    weather: '',
     collaborators: [],
   };
   let ownSong = null;
+  let imageMusicComposer = null;
+  let musicPostComposer = null;
   if (state.user) {
     api.profile(state.user.username)
-      .then((data) => { ownSong = (data.songs && data.songs[0]) || null; })
+      .then((data) => {
+        ownSong = (data.songs && data.songs[0]) || null;
+        imageMusicComposer?.refresh();
+        musicPostComposer?.refresh();
+      })
       .catch(() => { /* no profile song available */ });
   }
 
@@ -306,6 +317,15 @@ export async function renderCreate(mount) {
     }
     music.addEventListener('change', () => { extras.contextSongId = music.value; });
 
+    // Pixel Weather: an optional, presentation-only mood for this post.
+    const weather = el('select', { class: 'weather-select' });
+    for (const mood of weatherSelectOptions()) {
+      const option = el('option', { value: mood, text: weatherLabel(mood) });
+      if (extras.weather === mood) option.selected = true;
+      weather.appendChild(option);
+    }
+    weather.addEventListener('change', () => { extras.weather = weather.value; });
+
     return el('div', { class: 'post-extras' },
       el('details', { class: 'extras-disclosure' },
         el('summary', {}, icon('eyeOff', 'sm'), ' ', t('spoiler.toggle')),
@@ -328,6 +348,7 @@ export async function renderCreate(mount) {
           el('div', { class: 'field' }, el('label', { text: t('context.place') }), place),
           el('div', { class: 'field' }, el('label', { text: t('context.memory') }), memory),
           el('div', { class: 'field' }, el('label', { text: t('context.music') }), music),
+          el('div', { class: 'field' }, el('label', { text: t('weather.label') }), weather),
         ),
       ),
       collaboratorsRow(),
@@ -344,6 +365,7 @@ export async function renderCreate(mount) {
       contextPlace: extras.contextPlace,
       contextMemoryAt: extras.contextMemoryAt,
       contextSongId: extras.contextSongId,
+      weather: extras.weather,
       collaborators: extras.collaborators,
     };
   }
@@ -352,10 +374,12 @@ export async function renderCreate(mount) {
   function paint() {
     photoTab.classList.toggle('active', mode === 'photo');
     noteTab.classList.toggle('active', mode === 'note');
+    musicTab.classList.toggle('active', mode === 'music');
     articleTab.classList.toggle('active', mode === 'article');
     pollTab.classList.toggle('active', mode === 'poll');
     clear(stage);
     if (mode === 'note') paintNote();
+    else if (mode === 'music') paintMusic();
     else if (mode === 'article') paintArticle();
     else if (mode === 'poll') paintPoll();
     else paintPhoto();
@@ -424,6 +448,7 @@ export async function renderCreate(mount) {
         photoPreviewLabel,
       ),
       extrasPanel(),
+      el('div', { class: 'field mt' }, ensureImageComposer().node),
       errorBox,
       uploadQueue.node,
       el('div', { class: 'row wrap' }, photoShareBtn, photoCancelBtn),
@@ -725,7 +750,9 @@ export async function renderCreate(mount) {
     form.append('contextPlace', meta.contextPlace);
     form.append('contextMemoryAt', meta.contextMemoryAt);
     form.append('contextSongId', meta.contextSongId);
+    form.append('weather', meta.weather);
     form.append('collaborators', JSON.stringify(meta.collaborators));
+    if (imageMusicComposer) imageMusicComposer.appendTo(form);
     return form;
   }
 
@@ -743,6 +770,17 @@ export async function renderCreate(mount) {
 
     uploadController = new AbortController();
     try {
+      // A large attached clip is compressed with the shared engine first; the
+      // original file is never modified, only the bytes sent for this post.
+      if (imageMusicComposer && imageMusicComposer.hasTrack()) {
+        await imageMusicComposer.prepare(({ ratio }) => {
+          clear(photoShareBtn);
+          photoShareBtn.append(el('span', { class: 'spinner sm' }),
+            t('songs.compressing', { percent: formatNumber(Math.round((ratio || 0) * 100)) }));
+        });
+        clear(photoShareBtn);
+        photoShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
+      }
       await api.createPostWithProgress(buildPhotoForm(), (ratio) => uploadQueue.progress(ratio), {
         signal: uploadController.signal,
       });
@@ -768,6 +806,95 @@ export async function renderCreate(mount) {
   }
 
   photoShareBtn.addEventListener('click', submitPhotos);
+
+  /* ---- image-post music (optional clip) + standalone music mode ---- */
+  function ensureImageComposer() {
+    if (!imageMusicComposer) imageMusicComposer = buildMusicComposer({ ownSong: () => ownSong, standalone: false });
+    return imageMusicComposer;
+  }
+  function ensureMusicComposer() {
+    if (!musicPostComposer) musicPostComposer = buildMusicComposer({ ownSong: () => ownSong, standalone: true });
+    return musicPostComposer;
+  }
+
+  const musicCaption = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '500', placeholder: t('music.captionPlaceholder') });
+  const musicCaptionSuggest = hashtagSuggest(musicCaption);
+  const musicError = el('div');
+  const musicShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button' }, icon('send', 'sm'), t('music.publish'));
+  let musicBusy = false;
+
+  function musicMetaForm() {
+    const meta = metaPayload();
+    const form = new FormData();
+    form.append('caption', musicCaption.value);
+    form.append('previewDisabled', String(previewDisabled));
+    form.append('spoiler', String(meta.spoiler));
+    form.append('spoilerLabel', meta.spoilerLabel);
+    form.append('spoilerLabelText', meta.spoilerLabelText);
+    form.append('contextStory', meta.contextStory);
+    form.append('contextPlace', meta.contextPlace);
+    form.append('contextMemoryAt', meta.contextMemoryAt);
+    form.append('contextSongId', meta.contextSongId);
+    form.append('weather', meta.weather);
+    form.append('collaborators', JSON.stringify(meta.collaborators));
+    return form;
+  }
+
+  async function submitMusic() {
+    if (musicBusy) return;
+    const composer = ensureMusicComposer();
+    if (!composer.hasTrack()) {
+      musicError.replaceChildren(el('div', { class: 'form-error', text: t('music.needTrack') }));
+      return;
+    }
+    musicBusy = true;
+    musicShareBtn.disabled = true;
+    musicError.replaceChildren();
+    clear(musicShareBtn);
+    musicShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
+    try {
+      await composer.prepare(({ ratio }) => {
+        clear(musicShareBtn);
+        musicShareBtn.append(el('span', { class: 'spinner sm' }),
+          t('songs.compressing', { percent: formatNumber(Math.round((ratio || 0) * 100)) }));
+      });
+      clear(musicShareBtn);
+      musicShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
+      const form = musicMetaForm();
+      composer.appendTo(form);
+      const { post } = await api.createPost(form);
+      toast(t('music.posted'), 'success');
+      musicCaption.value = '';
+      musicPostComposer = null;
+      navigate(post ? `/p/${post.id}` : '/');
+    } catch (error) {
+      musicError.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+      clear(musicShareBtn);
+      musicShareBtn.append(icon('send', 'sm'), t('music.publish'));
+      musicShareBtn.disabled = false;
+    } finally {
+      musicBusy = false;
+    }
+  }
+  musicShareBtn.addEventListener('click', submitMusic);
+
+  function paintMusic() {
+    const composer = ensureMusicComposer();
+    stage.append(
+      el('p', { class: 'hint', text: t('music.postHint') }),
+      composer.node,
+      el('div', { class: 'field' },
+        el('label', { text: t('music.caption') }),
+        musicCaption,
+        musicCaptionSuggest,
+        photoPreviewLabel),
+      extrasPanel(),
+      musicError,
+      el('div', { class: 'note-foot' },
+        el('span', { class: 'hint', text: t('music.publishHint') }),
+        musicShareBtn),
+    );
+  }
 
   function paintNote() {
     syncNote();

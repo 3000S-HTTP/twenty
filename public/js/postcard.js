@@ -13,6 +13,9 @@ import { pollWidget } from './poll.js';
 import { openLikesModal } from './components.js';
 import { articlePreview, renderArticle, editArticleDialog } from './article.js';
 import { openReportDialog } from './report-center.js';
+import { weatherLayer, weatherChip, weatherSelectOptions, weatherLabel } from './weather.js';
+import { musicPlayer, musicHeaderChip, buildMusicComposer } from './music.js';
+import { postDnaPanel } from './postdna.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -455,6 +458,49 @@ function editPostDialog(post) {
     let replacedCrop = null;
     let dragId = null;
 
+    // Music clip editing is available on image posts and on standalone Music
+    // Posts (never on notes, articles or polls).
+    const isMusicPost = !!post.music && !post.image;
+    const canMusic = !isNote && !post.article && !post.pollId;
+    let ownSong = null;
+    if (state.user) {
+      api.profile(state.user.username)
+        .then((data) => { ownSong = (data.songs && data.songs[0]) || null; })
+        .catch(() => { /* no profile song available */ });
+    }
+    let musicComposer = null;
+    const getMusicComposer = () => {
+      if (!musicComposer) {
+        musicComposer = buildMusicComposer({
+          ownSong: () => ownSong,
+          standalone: isMusicPost,
+          initial: post.music
+            ? {
+              active: true,
+              songId: post.music.songId || '',
+              title: post.music.title || '',
+              artist: post.music.artist || '',
+              album: post.music.album || '',
+              clipStart: post.music.clipStart || 0,
+              clipEnd: post.music.clipEnd === undefined ? null : post.music.clipEnd,
+              duration: post.music.duration || 0,
+              coverUrl: post.music.cover || '',
+            }
+            : null,
+        });
+      }
+      return musicComposer;
+    };
+
+    let weatherValue = post.weather || '';
+    const weatherSelectEl = el('select', { class: 'weather-select' });
+    for (const mood of weatherSelectOptions()) {
+      const option = el('option', { value: mood, text: weatherLabel(mood) });
+      if (weatherValue === mood) option.selected = true;
+      weatherSelectEl.appendChild(option);
+    }
+    weatherSelectEl.addEventListener('change', () => { weatherValue = weatherSelectEl.value; });
+
     const textarea = el('textarea', {
       class: 'edit-caption content-input', dir: 'auto', maxlength: isNote ? '280' : '500',
     });
@@ -649,6 +695,7 @@ function editPostDialog(post) {
         contextPlace: placeInput.value.trim(),
         contextMemoryAt: memoryInput.value || '',
         contextSongId: musicSelect.value || '',
+        weather: weatherSelectEl.value,
       });
 
       box.appendChild(el('div', { class: 'field' },
@@ -669,8 +716,13 @@ function editPostDialog(post) {
           el('div', { class: 'field' }, el('label', { text: t('context.place') }), placeInput),
           el('div', { class: 'field' }, el('label', { text: t('context.memory') }), memoryInput),
           el('div', { class: 'field' }, el('label', { text: t('context.music') }), musicSelect),
+          el('div', { class: 'field' }, el('label', { text: t('weather.label') }), weatherSelectEl),
         ),
       ));
+
+      if (canMusic) {
+        box.appendChild(el('div', { class: 'field' }, getMusicComposer().node));
+      }
 
       box.appendChild(errorBox);
 
@@ -687,13 +739,38 @@ function editPostDialog(post) {
         try {
           let payload;
           const meta = metaPayload();
-          if (replaced && !hasCarousel) {
+          const music = canMusic ? getMusicComposer() : null;
+          const addingMusic = !!(music && music.hasTrack() && !post.music);
+          const keepingMusic = !!(music && post.music && music.state.active);
+          const removingMusic = !!(music && post.music && !music.state.active);
+          const sendMusic = addingMusic || keepingMusic;
+          if (music && sendMusic) {
+            await music.prepare(({ ratio }) => {
+              errorBox.replaceChildren(el('div', { class: 'hint', text: t('songs.compressing', { percent: formatNumber(Math.round((ratio || 0) * 100)) }) }));
+            });
+            errorBox.replaceChildren();
+          }
+          const needForm = (replaced && !hasCarousel) || sendMusic || removingMusic;
+          if (needForm) {
             payload = new FormData();
-            payload.append('image', replaced.blob, replaced.name);
             payload.append('caption', text);
-            if (replaced.width) payload.append('width', String(replaced.width));
-            if (replaced.height) payload.append('height', String(replaced.height));
-            payload.append('imageCrop', cropPayload(replacedCrop));
+            if (replaced && !hasCarousel) {
+              payload.append('image', replaced.blob, replaced.name);
+              if (replaced.width) payload.append('width', String(replaced.width));
+              if (replaced.height) payload.append('height', String(replaced.height));
+              payload.append('imageCrop', cropPayload(replacedCrop));
+            } else if (!hasCarousel) {
+              payload.append('imageCrop', cropPayload(singleCrop));
+            }
+            if (hasCarousel) {
+              const chosen = coverId ? working.find((slide) => slide.id === coverId) : working[0];
+              payload.append('mediaOrder', JSON.stringify(working.map((slide) => slide.id).filter(Boolean)));
+              payload.append('mediaCrops', JSON.stringify(working
+                .filter((slide) => slide.id)
+                .map((slide) => ({ id: slide.id, crop: cropPayload(slide.crop) }))));
+              if (coverId) payload.append('coverMediaId', String(coverId));
+              payload.append('coverCrop', cropPayload(chosen ? chosen.crop : coverCrop));
+            }
             payload.append('spoiler', String(meta.spoiler));
             payload.append('spoilerLabel', meta.spoilerLabel);
             payload.append('spoilerLabelText', meta.spoilerLabelText);
@@ -701,6 +778,9 @@ function editPostDialog(post) {
             payload.append('contextPlace', meta.contextPlace);
             payload.append('contextMemoryAt', meta.contextMemoryAt);
             payload.append('contextSongId', meta.contextSongId);
+            payload.append('weather', meta.weather);
+            if (music && removingMusic) music.appendTo(payload, { remove: true });
+            else if (music && sendMusic) music.appendTo(payload);
           } else if (hasCarousel) {
             const chosen = coverId ? working.find((slide) => slide.id === coverId) : working[0];
             payload = {
@@ -737,12 +817,40 @@ function editPostDialog(post) {
   });
 }
 
+/** A stable wrapper that carries the decorative weather layer for a post's
+ *  mood. The layer lives in its own slot so editing the mood updates it in
+ *  place without rebuilding the image or the player. */
+function withWeather(node, mood) {
+  if (!node) return node;
+  const slot = el('span', { class: 'post-weather-slot' });
+  const layer = weatherLayer(mood);
+  if (layer) slot.appendChild(layer);
+  return el('div', { class: 'post-media-weather' }, node, slot);
+}
+
+/** Swap the weather layer inside an already-rendered media wrapper. */
+function repaintWeather(node, mood) {
+  const slot = node && node.querySelector ? node.querySelector('.post-weather-slot') : null;
+  if (!slot) return;
+  clear(slot);
+  const layer = weatherLayer(mood);
+  if (layer) slot.appendChild(layer);
+}
+
+/** The prominent body of a standalone Music Post. It never looks like a photo:
+ *  it is a full-width player with large artwork, title/artist and controls. */
+function musicPostBody(post) {
+  const player = musicPlayer(post.music || {}, { onError: () => toast(t('music.playError'), 'error') });
+  return withWeather(el('div', { class: 'music-post' }, player), post.weather);
+}
+
 /** A single post card used by the feed, profiles and post pages. */
 export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange, full = false } = {}) {
   const card = el('article', { class: 'post frame' });
   const isPoll = !!post.pollId;
   const isArticle = !!post.article;
-  const isNote = !post.image && !isPoll && !isArticle;
+  const isMusic = !!post.music && !post.image;
+  const isNote = !post.image && !isPoll && !isArticle && !isMusic;
   const slides = postSlides(post);
   const isCarousel = slides.length > 1;
 
@@ -914,6 +1022,20 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     }
     if (updated.spoiler !== undefined) post.spoiler = updated.spoiler;
     if (updated.collaborators !== undefined) post.collaborators = updated.collaborators;
+    if (updated.weather !== undefined) {
+      post.weather = updated.weather;
+      paintWeather();
+      repaintWeather(media, post.weather);
+    }
+    if (updated.music !== undefined) {
+      post.music = updated.music || null;
+      if (isMusic) {
+        const next = musicPostBody(post);
+        if (media) { media.replaceWith(next); media = next; }
+      } else {
+        paintMusicChip();
+      }
+    }
     if (updated.context !== undefined) {
       post.context = updated.context;
       const nextContext = contextBlock(post);
@@ -1083,6 +1205,13 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     return btn;
   };
 
+  // An image post may carry an optional music clip; its compact mark sits in the
+  // header beside the username and shows only the title, artist and play/pause.
+  // It is a direct child of the header (not of the narrow name column) so that on
+  // small screens it can take a full-width row of its own instead of being
+  // squeezed into the width left over beside the username.
+  const musicChipSlot = el('span', { class: 'music-head-slot' });
+
   const head = el('div', { class: 'post-head' },
     avatar(post.author, 42),
     el('div', { class: 'who' },
@@ -1099,18 +1228,31 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         collabAttribution(post),
       ),
     ),
+    musicChipSlot,
     el('div', { class: 'spacer' }),
     state.user && post.author.id === state.user.id ? ownerActions() : postMenu(),
   );
 
-  const mediaImg = !isNote && !isCarousel ? el('img', {
+  function paintMusicChip() {
+    clear(musicChipSlot);
+    const hasMusic = !!(post.image && post.music);
+    head.classList.toggle('has-music', hasMusic);
+    if (hasMusic) {
+      musicChipSlot.appendChild(musicHeaderChip(post.music, { onError: () => toast(t('music.playError'), 'error') }));
+    }
+  }
+  paintMusicChip();
+
+  const mediaImg = !isNote && !isMusic && !isCarousel ? el('img', {
     src: post.image,
     alt: post.caption || t('card.photoBy', { name: authorName(post.author) }),
     loading: 'lazy',
     decoding: 'async',
   }) : null;
   let media = null;
-  if (!isNote && !isPoll) {
+  if (isMusic) {
+    media = musicPostBody(post);
+  } else if (!isNote && !isPoll) {
     if (isCarousel) {
       media = carouselViewer(post, slides);
     } else {
@@ -1120,6 +1262,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         ? withSpoiler(anchor, { label: spoilerLabelText(post), key: sessionKey(post.id, (slides[0] && slides[0].id) ?? 0) })
         : anchor;
     }
+    media = withWeather(media, post.weather);
   }
 
   const captionPreviews = !post.previewDisabled && state.user?.linkPreviews !== false;
@@ -1186,11 +1329,21 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   card.addEventListener('comments:count', paintViewComments);
 
   let contextNode = contextBlock(post);
+  const weatherSlot = el('span', { class: 'weather-slot' });
+  function paintWeather() {
+    clear(weatherSlot);
+    const chip = post.weather ? weatherChip(post.weather, { compact: true }) : null;
+    if (chip) weatherSlot.appendChild(chip);
+  }
+  paintWeather();
+
+  const dnaNode = postDnaPanel(post);
   const body = el('div', { class: 'post-body' },
-    el('div', { class: 'row wrap post-stats' }, likeCountBtn, repostCountEl, commentsOff),
+    el('div', { class: 'row wrap post-stats' }, likeCountBtn, repostCountEl, commentsOff, weatherSlot),
     captionSlot,
     contextNode,
     viewCommentsBtn,
+    dnaNode,
     el('p', { class: 'post-time', text: fullDate(post.createdAt) }),
   );
 
@@ -1216,9 +1369,11 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
  *  A text note that contains a URL becomes a square link preview instead of
  *  showing the raw URL. */
 export function gridItem(post, { reposted = false, onClick } = {}) {
-  const isNote = !post.image;
+  const isMusic = !!post.music && !post.image;
+  const isNote = !post.image && !isMusic;
   const isPoll = !!post.pollId;
   if (post.article) return articleGridItem(post, { reposted });
+  if (isMusic) return musicGridItem(post, { reposted });
   const slides = postSlides(post);
   const covered = (post.spoiler && post.spoiler.enabled) || (slides[0] && slides[0].spoiler);
   const linkUrl = isNote && !isPoll ? firstUrl(post.caption) : null;
@@ -1336,6 +1491,35 @@ function pollGridItem(post, { reposted = false } = {}) {
       }, icon(reactionIcon(), 'sm'), formatNumber(post.likeCount)),
       el('span', {}, icon('chat', 'sm'), formatNumber(post.commentCount)),
     ),
+  );
+}
+
+/** Square Music Post tile for the profile grid: prominent artwork (or a
+ *  pixel music mark), the title/artist, and the shared stats overlay. It opens
+ *  the internal post, exactly like the other tiles. */
+function musicGridItem(post, { reposted = false } = {}) {
+  const music = post.music || {};
+  const title = music.title || t('music.untitled');
+  return el('button', {
+    class: 'grid-item grid-music',
+    type: 'button',
+    'aria-label': title,
+    title,
+    onClick: () => navigate(`/p/${post.id}`),
+  },
+    music.cover
+      ? el('img', { class: 'grid-music-art', src: music.cover, alt: '', loading: 'lazy', decoding: 'async' })
+      : el('span', { class: 'grid-music-art grid-music-fallback' }, icon('music')),
+    el('span', { class: 'grid-music-scrim', 'aria-hidden': 'true' }),
+    el('span', { class: 'grid-music-body' },
+      el('span', { class: 'grid-music-badge' }, icon('music', 'sm')),
+      el('span', { class: 'grid-music-title', dir: 'auto', text: title }),
+      music.artist ? el('span', { class: 'grid-music-artist', dir: 'auto', text: music.artist }) : null,
+    ),
+    reposted
+      ? el('span', { class: 'grid-repost-flag', role: 'img', 'aria-label': t('repost.label') }, icon('repost', 'sm'))
+      : null,
+    gridStatsOverlay(post),
   );
 }
 
