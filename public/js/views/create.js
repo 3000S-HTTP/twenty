@@ -6,7 +6,7 @@ import { t, formatNumber } from '../i18n.js';
 import { openCropEditor, cropPayload } from '../imgedit.js';
 import { applyCrop } from '../crop.js';
 import { buildPollComposer } from '../poll.js';
-import { openMultiUserPicker } from '../components.js';
+import { openMultiUserPicker, segmentedNav } from '../components.js';
 import { createUploadManager } from '../upload-manager.js';
 import { resolveDuplicate } from '../media-tools.js';
 import { hashtagSuggest } from '../hashtag-suggest.js';
@@ -42,18 +42,25 @@ export async function renderCreate(mount) {
   wrap.appendChild(el('h1', { class: 'page-title' }, icon('imagePlus'), t('create.title')));
   mount.appendChild(wrap);
 
-  const tabs = el('div', { class: 'tabs' });
-  const photoTab = el('button', { type: 'button' }, icon('image', 'sm'), ' ', t('create.photo'));
-  const noteTab = el('button', { type: 'button' }, icon('pencil', 'sm'), ' ', t('create.note'));
-  const articleTab = el('button', { type: 'button' }, icon('article', 'sm'), ' ', t('create.article'));
-  const pollTab = el('button', { type: 'button' }, icon('poll', 'sm'), ' ', t('create.poll'));
-  const musicTab = el('button', { type: 'button' }, icon('music', 'sm'), ' ', t('create.music'));
-  tabs.append(photoTab, noteTab, musicTab, articleTab, pollTab);
+  /* The post-kind selector: a compact, icon-first segmented nav that matches the
+     Home and Notifications filters. The selected kind expands to show its label;
+     every other kind stays icon-only. Choosing a kind repaints the stage. */
+  let mode = 'photo';
+  const modeNav = segmentedNav({
+    ariaLabel: t('create.title'),
+    selected: mode,
+    items: [
+      { id: 'photo', label: t('create.photo'), icon: 'image' },
+      { id: 'note', label: t('create.note'), icon: 'pencil' },
+      { id: 'music', label: t('create.music'), icon: 'music' },
+      { id: 'article', label: t('create.article'), icon: 'article' },
+      { id: 'poll', label: t('create.poll'), icon: 'poll' },
+    ],
+    onSelect: (id) => { mode = id; paint(); },
+  });
 
   const stage = el('div', { class: 'frame', style: { padding: '1rem' } });
-  wrap.append(tabs, stage);
-
-  let mode = 'photo';
+  wrap.append(modeNav.node, stage);
   /** @type {Array<{blob: Blob, width: number|null, height: number|null, name: string, size: number, key: string, url: string, crop: object|null}>} */
   let selected = [];
   let dragIndex = null;
@@ -152,11 +159,7 @@ export async function renderCreate(mount) {
   };
   noteInput.addEventListener('input', syncNote);
 
-  photoTab.addEventListener('click', () => { if (mode !== 'photo') { mode = 'photo'; paint(); } });
-  noteTab.addEventListener('click', () => { if (mode !== 'note') { mode = 'note'; paint(); } });
-  musicTab.addEventListener('click', () => { if (mode !== 'music') { mode = 'music'; paint(); } });
-  articleTab.addEventListener('click', () => { if (mode !== 'article') { mode = 'article'; paint(); } });
-  pollTab.addEventListener('click', () => { if (mode !== 'poll') { mode = 'poll'; paint(); } });
+  /* Kind switching is handled by the segmented nav created above. */
 
   /* ---- article mode ---- */
   const articleTitleInput = el('input', {
@@ -372,11 +375,7 @@ export async function renderCreate(mount) {
 
   /* ---- rendering ---- */
   function paint() {
-    photoTab.classList.toggle('active', mode === 'photo');
-    noteTab.classList.toggle('active', mode === 'note');
-    musicTab.classList.toggle('active', mode === 'music');
-    articleTab.classList.toggle('active', mode === 'article');
-    pollTab.classList.toggle('active', mode === 'poll');
+    modeNav.set(mode);
     clear(stage);
     if (mode === 'note') paintNote();
     else if (mode === 'music') paintMusic();

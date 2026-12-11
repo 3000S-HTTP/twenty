@@ -21,7 +21,15 @@ const RELEASES = [
     current: true,
     titleKey: 'history.v9.title',
     summaryKey: 'history.v9.summary',
-    pointKeys: ['history.v9.p1', 'history.v9.p2', 'history.v9.p3', 'history.v9.p4'],
+    sections: [
+      { titleKey: 'history.v9.s1.title', pointKeys: ['history.v9.s1.p1', 'history.v9.s1.p2', 'history.v9.s1.p3'] },
+      { titleKey: 'history.v9.s2.title', pointKeys: ['history.v9.s2.p1', 'history.v9.s2.p2', 'history.v9.s2.p3'] },
+      { titleKey: 'history.v9.s3.title', pointKeys: ['history.v9.s3.p1', 'history.v9.s3.p2', 'history.v9.s3.p3'] },
+      { titleKey: 'history.v9.s4.title', pointKeys: ['history.v9.s4.p1', 'history.v9.s4.p2', 'history.v9.s4.p3'] },
+      { titleKey: 'history.v9.s5.title', pointKeys: ['history.v9.s5.p1', 'history.v9.s5.p2'] },
+      { titleKey: 'history.v9.s6.title', pointKeys: ['history.v9.s6.p1', 'history.v9.s6.p2', 'history.v9.s6.p3'] },
+      { titleKey: 'history.v9.s7.title', pointKeys: ['history.v9.s7.p1', 'history.v9.s7.p2'] },
+    ],
   },
   {
     id: 'v705',
@@ -260,11 +268,20 @@ export function openVersionHistory() {
             ),
             el('h3', { text: t(release.titleKey) }),
             el('p', { text: t(release.summaryKey) }),
-            release.pointKeys.length
-              ? el('ul', { class: 'history-points' },
-                ...release.pointKeys.map((key) => el('li', { text: t(key) })),
+            release.sections
+              ? el('div', { class: 'history-sections' },
+                ...release.sections.map((section) => el('section', { class: 'history-section' },
+                  el('h4', { class: 'history-section-title', text: t(section.titleKey) }),
+                  el('ul', { class: 'history-points' },
+                    ...section.pointKeys.map((key) => el('li', { text: t(key) })),
+                  ),
+                )),
               )
-              : null,
+              : (release.pointKeys && release.pointKeys.length)
+                ? el('ul', { class: 'history-points' },
+                  ...release.pointKeys.map((key) => el('li', { text: t(key) })),
+                )
+                : null,
           ),
         );
       }),

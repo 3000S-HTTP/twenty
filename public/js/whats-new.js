@@ -21,14 +21,28 @@ export const ANNOUNCEMENTS = {
     leadKey: 'whatsNew.v9.lead',
     groups: [
       {
-        titleKey: 'whatsNew.v9.gPreviews',
+        titleKey: 'whatsNew.v9.gDna',
         items: [
-          { icon: 'link', titleKey: 'whatsNew.v9.previewsTitle', bodyKey: 'whatsNew.v9.previewsBody' },
+          { icon: 'hash', titleKey: 'whatsNew.v9.dnaTitle', bodyKey: 'whatsNew.v9.dnaBody' },
         ],
       },
       {
-        titleKey: 'whatsNew.v9.gCards',
+        titleKey: 'whatsNew.v9.gWeather',
         items: [
+          { icon: 'sun', titleKey: 'whatsNew.v9.weatherTitle', bodyKey: 'whatsNew.v9.weatherBody' },
+        ],
+      },
+      {
+        titleKey: 'whatsNew.v9.gMusic',
+        items: [
+          { icon: 'music', titleKey: 'whatsNew.v9.musicTitle', bodyKey: 'whatsNew.v9.musicBody' },
+          { icon: 'play', titleKey: 'whatsNew.v9.musicPostTitle', bodyKey: 'whatsNew.v9.musicPostBody' },
+        ],
+      },
+      {
+        titleKey: 'whatsNew.v9.gPreviews',
+        items: [
+          { icon: 'link', titleKey: 'whatsNew.v9.previewsTitle', bodyKey: 'whatsNew.v9.previewsBody' },
           { icon: 'click', titleKey: 'whatsNew.v9.cardsTitle', bodyKey: 'whatsNew.v9.cardsBody' },
         ],
       },
@@ -36,12 +50,16 @@ export const ANNOUNCEMENTS = {
         titleKey: 'whatsNew.v9.gBrand',
         items: [
           { icon: 'star2', titleKey: 'whatsNew.v9.logoTitle', bodyKey: 'whatsNew.v9.logoBody' },
+          { icon: 'sparkle', titleKey: 'whatsNew.v9.loaderTitle', bodyKey: 'whatsNew.v9.loaderBody' },
+          { icon: 'image', titleKey: 'whatsNew.v9.iconsTitle', bodyKey: 'whatsNew.v9.iconsBody' },
         ],
       },
       {
         titleKey: 'whatsNew.v9.gThemes',
         items: [
           { icon: 'theme', titleKey: 'whatsNew.v9.lightTitle', bodyKey: 'whatsNew.v9.lightBody' },
+          { icon: 'moon', titleKey: 'whatsNew.v9.bluecutTitle', bodyKey: 'whatsNew.v9.bluecutBody' },
+          { icon: 'theme', titleKey: 'whatsNew.v9.contrastTitle', bodyKey: 'whatsNew.v9.contrastBody' },
         ],
       },
     ],
