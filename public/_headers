@@ -16,5 +16,22 @@
 /js/*
   Cache-Control: no-cache
 
+# Icon and manifest references are versioned with ?v=, so the icon files can be
+# cached hard: a new release points at a new URL and never serves a stale logo.
+/favicon.ico
+  Cache-Control: public, max-age=604800
+
+/favicon.svg
+  Cache-Control: public, max-age=604800
+
+/apple-touch-icon.png
+  Cache-Control: public, max-age=604800
+
+/icons/*
+  Cache-Control: public, max-age=604800
+
+/manifest.webmanifest
+  Cache-Control: no-cache
+
 /assets/persian/*
   Cache-Control: public, max-age=86400

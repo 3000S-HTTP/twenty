@@ -871,7 +871,12 @@ export function renderSettings(mount) {
     }
 
     /* ---- about ---- */
+    const aboutBrand = el('div', { class: 'about-brand' },
+      el('img', { class: 'about-brand-mark', src: 'icons/icon-192.png', alt: '', width: '44', height: '44', decoding: 'async' }),
+      el('span', { class: 'about-brand-name', text: '.twenty' }),
+    );
     body.appendChild(card('sparkle', 'settings.about', [
+      aboutBrand,
       el('p', { text: t('settings.aboutText') }),
       el('p', { class: 'hint', text: t('settings.aboutHint') }),
       el('div', { class: 'settings-row about-actions' },

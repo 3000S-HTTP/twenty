@@ -163,27 +163,49 @@ function urlSlot(url, previews) {
 
 function buildPreviewCard(data, url) {
   if (!data) return null;
+  const host = hostOf(url);
   const card = el('a', {
     class: 'link-preview', href: url, target: '_blank', rel: 'noopener noreferrer',
   });
   if (data.image) {
     const media = el('span', { class: 'link-preview-media' });
     const img = el('img', { src: data.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-    img.addEventListener('error', () => media.remove());
+    img.addEventListener('error', () => { media.remove(); card.classList.add('no-media'); });
     media.appendChild(img);
     card.appendChild(media);
+  } else {
+    // Missing artwork is normal: the card simply becomes a text block.
+    card.classList.add('no-media');
   }
   const body = el('span', { class: 'link-preview-body' });
   const site = el('span', { class: 'link-preview-site' });
-  // Favicons are intentionally not loaded: many sites block hotlinking, which
-  // only produces broken requests and console noise. The domain text is the
-  // reliable "site name" indicator.
-  site.appendChild(el('span', { dir: 'ltr', text: data.siteName || hostOf(url) }));
+  // A favicon is shown only when the page actually declared one and it loads;
+  // otherwise the pixel monogram keeps the source recognisable without a
+  // broken-image icon or a third-party favicon service.
+  if (data.favicon) {
+    const favicon = el('img', {
+      class: 'link-preview-favicon', src: data.favicon, alt: '',
+      loading: 'lazy', referrerpolicy: 'no-referrer', width: '16', height: '16',
+    });
+    favicon.addEventListener('error', () => {
+      favicon.replaceWith(el('span', { class: 'link-preview-mono', text: monogramOf(host), 'aria-hidden': 'true' }));
+    });
+    site.appendChild(favicon);
+  } else {
+    site.appendChild(el('span', { class: 'link-preview-mono', text: monogramOf(host), 'aria-hidden': 'true' }));
+  }
+  site.appendChild(el('span', { class: 'link-preview-domain', dir: 'ltr', text: data.siteName || host }));
   body.appendChild(site);
   if (data.title) body.appendChild(el('span', { class: 'link-preview-title', dir: 'auto', text: data.title }));
   if (data.description) body.appendChild(el('span', { class: 'link-preview-desc', dir: 'auto', text: data.description }));
   card.appendChild(body);
   return card;
+}
+
+/** First letter of a domain, used as a dependable pixel "favicon". */
+function monogramOf(host) {
+  const letter = String(host || '').replace(/^www\./i, '').charAt(0);
+  return letter ? letter.toUpperCase() : '?';
 }
 
 /** True only when the metadata is actually usable as a card. */

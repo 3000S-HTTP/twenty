@@ -26,11 +26,11 @@ export const THEMES = [
   {
     id: 'light',
     labelKey: 'settings.theme.light',
-    colors: ['#fbf4e4', '#b13e53', '#23213a'],
+    colors: ['#fbf4e4', '#2f57a8', '#23213a'],
     meta: '#fbf4e4',
     preview: {
       bg: '#fbf4e4', card: '#fffdf7', ink: '#23213a', muted: '#7b7593',
-      line: '#23213a', accent: '#b13e53', accent2: '#ef7d57', accentInk: '#fffdf7',
+      line: '#23213a', accent: '#2f57a8', accent2: '#4a6cc4', accentInk: '#fffdf7',
       font: PIXEL_FONT,
     },
   },

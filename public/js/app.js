@@ -43,6 +43,10 @@ const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
 const WHATS_NEW_KEY = 'twenty_whatsnew';
 let whatsNewShowing = false;
 
+/* Expose the single source of truth for the running version so the diagnostic
+   panel reports the exact same number shown in About and What's New. */
+globalThis.__TWENTY_VERSION__ = APP_VERSION;
+
 let shellNavRefs = [];
 let notifBadgeEl = null;
 let currentPath = '/';

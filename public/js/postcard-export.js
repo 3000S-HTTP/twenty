@@ -18,25 +18,25 @@ import { t, locale, getLang } from './i18n.js';
 /* ------------------------------------------------------------------ */
 
 export const CARD_BACKGROUNDS = [
-  { id: 'ink', value: '#10131c' },
-  { id: 'slate', value: '#1b2130' },
-  { id: 'cream', value: '#f7f1e3' },
-  { id: 'white', value: '#ffffff' },
-  { id: 'sand', value: '#e8d9b5' },
-  { id: 'sky', value: '#cfe6ff' },
-  { id: 'rose', value: '#ffd9e0' },
-  { id: 'mint', value: '#d6f5e3' },
+  { id: 'ink', value: '#10131c', nameKey: 'cardcolor.ink' },
+  { id: 'slate', value: '#1b2130', nameKey: 'cardcolor.slate' },
+  { id: 'cream', value: '#f7f1e3', nameKey: 'cardcolor.cream' },
+  { id: 'white', value: '#ffffff', nameKey: 'cardcolor.white' },
+  { id: 'sand', value: '#e8d9b5', nameKey: 'cardcolor.sand' },
+  { id: 'sky', value: '#cfe6ff', nameKey: 'cardcolor.sky' },
+  { id: 'rose', value: '#ffd9e0', nameKey: 'cardcolor.rose' },
+  { id: 'mint', value: '#d6f5e3', nameKey: 'cardcolor.mint' },
 ];
 
 export const CARD_ACCENTS = [
-  { id: 'red', value: '#b13e53' },
-  { id: 'orange', value: '#ef7d57' },
-  { id: 'amber', value: '#e0a020' },
-  { id: 'green', value: '#3fa66a' },
-  { id: 'blue', value: '#2e5f8a' },
-  { id: 'purple', value: '#7b5ea7' },
-  { id: 'pink', value: '#e0559b' },
-  { id: 'mono', value: '#16181d' },
+  { id: 'red', value: '#b13e53', nameKey: 'cardcolor.red' },
+  { id: 'orange', value: '#ef7d57', nameKey: 'cardcolor.orange' },
+  { id: 'amber', value: '#e0a020', nameKey: 'cardcolor.amber' },
+  { id: 'green', value: '#3fa66a', nameKey: 'cardcolor.green' },
+  { id: 'blue', value: '#2e5f8a', nameKey: 'cardcolor.blue' },
+  { id: 'purple', value: '#7b5ea7', nameKey: 'cardcolor.purple' },
+  { id: 'pink', value: '#e0559b', nameKey: 'cardcolor.pink' },
+  { id: 'mono', value: '#16181d', nameKey: 'cardcolor.mono' },
 ];
 
 /* Each template is a small set of drawing flags rather than a separate
@@ -438,23 +438,33 @@ export function openPostToCard(post) {
 
     const controls = el('div', { class: 'cardgen-controls' });
 
-    const render = async () => {
-      try {
-        await composeCard(cardCanvas, opts, data);
-      } catch {
-        toast(t('cardgen.imageError'), 'error');
-      }
+    let renderQueue = Promise.resolve();
+    const render = () => {
+      // Compositions are queued and each takes a snapshot of the options, so a
+      // slow image decode can never paint an older selection over a newer one.
+      const snapshot = { ...opts, toggles: { ...opts.toggles } };
+      renderQueue = renderQueue
+        .then(() => composeCard(cardCanvas, snapshot, data))
+        .catch(() => { toast(t('cardgen.imageError'), 'error'); });
+      return renderQueue;
     };
 
     /* --- reusable control builders --- */
     const seg = (labelKey, items, get, set, disabled) => {
       const wrap = el('div', { class: 'cardgen-field' }, el('span', { class: 'settings-label', text: t(labelKey) }));
-      const row = el('div', { class: 'cardgen-seg' });
+      const row = el('div', { class: 'cardgen-seg', role: 'group', 'aria-label': t(labelKey) });
       for (const item of items) {
+        // Swatch-only buttons still need a spoken name; named buttons use their
+        // visible label. Both carry aria-pressed so the active option is exposed.
+        const label = item.labelKey ? t(item.labelKey) : (item.nameKey ? t(item.nameKey) : '');
         const btn = el('button', {
-          class: `cardgen-seg-btn${get() === item.value ? ' active' : ''}`, type: 'button', title: t(item.labelKey),
+          class: `cardgen-seg-btn${get() === item.value ? ' active' : ''}`,
+          type: 'button',
+          title: label || t(labelKey),
+          'aria-pressed': get() === item.value ? 'true' : 'false',
+          'aria-label': label || t(labelKey),
         }, item.swatch ? el('span', { class: 'cardgen-swatch', style: { background: item.swatch } }) : null,
-          item.labelKey ? el('span', { text: t(item.labelKey) }) : (item.label || null));
+          item.labelKey ? el('span', { text: t(item.labelKey) }) : null);
         btn.addEventListener('click', () => { set(item.value); render(); refreshSegs(); });
         btn.dataset.value = item.value;
         row.appendChild(btn);
@@ -501,14 +511,14 @@ export function openPostToCard(post) {
     segs.push(imagePosField);
 
     const bgField = seg('cardgen.background',
-      CARD_BACKGROUNDS.map((x) => ({ value: x.value, swatch: x.value, label: ' ' })),
+      CARD_BACKGROUNDS.map((x) => ({ value: x.value, swatch: x.value, nameKey: x.nameKey })),
       () => opts.bg, (v) => { opts.bg = v; },
       // Terminal and Polaroid fix their own background colour.
       () => opts.template === 'terminal' || opts.template === 'polaroid');
     segs.push(bgField);
 
     const accentField = seg('cardgen.accent',
-      CARD_ACCENTS.map((x) => ({ value: x.value, swatch: x.value, label: ' ' })),
+      CARD_ACCENTS.map((x) => ({ value: x.value, swatch: x.value, nameKey: x.nameKey })),
       () => opts.accent, (v) => { opts.accent = v; });
     segs.push(accentField);
 
@@ -518,8 +528,10 @@ export function openPostToCard(post) {
         field.classList.toggle('cardgen-field-off', off);
         const current = String(field._get());
         for (const btn of field._row.children) {
+          const active = !off && btn.dataset.value === current;
           btn.disabled = off;
-          btn.classList.toggle('active', !off && btn.dataset.value === current);
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         }
       }
     };
@@ -530,8 +542,11 @@ export function openPostToCard(post) {
       const input = el('input', { type: 'checkbox', class: 'switch-input', id: `cardgen-${key}` });
       input.checked = opts.toggles[key];
       input.addEventListener('change', () => { opts.toggles[key] = input.checked; render(); });
+      // The switch wrapper is the positioned box the input fills. Without it the
+      // transparent input stretches over the dialog and swallows every click.
       toggleRow.appendChild(el('label', { class: 'cardgen-toggle', for: `cardgen-${key}` },
-        input, el('span', { text: t(labelKey) }),
+        el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+        el('span', { text: t(labelKey) }),
       ));
     }
 

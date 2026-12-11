@@ -11,10 +11,41 @@ import { el, icon, openModal } from './ui.js';
 import { t } from './i18n.js';
 
 /** The application version. Bump together with a new ANNOUNCEMENTS entry. */
-export const APP_VERSION = '7.0.5';
+export const APP_VERSION = '9';
 
 /** Newest first. Each announcement has a heading, a lead line and feature groups. */
 export const ANNOUNCEMENTS = {
+  '9': {
+    version: '9',
+    headingKey: 'whatsNew.v9.heading',
+    leadKey: 'whatsNew.v9.lead',
+    groups: [
+      {
+        titleKey: 'whatsNew.v9.gPreviews',
+        items: [
+          { icon: 'link', titleKey: 'whatsNew.v9.previewsTitle', bodyKey: 'whatsNew.v9.previewsBody' },
+        ],
+      },
+      {
+        titleKey: 'whatsNew.v9.gCards',
+        items: [
+          { icon: 'click', titleKey: 'whatsNew.v9.cardsTitle', bodyKey: 'whatsNew.v9.cardsBody' },
+        ],
+      },
+      {
+        titleKey: 'whatsNew.v9.gBrand',
+        items: [
+          { icon: 'star2', titleKey: 'whatsNew.v9.logoTitle', bodyKey: 'whatsNew.v9.logoBody' },
+        ],
+      },
+      {
+        titleKey: 'whatsNew.v9.gThemes',
+        items: [
+          { icon: 'theme', titleKey: 'whatsNew.v9.lightTitle', bodyKey: 'whatsNew.v9.lightBody' },
+        ],
+      },
+    ],
+  },
   '7.0.5': {
     version: '7.0.5',
     headingKey: 'whatsNew.v705.heading',

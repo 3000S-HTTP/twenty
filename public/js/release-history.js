@@ -14,11 +14,20 @@ import { t, locale } from './i18n.js';
 /* Newest first. `date` is the commit date recorded in Git (ISO, local day). */
 const RELEASES = [
   {
+    id: 'v9',
+    version: '9',
+    date: '2026-12-11',
+    kind: 'major',
+    current: true,
+    titleKey: 'history.v9.title',
+    summaryKey: 'history.v9.summary',
+    pointKeys: ['history.v9.p1', 'history.v9.p2', 'history.v9.p3', 'history.v9.p4'],
+  },
+  {
     id: 'v705',
     version: '7.0.5',
     date: '2026-12-09',
     kind: 'minor',
-    current: true,
     titleKey: 'history.v705.title',
     summaryKey: 'history.v705.summary',
     pointKeys: ['history.v705.p1', 'history.v705.p2', 'history.v705.p3'],

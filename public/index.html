@@ -7,10 +7,17 @@
   <meta name="apple-mobile-web-app-title" content=".twenty">
   <title>.twenty â€” a tiny pixel-art photo community</title>
   <meta name="description" content=".twenty is a cozy pixel-art community: share photos, leave comments and send little messages. No noise, no clutter.">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
-  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
-  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="favicon.ico?v=47" sizes="any">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=47">
+  <link rel="icon" type="image/png" sizes="16x16" href="icons/icon-16.png?v=47">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png?v=47">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=47">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="msapplication-TileColor" content="#2f57a8">
+  <meta name="msapplication-TileImage" content="icons/icon-192.png?v=47">
+  <link rel="manifest" href="manifest.webmanifest?v=47">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pixelify+Sans:wght@400;500;600;700&family=Silkscreen:wght@400;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -45,18 +52,19 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="css/app.css?v=46">
+  <link rel="stylesheet" href="css/app.css?v=47">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <div id="app" class="app-root" aria-live="polite">
     <div class="boot-screen" role="status" aria-label="Loading .twenty">
+      <img class="boot-emblem" src="icons/icon-192.png" alt="" width="72" height="72" decoding="async">
       <span class="boot-logo">.twenty</span>
       <span class="boot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
     </div>
   </div>
   <div id="modal-root"></div>
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
-  <script type="module" src="js/app.js?v=46"></script>
+  <script type="module" src="js/app.js?v=47"></script>
 </body>
 </html>

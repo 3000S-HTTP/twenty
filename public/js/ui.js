@@ -132,24 +132,19 @@ export const ICONS = {
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
 };
 
-/* The wordmark keeps its hand-drawn pixel sparkle: the brand mark is the one
-   piece of art that stays on a chunky pixel grid. Drawn crisp so its blocks
-   never blur. */
-const BRAND_MARK = 'M11 1h2v4h-2zm0 22h2v-4h-2zM9 5h2v4H9zm0 14h2v-4H9zm4-14h2v4h-2zm0 14h2v-4h-2zM5 9h4v2H5zm14 0h-4v2h4zM1 11h4v2H1zm22 0h-4v2h4zM5 13h4v2H5zm14 0h-4v2h4z';
-
-/** The pixel-art brand sparkle used next to the "twenty" wordmark. */
+/* The supplied .twenty emblem is used verbatim next to the wordmark. It is a
+   plain <img> so the original pixel artwork is never redrawn or recoloured;
+   `image-rendering: pixelated` keeps its blocks crisp at every size. */
 export function brandIcon() {
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', 'pixel-icon brand-mark');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  svg.setAttribute('fill', 'currentColor');
-  svg.setAttribute('shape-rendering', 'crispEdges');
-  const path = document.createElementNS(NS, 'path');
-  path.setAttribute('d', BRAND_MARK);
-  svg.appendChild(path);
-  return svg;
+  return el('img', {
+    class: 'brand-mark',
+    src: 'icons/icon-192.png',
+    alt: '',
+    width: '24',
+    height: '24',
+    decoding: 'async',
+    'aria-hidden': 'true',
+  });
 }
 
 /** Build an inline SVG icon from the shared 24×24 stroke set. */
