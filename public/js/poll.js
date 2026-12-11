@@ -239,7 +239,7 @@ export function buildPollComposer({ onSubmit, submitLabel, hint } = {}) {
     submit.disabled = true;
     const label = submit.textContent;
     clear(submit);
-    submit.append(el('span', { class: 'spinner' }), t('poll.publishing'));
+    submit.append(el('span', { class: 'spinner sm' }), t('poll.publishing'));
     try {
       await onSubmit(poll);
     } catch (error) {

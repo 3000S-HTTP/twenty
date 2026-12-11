@@ -182,7 +182,7 @@ export async function renderCreate(mount) {
     articleBusy = true;
     articleShareBtn.disabled = true;
     clear(articleShareBtn);
-    articleShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
+    articleShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
     try {
       const { post } = await api.createArticle(
         { title: articleTitleInput.value.trim(), body: articleBodyInput.value },
@@ -737,7 +737,7 @@ export async function renderCreate(mount) {
     uploadQueue.show();
     uploadQueue.start();
     clear(photoShareBtn);
-    photoShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
+    photoShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
     photoShareBtn.disabled = true;
     photoCancelBtn.disabled = true;
 
@@ -830,7 +830,7 @@ export async function renderCreate(mount) {
     noteBusy = true;
     noteShareBtn.disabled = true;
     clear(noteShareBtn);
-    noteShareBtn.append(el('span', { class: 'spinner' }), t('create.sharing'));
+    noteShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
     try {
       await api.createNote(text, previewDisabled, metaPayload());
       toast(t('create.notePosted'), 'success');
