@@ -161,22 +161,38 @@ function urlSlot(url, previews) {
   return slot;
 }
 
-function buildPreviewCard(data, url) {
-  if (!data) return null;
-  const host = hostOf(url);
-  const card = el('a', {
-    class: 'link-preview', href: url, target: '_blank', rel: 'noopener noreferrer',
+/** Quote a value inside a CSS `url()` so an odd image URL can never break out. */
+function cssUrl(value) {
+  const raw = String(value || '');
+  return `url("${raw.replace(/["\\\r\n]/g, (ch) => (ch === '\r' || ch === '\n' ? '' : `\\${ch}`))}")`;
+}
+
+/** The media block of a preview. A blurred, cover copy of the same picture
+ *  fills the space behind the sharp original, which is shown with
+ *  `object-fit: contain`, so portrait, landscape and square artwork all keep
+ *  their natural proportions instead of being cropped. */
+function previewMedia(image) {
+  const media = el('span', { class: 'link-preview-media' });
+  const blur = el('span', { class: 'link-preview-media-bg', 'aria-hidden': 'true' });
+  blur.style.backgroundImage = cssUrl(image);
+  const img = el('img', {
+    src: image, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
   });
-  if (data.image) {
-    const media = el('span', { class: 'link-preview-media' });
-    const img = el('img', { src: data.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-    img.addEventListener('error', () => { media.remove(); card.classList.add('no-media'); });
-    media.appendChild(img);
-    card.appendChild(media);
-  } else {
-    // Missing artwork is normal: the card simply becomes a text block.
-    card.classList.add('no-media');
-  }
+  img.addEventListener('error', () => {
+    // Broken image: drop the whole media block and fall back to a text row.
+    const card = media.closest('.link-preview');
+    media.remove();
+    if (card) card.classList.add('no-media');
+  });
+  media.append(blur, img);
+  return media;
+}
+
+/** The text column: the site row (favicon or pixel monogram plus the site
+ *  name), the full title and a short description. Titles wrap in full; only the
+ *  description is clamped, and even that falls back gracefully when empty. */
+function previewBody(data, url) {
+  const host = hostOf(url);
   const body = el('span', { class: 'link-preview-body' });
   const site = el('span', { class: 'link-preview-site' });
   // A favicon is shown only when the page actually declared one and it loads;
@@ -198,7 +214,28 @@ function buildPreviewCard(data, url) {
   body.appendChild(site);
   if (data.title) body.appendChild(el('span', { class: 'link-preview-title', dir: 'auto', text: data.title }));
   if (data.description) body.appendChild(el('span', { class: 'link-preview-desc', dir: 'auto', text: data.description }));
-  card.appendChild(body);
+  return body;
+}
+
+/** The shared inner markup of a preview card: media (when there is artwork)
+ *  followed by the text column. Reused by the inline card below and by the
+ *  profile Posts grid tile, so both surfaces show the same presentation and the
+ *  same, untruncated title. */
+export function buildPreviewContent(data, url) {
+  const fragment = document.createDocumentFragment();
+  if (data.image) fragment.appendChild(previewMedia(data.image));
+  fragment.appendChild(previewBody(data, url));
+  return fragment;
+}
+
+function buildPreviewCard(data, url) {
+  if (!data) return null;
+  const card = el('a', {
+    class: 'link-preview', href: url, target: '_blank', rel: 'noopener noreferrer',
+  });
+  // Missing artwork is normal: the card simply becomes a text block.
+  if (!data.image) card.classList.add('no-media');
+  card.appendChild(buildPreviewContent(data, url));
   return card;
 }
 
