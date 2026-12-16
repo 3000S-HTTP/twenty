@@ -1,0 +1,31 @@
+/* Original pixel numerals: ASCII digits only; surrounding type is unchanged. */
+@font-face {
+  font-family: 'Twenty Digits'; font-style: normal; font-weight: 400 500;
+  font-display: swap;
+  src: url('../fonts/twenty-digits/TwentyDigits-Regular.woff2') format('woff2');
+  unicode-range: U+0030-0039;
+}
+@font-face {
+  font-family: 'Twenty Digits'; font-style: normal; font-weight: 600 900;
+  font-display: swap;
+  src: url('../fonts/twenty-digits/TwentyDigits-Bold.woff2') format('woff2');
+  unicode-range: U+0030-0039;
+}
+html[lang='en'] {
+  --font-display: 'Twenty Digits', 'Silkscreen', 'Pixelify Sans', 'RooyinFree', monospace;
+  --font-pixel: 'Twenty Digits', 'Pixelify Sans', 'RooyinFree', 'Segoe UI', sans-serif;
+  --font-body: 'Twenty Digits', 'Pixelify Sans', 'RooyinFree', 'Inter', 'Segoe UI', sans-serif;
+  --font-content: 'Twenty Digits', 'Pixelify Sans', 'RooyinFree', 'Vazirmatn', 'Segoe UI', sans-serif;
+}
+/* Explicit Persian content retains its original glyph selection in English UI. */
+html[lang='en'] :lang(fa) {
+  --font-pixel: 'RooyinFree', 'Vazirmatn', 'Segoe UI', sans-serif;
+  --font-body: 'RooyinFree', 'Vazirmatn', 'Segoe UI', sans-serif;
+  --font-content: 'Pixelify Sans', 'RooyinFree', 'Vazirmatn', 'Segoe UI', sans-serif;
+}
+html[lang='en'] :is(.count, .badge, .profile-stats, .stamp, .when, .post-time,
+  .day-sep, .note-count, .poll-count, .poll-total, .insight-value, .sound-volume-value,
+  .song-time, .music-time, .trim-length, .record-time, .diag-value, .health-metric-value,
+  .history-version, .history-date, .dna-serial, input[type='number'], input[type='date']) {
+  font-variant-numeric: lining-nums tabular-nums;
+}
