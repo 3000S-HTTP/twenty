@@ -2182,7 +2182,7 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 
 /* ---------- profile ----------------------------------------------------- */
 
-.profile-head { display: flex; gap: 1.3rem; align-items: center; padding: 1.2rem; }
+.profile-head { display: flex; gap: 1.3rem; align-items: center; justify-content: center; padding: 1.2rem; }
 .profile-head .avatar { --av-size: 96px; }
 .profile-meta { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 .profile-meta .handle-row { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
@@ -2191,8 +2191,8 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 .profile-stats { display: flex; gap: 1.2rem; margin-top: .3rem; }
 .profile-stats .stat { font-size: .92rem; }
 .profile-stats .stat b { font-family: var(--font-pixel); }
-.profile-bio { padding: 0 1.2rem 1.2rem; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; line-height: 1.65; unicode-bidi: plaintext; }
-.profile-actions { padding: 0 1.2rem 1.2rem; display: flex; gap: .6rem; flex-wrap: wrap; }
+.profile-bio { width: fit-content; max-width: 100%; margin-inline: auto; padding: 0 1.2rem 1.2rem; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; line-height: 1.65; unicode-bidi: plaintext; }
+.profile-actions { padding: 0 1.2rem 1.2rem; display: flex; justify-content: center; gap: .6rem; flex-wrap: wrap; }
 .profile-pronouns {
   font-family: var(--font-body); font-size: .72rem; font-weight: 400; line-height: 1.4;
   color: var(--muted); padding: 0 .4rem; border: 1px solid var(--line);
@@ -2200,8 +2200,8 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
   vertical-align: middle;
 }
 .profile-link {
-  display: inline-flex; align-items: baseline; gap: .35rem;
-  margin: 0 1.2rem 1.1rem; padding: .05rem 0;
+  display: flex; width: fit-content; align-items: baseline; gap: .35rem;
+  margin: 0 auto 1.1rem; padding: .05rem 0;
   max-width: calc(100% - 2.4rem);
   color: var(--muted); font-size: .86rem; text-decoration: none;
   border-bottom: 1px dashed transparent;
@@ -2218,7 +2218,8 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 .profile-link:focus-visible { color: var(--accent); border-bottom-color: var(--accent); }
 .profile-muted-note {
   display: flex; align-items: center; gap: .4rem;
-  margin: 0 1.2rem 1.2rem; color: var(--muted); font-size: .85rem;
+  width: fit-content; max-width: calc(100% - 2.4rem);
+  margin: 0 auto 1.2rem; color: var(--muted); font-size: .85rem;
 }
 .profile-muted-note .pixel-icon { color: var(--accent); flex: none; }
 .settings-link-preview { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; word-break: break-all; overflow-wrap: anywhere; }
@@ -4907,7 +4908,7 @@ body.chat-open .messages-layout .bubbles {
 .profile-favorites { padding: .9rem 1rem; margin-bottom: 1rem; }
 .profile-favorites .grid-title { margin-bottom: 0; }
 .profile-favorites .grid-title .pixel-icon { width: 1.05rem; height: 1.05rem; color: var(--accent); }
-.favorites-head { display: flex; align-items: center; gap: .45rem; margin-bottom: .6rem; }
+.favorites-head { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin-bottom: .6rem; }
 .favorites-head .spacer { flex: 1; }
 
 /* ---- category toolbar: one non-wrapping row of small icon buttons --- */
@@ -6079,7 +6080,7 @@ input[type='date'], input[type='url'], input[type='number'] {
 .user-row .who { flex: 1 1 6rem; }
 .user-row > .spacer { display: none; }
 .user-row .handle { overflow-wrap: anywhere; }
-.profile-meta { flex: 1; }
+.profile-meta { flex: 0 1 auto; }
 .profile-stats { flex-wrap: wrap; column-gap: var(--space-3); row-gap: var(--space-1); }
 .settings-card h2 { padding-block-end: var(--space-2); border-bottom: 2px solid var(--line); line-height: 1.45; }
 .settings-card { gap: var(--space-2); }
@@ -6116,7 +6117,7 @@ input[type='date'], input[type='url'], input[type='number'] {
   .page-header { align-items: flex-start; gap: var(--space-2); }
   .page-header > .row { margin-inline-start: auto; }
   .page-title { font-size: 1.25rem; }
-  .profile-head { gap: var(--space-2); padding: 1rem; align-items: flex-start; }
+  .profile-head { gap: var(--space-2); padding: 1rem; align-items: center; }
   .profile-meta .display-name { font-size: 1.2rem; }
   .profile-head > .avatar { --av-size: 72px; }
   .settings-card { padding: 1rem; }
