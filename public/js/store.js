@@ -34,38 +34,72 @@ export function emit(event, payload) {
 }
 
 export function setUser(user) {
+  if (state.user?.id !== user?.id) {
+    accountEpoch += 1;
+    conversationsRequest = null;
+    notificationsRequest = null;
+    state.conversations = [];
+    state.notifications = [];
+    state.unread = 0;
+    state.notificationsUnread = 0;
+  }
   state.user = user;
   emit('user', user);
 }
 
+let accountEpoch = 0;
+let conversationsRequest = null;
+let notificationsRequest = null;
+
 export async function refreshConversations() {
   if (!state.user) return;
+  if (conversationsRequest) return conversationsRequest;
+  const epoch = accountEpoch;
+  const pending = (async () => {
   try {
     const { conversations } = await api.conversations();
+    if (epoch !== accountEpoch) return;
     state.conversations = conversations;
     state.unread = conversations.reduce((total, conversation) => total + (conversation.unread || 0), 0);
     emit('conversations', conversations);
   } catch {
     /* transient; the next tick will retry */
   }
+  })();
+  conversationsRequest = pending;
+  await pending;
+  if (conversationsRequest === pending) conversationsRequest = null;
 }
 
 export async function refreshNotifications() {
   if (!state.user) return;
+  if (notificationsRequest) return notificationsRequest;
+  const epoch = accountEpoch;
+  const pending = (async () => {
   try {
     const { notifications, unread } = await api.notifications();
+    if (epoch !== accountEpoch) return;
     state.notifications = notifications;
     state.notificationsUnread = unread || 0;
     emit('notifications', notifications);
   } catch {
     /* transient; the next tick will retry */
   }
+  })();
+  notificationsRequest = pending;
+  await pending;
+  if (notificationsRequest === pending) notificationsRequest = null;
 }
 
 // Route-scoped subscriptions: cleared before each new view renders.
 let routeCleanups = [];
 
-export function bindRoute(event, fn) {
+export function onRouteCleanup(fn) {
+  routeCleanups.push(fn);
+}
+
+export function bindRoute(event, fn, owner) {
+  if (owner && !owner.isConnected) return () => {};
   const off = on(event, fn);
   routeCleanups.push(off);
   return off;

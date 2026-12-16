@@ -229,7 +229,7 @@ export function renderSettings(mount) {
           icon(sound.icon, 'sm'),
           el('span', { class: 'sound-name', text: t(sound.labelKey) }),
           preview,
-          el('label', { class: 'switch', for: `sound-${sound.id}` },
+          el('label', { class: 'switch', for: `sound-${sound.id}`, 'aria-label': t(sound.labelKey) },
             toggleInput, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
         ));
       }
@@ -278,17 +278,22 @@ export function renderSettings(mount) {
       linkPreviews: state.user.linkPreviews !== false,
       mentionNotifications: state.user.mentionNotifications !== false,
     };
+    let privacyQueue = Promise.resolve();
     const privacyToggle = (key, titleKey, hintKey) => {
       const input = el('input', { type: 'checkbox', class: 'switch-input', id: `settings-${key}` });
       input.checked = privacy[key];
       input.addEventListener('change', async () => {
         const next = input.checked;
-        const payload = { ...privacy, [key]: next };
         input.disabled = true;
         try {
-          const { user: updated } = await api.setPrivacy(payload);
-          setUser(updated);
-          privacy[key] = next;
+          const save = privacyQueue.then(async () => {
+            if (state.user?.id !== user.id) return;
+            const { user: updated } = await api.setPrivacy({ ...privacy, [key]: next });
+            if (state.user?.id === updated.id) setUser(updated);
+            privacy[key] = next;
+          });
+          privacyQueue = save.catch(() => {});
+          await save;
           toast(t('settings.privacySaved'), 'success');
         } catch (error) {
           input.checked = !next;
@@ -463,6 +468,7 @@ export function renderSettings(mount) {
     };
 
     usernameInput.addEventListener('input', () => {
+      ++usernameToken;
       clearTimeout(usernameTimer);
       const local = validateUsername(usernameInput.value);
       usernameReady = false;
@@ -755,7 +761,7 @@ export function renderSettings(mount) {
 
     /* ---- temporarily deactivate (reversible, not deletion) ---- */
     if (!user.isCreator) {
-      const password = el('input', { type: 'password', autocomplete: 'current-password', placeholder: t('deactivate.password') });
+      const password = el('input', { id: 'deactivate-password', type: 'password', autocomplete: 'current-password', placeholder: t('deactivate.password') });
       const deactivateBtn = el('button', { class: 'btn', type: 'button' }, icon('pause', 'sm'), t('deactivate.action'));
       deactivateBtn.addEventListener('click', async () => {
         if (!password.value) { toast(t('deactivate.needPassword'), 'error'); return; }
@@ -781,7 +787,7 @@ export function renderSettings(mount) {
       body.appendChild(card('pause', 'deactivate.title', [
         el('p', { class: 'hint', text: t('deactivate.hint') }),
         el('div', { class: 'field' },
-          el('label', { text: t('deactivate.password') }),
+          el('label', { for: 'deactivate-password', text: t('deactivate.password') }),
           password,
         ),
         el('div', { class: 'row' }, el('div', { class: 'spacer' }), deactivateBtn),

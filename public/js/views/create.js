@@ -1,6 +1,6 @@
 import { el, icon, toast, clear, openModal } from '../ui.js';
 import { api } from '../api.js';
-import { navigate, state } from '../store.js';
+import { navigate, state, onRouteCleanup } from '../store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
 import { t, formatNumber } from '../i18n.js';
 import { openCropEditor, cropPayload } from '../imgedit.js';
@@ -59,7 +59,7 @@ export async function renderCreate(mount) {
     onSelect: (id) => { mode = id; paint(); },
   });
 
-  const stage = el('div', { class: 'frame', style: { padding: '1rem' } });
+  const stage = el('div', { class: 'frame composer-stage' });
   wrap.append(modeNav.node, stage);
   /** @type {Array<{blob: Blob, width: number|null, height: number|null, name: string, size: number, key: string, url: string, crop: object|null}>} */
   let selected = [];
@@ -71,6 +71,13 @@ export async function renderCreate(mount) {
   /* ---- shared bits ---- */
   const errorBox = el('div');
   let uploadController = null;
+  let disposed = false;
+  onRouteCleanup(() => {
+    disposed = true;
+    uploadController?.abort();
+    selected.forEach(revoke);
+    selected = [];
+  });
   /** Real aggregate progress only; no per-file byte guessing and no pause. */
   const uploadQueue = createUploadManager({
     items: [],
@@ -89,7 +96,7 @@ export async function renderCreate(mount) {
   });
 
   /* ---- photo mode ---- */
-  const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only', multiple: true });
+  const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only', multiple: true, 'aria-label': t('create.chooseAria') });
   fileInput.addEventListener('change', () => {
     handleFiles(fileInput.files);
     fileInput.value = '';
@@ -134,7 +141,7 @@ export async function renderCreate(mount) {
   });
 
   /* ---- note mode ---- */
-  const noteInput = el('textarea', { class: 'note-input content-input', dir: 'auto', maxlength: '280', placeholder: t('create.notePlaceholder') });
+  const noteInput = el('textarea', { class: 'note-input content-input', dir: 'auto', maxlength: '280', placeholder: t('create.notePlaceholder'), 'aria-label': t('create.notePlaceholder') });
   const noteSuggest = hashtagSuggest(noteInput);
   const notePreviewToggle = el('input', { type: 'checkbox', id: 'note-preview-toggle' });
   const notePreviewLabel = el('label', { class: 'hint preview-toggle', for: 'note-preview-toggle' },
@@ -199,7 +206,7 @@ export async function renderCreate(mount) {
       articleTitleInput.value = '';
       articleBodyInput.value = '';
       syncArticle();
-      navigate(post ? `/p/${post.id}` : '/');
+      if (!disposed) navigate(post ? `/p/${post.id}` : '/');
     } catch (error) {
       articleError.replaceChildren(el('div', { class: 'form-error', text: error.message }));
       clear(articleShareBtn);
@@ -216,7 +223,7 @@ export async function renderCreate(mount) {
     onSubmit: async (poll) => {
       const { post } = await api.createPollPost(poll, metaPayload());
       toast(t('create.pollPosted'), 'success');
-      navigate(post ? `/p/${post.id}` : '/');
+      if (!disposed) navigate(post ? `/p/${post.id}` : '/');
     },
   });
 
@@ -617,11 +624,13 @@ export async function renderCreate(mount) {
       }
       try {
         const optimized = await optimizeImage(file);
+        if (disposed) return;
         if (optimized.blob.size > MAX_UPLOAD_BYTES) {
           toast(t('create.tooLarge'), 'error');
           continue;
         }
         const hash = await fingerprint(optimized.blob, key);
+        if (disposed) return;
         if (selected.some((item) => item.hash === hash)) {
           toast(t('create.duplicate'), 'error');
           continue;
@@ -632,6 +641,7 @@ export async function renderCreate(mount) {
         let reuseKey = '';
         if (/^[0-9a-f]{64}$/.test(hash)) {
           const decision = await resolveDuplicate(hash);
+          if (disposed) return;
           if (decision.action === 'cancel') continue;
           if (decision.action === 'reuse' && decision.key) reuseKey = decision.key;
         }
@@ -658,7 +668,7 @@ export async function renderCreate(mount) {
     if (skippedForLimit) {
       toast(t('create.tooManyPhotos', { count: formatNumber(MAX_CAROUSEL_IMAGES) }), 'error');
     }
-    if (added) {
+    if (added && !disposed) {
       errorBox.replaceChildren();
       paint();
       // The crop editor opens before anything is uploaded, so the square
@@ -786,7 +796,7 @@ export async function renderCreate(mount) {
       uploadQueue.done();
       toast(t(selected.length > 1 ? 'create.carouselPosted' : 'create.posted'), 'success');
       clearSelection();
-      navigate('/');
+      if (!disposed) navigate('/');
     } catch (error) {
       uploading = false;
       clear(photoShareBtn);
@@ -816,7 +826,7 @@ export async function renderCreate(mount) {
     return musicPostComposer;
   }
 
-  const musicCaption = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '500', placeholder: t('music.captionPlaceholder') });
+  const musicCaption = el('textarea', { class: 'content-input', dir: 'auto', maxlength: '500', placeholder: t('music.captionPlaceholder'), 'aria-label': t('music.captionPlaceholder') });
   const musicCaptionSuggest = hashtagSuggest(musicCaption);
   const musicError = el('div');
   const musicShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button' }, icon('send', 'sm'), t('music.publish'));
@@ -865,7 +875,7 @@ export async function renderCreate(mount) {
       toast(t('music.posted'), 'success');
       musicCaption.value = '';
       musicPostComposer = null;
-      navigate(post ? `/p/${post.id}` : '/');
+      if (!disposed) navigate(post ? `/p/${post.id}` : '/');
     } catch (error) {
       musicError.replaceChildren(el('div', { class: 'form-error', text: error.message }));
       clear(musicShareBtn);
@@ -962,7 +972,7 @@ export async function renderCreate(mount) {
       toast(t('create.notePosted'), 'success');
       noteInput.value = '';
       syncNote();
-      navigate('/');
+      if (!disposed) navigate('/');
     } catch (error) {
       noteError.replaceChildren(el('div', { class: 'form-error', text: error.message }));
       clear(noteShareBtn);

@@ -29,7 +29,7 @@ export const THEMES = [
     colors: ['#fbf4e4', '#2f57a8', '#23213a'],
     meta: '#fbf4e4',
     preview: {
-      bg: '#fbf4e4', card: '#fffdf7', ink: '#23213a', muted: '#7b7593',
+      bg: '#fbf4e4', card: '#fffdf7', ink: '#23213a', muted: '#68617e',
       line: '#23213a', accent: '#2f57a8', accent2: '#4a6cc4', accentInk: '#fffdf7',
       font: PIXEL_FONT,
     },
@@ -84,7 +84,7 @@ export const THEMES = [
     colors: ['#3b414a', '#e8eef5', '#ccd4dd', '#b23a4a'],
     meta: '#3b414a',
     preview: {
-      bg: '#3b414a', card: '#4b525c', ink: '#f4f7fa', muted: '#ccd4dd',
+      bg: '#3b414a', card: '#4b525c', ink: '#f4f7fa', muted: '#d6dee7',
       line: '#737e8a', accent: '#e8eef5', accent2: '#b23a4a', accentInk: '#1b2026',
       font: PIXEL_FONT,
     },
@@ -106,8 +106,8 @@ export const THEMES = [
     colors: ['#f2e6c9', '#2e5f8a', '#2c2417', '#b5602f'],
     meta: '#f2e6c9',
     preview: {
-      bg: '#f2e6c9', card: '#fbf3df', ink: '#2c2417', muted: '#7a6a4a',
-      line: '#b89b63', accent: '#2e5f8a', accent2: '#b5602f', accentInk: '#fbf3df',
+      bg: '#f2e6c9', card: '#fbf3df', ink: '#2c2417', muted: '#70603e',
+      line: '#b89b63', accent: '#2e5f8a', accent2: '#a65327', accentInk: '#fbf3df',
       font: PIXEL_FONT,
     },
   },

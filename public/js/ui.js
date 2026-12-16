@@ -12,6 +12,7 @@ import { applyCrop } from './crop.js';
 import { playSound } from './sounds.js';
 
 const NS = 'http://www.w3.org/2000/svg';
+let fieldSequence = 0;
 
 /* ------------------------------------------------------------------ */
 /* Icons — inner SVG markup for one consistent 24×24 stroke family.    */
@@ -209,6 +210,18 @@ export function el(tag, props = {}, ...children) {
     }
   }
   appendChildren(node, children);
+  // Existing field markup has one visible label and one control, often inside
+  // a toolbar wrapper. Connect those semantics without changing its layout.
+  if (node.classList.contains('field')) {
+    const label = node.querySelector(':scope > label:not([for])');
+    const controls = node.querySelectorAll('input:not([type=hidden]), textarea, select');
+    if (label && controls.length === 1 && !label.querySelector('input, textarea, select')) {
+      const control = controls[0];
+      control.id ||= `field-${++fieldSequence}`;
+      label.htmlFor = control.id;
+    }
+  }
+  if (node.classList.contains('form-error') && !node.hasAttribute('role')) node.setAttribute('role', 'alert');
   return node;
 }
 
@@ -333,29 +346,82 @@ export function toast(message, type = '') {
 /* Modal + confirm                                                     */
 /* ------------------------------------------------------------------ */
 
+const modalStack = [];
+let modalSequence = 0;
+let appWasInert = false;
+
+export function closeModals() {
+  for (const modal of [...modalStack].reverse()) modal.close();
+}
+
 export function openModal(render, { onClose } = {}) {
   const root = document.getElementById('modal-root');
+  const previousFocus = document.activeElement;
   const overlay = el('div', { class: 'modal-overlay' });
-  const box = el('div', { class: 'modal frame', role: 'dialog', 'aria-modal': 'true' });
+  const box = el('div', { class: 'modal frame', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' });
+  let closed = false;
+  const focusable = () => [...box.querySelectorAll('a[href], button, input, textarea, select, [tabindex]')]
+    .filter((node) => !node.disabled && node.tabIndex >= 0 && !node.closest('[inert]') && node.getClientRects().length);
+  const isTop = () => modalStack.at(-1)?.box === box;
 
   const close = () => {
+    if (closed) return;
+    closed = true;
+    const wasTop = isTop();
     document.removeEventListener('keydown', onKey);
+    document.removeEventListener('focusin', onFocus);
+    modalStack.splice(modalStack.findIndex((modal) => modal.box === box), 1);
     overlay.remove();
+    const top = modalStack.at(-1);
+    if (top) top.overlay.inert = false;
+    else {
+      document.body.classList.remove('modal-open');
+      const app = document.getElementById('app');
+      if (app) app.inert = appWasInert;
+    }
+    if (wasTop && previousFocus?.isConnected && !previousFocus.closest('[inert]')) previousFocus.focus({ preventScroll: true });
+    else if (wasTop && top) top.box.focus({ preventScroll: true });
     if (onClose) onClose();
   };
   const onKey = (event) => {
-    if (event.key === 'Escape') close();
+    if (!isTop()) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(); }
+    if (event.key === 'Tab') {
+      const nodes = focusable();
+      const first = nodes[0];
+      const last = nodes.at(-1);
+      if (!first) { event.preventDefault(); box.focus(); }
+      else if (event.shiftKey && (document.activeElement === first || !nodes.includes(document.activeElement))) {
+        event.preventDefault(); last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !nodes.includes(document.activeElement))) {
+        event.preventDefault(); first.focus();
+      }
+    }
+  };
+  const onFocus = (event) => {
+    if (isTop() && !box.contains(event.target)) (focusable()[0] || box).focus({ preventScroll: true });
   };
   overlay.addEventListener('mousedown', (event) => {
     if (event.target === overlay) close();
   });
-  document.addEventListener('keydown', onKey);
-
   render(box, close);
+  const heading = box.querySelector('h1, h2, h3');
+  if (heading && !box.hasAttribute('aria-labelledby')) {
+    heading.id ||= `dialog-title-${++modalSequence}`;
+    box.setAttribute('aria-labelledby', heading.id);
+  }
   overlay.appendChild(box);
+  const app = document.getElementById('app');
+  if (!modalStack.length) appWasInert = !!app?.inert;
+  else modalStack.at(-1).overlay.inert = true;
+  modalStack.push({ box, overlay, close });
+  if (app) app.inert = true;
+  document.body.classList.add('modal-open');
   root.appendChild(overlay);
-  const focusable = box.querySelector('input, textarea, select, button');
-  if (focusable) focusable.focus();
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('focusin', onFocus);
+  const initial = focusable();
+  (initial.find((node) => node.matches('input, textarea, select')) || initial[0] || box).focus({ preventScroll: true });
   return { close, box };
 }
 
@@ -399,7 +465,7 @@ export function emptyState(iconName, title, message, action) {
 
 export function errorText(node, message) {
   clear(node);
-  if (message) node.appendChild(el('div', { class: 'form-error', text: message }));
+  if (message) node.appendChild(el('div', { class: 'form-error', role: 'alert', text: message }));
 }
 
 export function debounce(fn, wait = 250) {

@@ -1,6 +1,6 @@
 import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName, confirmDialog } from '../ui.js';
 import { api } from '../api.js';
-import { navigate, refreshNotifications } from '../store.js';
+import { navigate, refreshNotifications, onRouteCleanup } from '../store.js';
 import { t } from '../i18n.js';
 import { openLikesModal, segmentedNav } from '../components.js';
 
@@ -65,7 +65,7 @@ export async function renderNotifications(mount) {
 
   const markAllBtn = el('button', { class: 'btn sm', type: 'button' }, icon('check', 'sm'), t('notif.markAll'));
   const clearBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('trash', 'sm'), t('notif.clearAll'));
-  wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.6rem' } },
+  wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('bell'), t('notif.title')),
     el('div', { class: 'row wrap', style: { gap: '.4rem' } }, markAllBtn, clearBtn),
   ));
@@ -98,6 +98,9 @@ export async function renderNotifications(mount) {
   let done = false;
   let loading = false;
   let items = [];
+  let generation = 0;
+  let searchTimer = null;
+  onRouteCleanup(() => { ++generation; clearTimeout(searchTimer); });
 
   function emptyKey() {
     if (query) return 'notif.noneSearch';
@@ -378,14 +381,21 @@ export async function renderNotifications(mount) {
   }
 
   async function load(reset) {
+    if (reset) {
+      ++generation;
+      loading = false;
+      footer.querySelectorAll('.center-load').forEach((node) => node.remove());
+    }
     if (loading) return;
-    if (reset && done && before === null) { /* fallthrough to reload */ }
+    const token = generation;
     loading = true;
+    list.setAttribute('aria-busy', 'true');
     moreBtn.disabled = true;
     const loader = spinner();
     footer.insertBefore(loader, moreBtn);
     try {
       const data = await api.notifications({ filter, q: query || undefined, before: reset ? null : before, limit: PAGE });
+      if (token !== generation || !mount.isConnected) return;
       loader.remove();
       const fresh = data.notifications || [];
       if (reset) items = fresh;
@@ -394,14 +404,19 @@ export async function renderNotifications(mount) {
       done = !data.nextBefore;
       paint();
     } catch (error) {
+      if (token !== generation || !mount.isConnected) return;
       loader.remove();
+      if (!reset) { toast(error.message, 'error'); return; }
       clear(list);
       list.append(
         el('p', { class: 'muted', text: error.message }),
         el('button', { class: 'btn sm', type: 'button', onClick: () => load(true) }, icon('retry', 'sm'), t('notif.retry')),
       );
     } finally {
+      loader.remove();
+      if (token !== generation) return;
       loading = false;
+      list.setAttribute('aria-busy', 'false');
       moreBtn.disabled = false;
       footer.style.display = done ? 'none' : '';
     }
@@ -444,6 +459,9 @@ export async function renderNotifications(mount) {
     clearBtn.disabled = true;
     try {
       await api.clearNotifications();
+      ++generation;
+      loading = false;
+      footer.querySelectorAll('.center-load').forEach((node) => node.remove());
       items = [];
       done = true;
       paint();
@@ -457,8 +475,9 @@ export async function renderNotifications(mount) {
     }
   });
 
-  let searchTimer = null;
   searchInput.addEventListener('input', () => {
+    ++generation;
+    loading = false;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       query = searchInput.value.trim();

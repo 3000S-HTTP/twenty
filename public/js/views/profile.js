@@ -3,7 +3,7 @@ import {
   confirmDialog, openModal, fullDate,
 } from '../ui.js';
 import { api } from '../api.js';
-import { navigate } from '../store.js';
+import { navigate, onRouteCleanup } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
@@ -24,6 +24,7 @@ let currentAudio = null;
 const displayLink = (url) => String(url || '').replace(/^https?:\/\//i, '');
 
 export async function renderProfile(mount, { username }) {
+  onRouteCleanup(() => { currentAudio?.pause(); currentAudio = null; });
   const wrap = el('div', { class: 'container wide profile-view' });
   mount.appendChild(wrap);
   const content = el('div');
@@ -36,12 +37,15 @@ export async function renderProfile(mount, { username }) {
     try {
       profile = await api.profile(username);
     } catch (error) {
+      if (!mount.isConnected) return;
       clear(content);
       content.appendChild(emptyState('user', t('profile.notFound'), error.message,
         el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/') }, t('profile.goHome'))));
       return;
     }
 
+    if (!mount.isConnected) return;
+    currentAudio?.pause();
     clear(content);
     const songs = profile.songs || [];
     content.appendChild(headCard(profile, songs));
@@ -974,6 +978,8 @@ function favoriteCard(favorite, all, isMe, reload) {
     // keeps only the title and by-line on the cover.
     title: favorite.detail || favorite.subtitle || favorite.title,
   });
+  const face = el('div', { class: 'favorite-face' });
+  card.appendChild(face);
 
   // The portrait cover. The owner's own uploaded cover is shown when present;
   // otherwise every item renders its deterministic pixel-artwork fallback — the
@@ -989,9 +995,9 @@ function favoriteCard(favorite, all, isMe, reload) {
     art.setAttribute('aria-hidden', 'true');
     art.appendChild(el('span', { class: 'favorite-art-icon' }, icon(group.icon)));
   }
-  card.appendChild(art);
+  face.appendChild(art);
 
-  card.appendChild(el('div', { class: 'favorite-tags' },
+  face.appendChild(el('div', { class: 'favorite-tags' },
     favorite.visibility === 'only_me'
       ? el('span', { class: 'favorite-badge', title: t('favorites.visibilityOnlyMe') }, icon('lock', 'sm'))
       : favorite.visibility === 'friends'
@@ -1002,7 +1008,7 @@ function favoriteCard(favorite, all, isMe, reload) {
   const caption = el('div', { class: 'favorite-caption' },
     el('span', { class: 'favorite-title', dir: 'auto', text: favorite.title }));
   if (favorite.subtitle) caption.appendChild(el('span', { class: 'favorite-subtitle', dir: 'auto', text: favorite.subtitle }));
-  card.appendChild(caption);
+  face.appendChild(caption);
 
   if (isMe) {
     const sameCat = all.filter((f) => f.category === favorite.category);

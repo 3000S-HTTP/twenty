@@ -30,7 +30,7 @@ export async function renderFeed(mount) {
   const settingsBtn = el('button', {
     class: 'icon-btn', type: 'button', 'aria-label': t('feed.controls'), title: t('feed.controls'),
   }, icon('gear'));
-  wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.6rem' } },
+  wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('home'), t('nav.home')),
     el('div', { class: 'row' },
       el('button', {
@@ -55,6 +55,7 @@ export async function renderFeed(mount) {
     }
   }
 
+  if (!mount.isConnected) return;
   const nav = segmentedNav({
     items: MODES.map((mode) => ({ id: mode.id, icon: mode.icon, label: t(mode.label) })),
     selected: prefs.mode,
@@ -77,18 +78,17 @@ export async function renderFeed(mount) {
   let before = null;
   let done = false;
   let loading = false;
+  let generation = 0;
+  let savingPrefs = Promise.resolve();
 
-  async function persist() {
+  function persist() {
     if (!state.user) return;
-    try {
-      await api.setFeedPrefs({
-        mode: prefs.mode,
-        showReposts: prefs.showReposts,
-        newestFirst: prefs.newestFirst,
-      });
-    } catch {
-      /* the feed still works with local state */
-    }
+    const account = state.user.id;
+    const snapshot = { ...prefs };
+    savingPrefs = savingPrefs.then(() => {
+      if (account === state.user?.id) return api.setFeedPrefs(snapshot);
+    }).catch(() => {});
+    return savingPrefs;
   }
 
   function emptyFor() {
@@ -108,7 +108,9 @@ export async function renderFeed(mount) {
 
   async function load() {
     if (loading || done) return;
+    const token = generation;
     loading = true;
+    list.setAttribute('aria-busy', 'true');
     moreBtn.disabled = true;
     const loader = spinner();
     if (list.children.length) footer.insertBefore(loader, moreBtn);
@@ -122,6 +124,7 @@ export async function renderFeed(mount) {
         reposts: prefs.showReposts ? undefined : '0',
         order: prefs.newestFirst ? undefined : 'old',
       });
+      if (token !== generation || !mount.isConnected) return;
       loader.remove();
       if (!posts.length && !before) {
         list.appendChild(emptyFor());
@@ -137,16 +140,20 @@ export async function renderFeed(mount) {
         done = !nextBefore;
       }
     } catch (error) {
-      loader.remove();
+      if (token !== generation || !mount.isConnected) return;
       toast(error.message, 'error');
     } finally {
+      loader.remove();
+      if (token !== generation) return;
       loading = false;
+      list.setAttribute('aria-busy', 'false');
       moreBtn.disabled = false;
       footer.style.display = done ? 'none' : '';
     }
   }
 
   async function reload() {
+    ++generation;
     before = null;
     done = false;
     loading = false;
@@ -266,6 +273,7 @@ export async function renderFeed(mount) {
         prefs.showReposts = true;
         prefs.newestFirst = true;
         try {
+          await savingPrefs;
           if (state.user) await api.resetFeedPrefs();
         } catch {
           /* keep local defaults regardless */
@@ -288,16 +296,11 @@ export async function renderFeed(mount) {
   settingsBtn.addEventListener('click', openControls);
 
   bindRoute('post:new', (post) => {
-    if (!post) return;
+    if (!post || loading || window.scrollY > 160) return;
     if (list.querySelector(`[data-post-id="${post.id}"]`)) return;
-    list.querySelector('.empty-state')?.remove();
-    const card = postCard(post);
-    card.dataset.postId = String(post.id);
-    // Keep a Home pin first; otherwise prepend the new post as usual.
-    const pinned = list.querySelector('.post.is-pinned');
-    if (pinned) pinned.after(card);
-    else list.prepend(card);
-  });
+    // Apply this account's mode, ordering and mute rules to live updates too.
+    reload();
+  }, wrap);
 
   await load();
 }

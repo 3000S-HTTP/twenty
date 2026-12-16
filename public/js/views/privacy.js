@@ -24,7 +24,7 @@ function writeReviewed(set) {
 
 export async function renderPrivacy(mount) {
   const wrap = el('div', { class: 'container' });
-  wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.8rem' } },
+  wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('lock'), t('privacy.title')),
     el('button', { class: 'btn', type: 'button', onClick: () => navigate('/settings') },
       icon('gear', 'sm'), t('privacy.openSettings')),

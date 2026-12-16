@@ -21,13 +21,18 @@ export function startRealtime({ onMessage, onPost, onNotification, stream = true
   let pollTimer = null;
   let source = null;
   let stopped = false;
+  const tick = () => {
+    if (!stopped && document.visibilityState !== 'hidden' && navigator.onLine !== false) emit('tick');
+  };
+  document.addEventListener('visibilitychange', tick);
+  window.addEventListener('online', tick);
 
   const beginPolling = () => {
     if (pollTimer || stopped) return;
     realtime.polling = true;
     realtime.connected = false;
-    pollTimer = setInterval(() => emit('tick'), 5000);
-    emit('tick');
+    pollTimer = setInterval(tick, 5000);
+    tick();
   };
 
   if (!stream) {
@@ -45,7 +50,7 @@ export function startRealtime({ onMessage, onPost, onNotification, stream = true
     source.addEventListener('ready', () => {
       realtime.connected = true;
       realtime.polling = false;
-      emit('tick');
+      tick();
     });
     source.addEventListener('message', (event) => {
       const data = parse(event);
@@ -78,6 +83,8 @@ export function startRealtime({ onMessage, onPost, onNotification, stream = true
 
   return () => {
     stopped = true;
+    document.removeEventListener('visibilitychange', tick);
+    window.removeEventListener('online', tick);
     if (pollTimer) clearInterval(pollTimer);
     if (source) {
       try { source.close(); } catch { /* ignore */ }

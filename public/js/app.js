@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, icon, clear, brandIcon, avatar } from './ui.js';
+import { el, icon, clear, brandIcon, avatar, closeModals } from './ui.js';
 import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
@@ -10,22 +10,30 @@ import { initSounds, playSound } from './sounds.js';
 import { loadNotificationCategories, categoryEnabled, resetNotificationCategories } from './notif-prefs.js';
 import { themeCrest, themeBand, themePersianBand, themeWoodcutBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
-import { renderFeed } from './views/feed.js';
-import { renderCreate } from './views/create.js';
-import { renderMessages } from './views/messages.js';
-import { renderProfile } from './views/profile.js';
-import { renderPost } from './views/post.js';
-import { renderSettings } from './views/settings.js';
-import { renderPrivacy } from './views/privacy.js';
-import { renderFriends } from './views/friends.js';
-import { renderNotifications } from './views/notifications.js';
 import { renderNotFound } from './views/notfound.js';
 import { renderDeactivated } from './views/deactivated.js';
-import { renderHashtag } from './views/hashtag.js';
 import { openAccountMenu } from './accounts.js';
 import { APP_VERSION, openWhatsNew } from './whats-new.js';
 
 const app = document.getElementById('app');
+
+// Keep sign-in and Home free of editor, recorder and settings module downloads.
+function lazyView(file, name) {
+  return async (mount, options) => {
+    const view = await import(`./views/${file}.js`);
+    if (mount.isConnected) return view[name](mount, options);
+  };
+}
+const renderFeed = lazyView('feed', 'renderFeed');
+const renderCreate = lazyView('create', 'renderCreate');
+const renderMessages = lazyView('messages', 'renderMessages');
+const renderProfile = lazyView('profile', 'renderProfile');
+const renderPost = lazyView('post', 'renderPost');
+const renderSettings = lazyView('settings', 'renderSettings');
+const renderPrivacy = lazyView('privacy', 'renderPrivacy');
+const renderFriends = lazyView('friends', 'renderFriends');
+const renderNotifications = lazyView('notifications', 'renderNotifications');
+const renderHashtag = lazyView('hashtag', 'renderHashtag');
 
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
@@ -135,6 +143,8 @@ function ensureShell() {
 function updateNav(path) {
   for (const { item, btn } of shellNavRefs) {
     btn.classList.toggle('active', item.isActive(path));
+    if (item.isActive(path)) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
     if (!item.badge) continue;
     const badge = btn.querySelector('.badge');
     if (!badge) continue;
@@ -184,6 +194,7 @@ function startRealtimeSession() {
 async function route() {
   const { path, parts, query } = parseHash();
   currentPath = path;
+  closeModals();
   clearRouteBindings();
   // Views opt into a locked, full-height layout themselves; start clean so a
   // previous conversation can never leak that state into another route.
@@ -239,16 +250,19 @@ async function route() {
     return route();
   }
 
-  const main = ensureShell();
+  const outlet = ensureShell();
   updateNav(path);
-  clear(main);
+  clear(outlet);
+  // Each visit owns its DOM. A slow renderer can only update its detached visit.
+  const main = el('div', { class: 'route-view' });
+  outlet.appendChild(main);
   window.scrollTo(0, 0);
 
   const [first, second] = parts;
   try {
     if (!first) return await renderFeed(main);
-    if (first === 'settings') return renderSettings(main);
-  if (first === 'privacy') return renderPrivacy(main);
+    if (first === 'settings') return await renderSettings(main);
+    if (first === 'privacy') return await renderPrivacy(main);
     if (first === 'create') return await renderCreate(main);
     if (first === 'messages') return await renderMessages(main, { id: second });
     if (first === 'friends') return await renderFriends(main);
@@ -259,6 +273,7 @@ async function route() {
     if (first === 'tag') return await renderHashtag(main, { tag: second ? decodeURIComponent(second) : null });
     return renderNotFound(main);
   } catch (error) {
+    if (!main.isConnected) return;
     console.error(error);
     clear(main);
     renderNotFound(main, error);
@@ -332,6 +347,7 @@ async function boot() {
     maybeShowWhatsNew();
   });
   on('logout', logout);
+  on('route', route);
   on('username', () => {
     /* A rename changes the author name on existing posts, comments and
      * conversations. Pull the fresh joins and repaint the current route so no

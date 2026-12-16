@@ -395,8 +395,8 @@ export function buildMusicComposer({ ownSong = null, standalone = false, initial
   };
 
   const error = el('div');
-  const audioInput = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.webm', class: 'sr-only' });
-  const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
+  const audioInput = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.webm', class: 'sr-only', 'aria-label': t('music.chooseAudio') });
+  const coverInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only', 'aria-label': t('music.cover') });
 
   // `ownSong` may be a value or a getter, since the profile loads asynchronously.
   const songOf = () => (typeof ownSong === 'function' ? ownSong() : ownSong);

@@ -63,7 +63,7 @@ async function toggleFollow(hashtag, button, onChanged) {
 
 async function renderDiscovery(mount) {
   const wrap = el('div', { class: 'container' });
-  wrap.appendChild(el('div', { class: 'row between wrap', style: { marginBottom: '.6rem' } },
+  wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('hash'), t('hashtag.title')),
     el('button', {
       class: 'btn sm', type: 'button', onClick: () => navigate('/'),
@@ -133,9 +133,12 @@ async function renderDiscovery(mount) {
   };
 
   let searchTimer = null;
+  let searchGeneration = 0;
   searchInput.addEventListener('input', () => {
+    const generation = ++searchGeneration;
     clearTimeout(searchTimer);
     const query = searchInput.value.trim();
+    if (!query) { clear(results); results.style.display = 'none'; return; }
     searchTimer = setTimeout(async () => {
       if (!query) {
         clear(results);
@@ -144,9 +147,11 @@ async function renderDiscovery(mount) {
       }
       try {
         const { hashtags } = await api.searchHashtags(query, 8);
+        if (generation !== searchGeneration || !mount.isConnected) return;
         paintList(results, hashtags, { emptyKey: 'hashtag.noResults', onChanged: () => {} });
         results.style.display = '';
       } catch (error) {
+        if (generation !== searchGeneration || !mount.isConnected) return;
         clear(results);
         results.appendChild(el('p', { class: 'muted', text: error.message }));
       }

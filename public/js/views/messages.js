@@ -1,6 +1,6 @@
 import { el, icon, avatar, timeAgo, clockTime, dayLabel, toast, clear, spinner, creatorBadge, openModal, confirmDialog, authorName } from '../ui.js';
 import { api } from '../api.js';
-import { state, navigate, refreshConversations, bindRoute } from '../store.js';
+import { state, navigate, refreshConversations, bindRoute, onRouteCleanup } from '../store.js';
 import { openUserPicker } from '../components.js';
 import { t, formatNumber } from '../i18n.js';
 import { renderRichText } from '../rich.js';
@@ -88,6 +88,7 @@ export async function renderMessages(mount, { id } = {}) {
   wrap.appendChild(layout);
 
   if (!state.conversations.length) await refreshConversations();
+  if (!mount.isConnected) return;
 
   async function newConversation() {
     openUserPicker(async (user) => {
@@ -208,6 +209,7 @@ export async function renderMessages(mount, { id } = {}) {
     try {
       data = await api.messages(targetId, { limit: 50 });
     } catch (error) {
+      if (!mount.isConnected) return;
       document.body.classList.remove('chat-open');
       clear(chatPanel);
       chatPanel.appendChild(el('div', { class: 'frame', style: { padding: '1.5rem' } },
@@ -215,6 +217,7 @@ export async function renderMessages(mount, { id } = {}) {
       return;
     }
 
+    if (!mount.isConnected) return;
     const conv = data.conversation;
     const archived = !!conv.archived;
     const isSelf = !!conv.self;
@@ -1206,7 +1209,10 @@ export async function renderMessages(mount, { id } = {}) {
     const mentionMenu = el('div', { class: 'mention-menu', style: { display: 'none' } });
     let mention = null;
     let mentionTimerId = null;
+    let mentionGeneration = 0;
     const closeMention = () => {
+      ++mentionGeneration;
+      clearTimeout(mentionTimerId);
       mention = null;
       mentionMenu.style.display = 'none';
       mentionMenu.replaceChildren();
@@ -1254,15 +1260,18 @@ export async function renderMessages(mount, { id } = {}) {
       if (!match) { closeMention(); return; }
       const start = match.index + match[1].length;
       const query = match[2];
+      const token = ++mentionGeneration;
       clearTimeout(mentionTimerId);
       mentionTimerId = setTimeout(async () => {
         try {
           const { users } = await api.searchUsers(query);
+          if (token !== mentionGeneration || !mount.isConnected) return;
           const list = (users || []).filter((user) => user.id !== state.user?.id).slice(0, 6);
           if (!list.length) { closeMention(); return; }
           mention = { start, index: 0, users: list };
           paintMention();
         } catch {
+          if (token !== mentionGeneration || !mount.isConnected) return;
           closeMention();
         }
       }, 180);
@@ -1624,7 +1633,7 @@ export async function renderMessages(mount, { id } = {}) {
       cleanupVoiceUi();
       let result = null;
       try { result = await recorder.stop(); } catch { result = null; }
-      if (!result) return;
+      if (!result || !mount.isConnected) return;
       if (result.duration < 0.8) {
         toast(t('messages.tooShort'), 'error');
         return;
@@ -1988,6 +1997,12 @@ export async function renderMessages(mount, { id } = {}) {
     paintStatus();
     requestAnimationFrame(() => { bubbles.scrollTop = bubbles.scrollHeight; });
     if (!archived) input.focus();
+    onRouteCleanup(() => {
+      closeMention();
+      clearTimeout(typingExpire);
+      cancelVoice();
+      chatBox.querySelectorAll('audio, video').forEach((media) => media.pause());
+    });
 
     /* ---- live updates ------------------------------------------------- */
 
@@ -1996,10 +2011,14 @@ export async function renderMessages(mount, { id } = {}) {
       return;
     }
 
+    let polling = false;
     bindRoute('tick', async () => {
       if (!document.body.contains(chatPanel)) return;
+      if (polling) return;
+      polling = true;
       try {
         const result = await api.messages(targetId, { since: lastId });
+        if (!mount.isConnected) return;
         if (result.conversation) {
           conv.otherLastReadAt = Number(result.conversation.otherLastReadAt) || 0;
           showTyping(result.conversation.otherTyping);
@@ -2014,6 +2033,8 @@ export async function renderMessages(mount, { id } = {}) {
         }
       } catch {
         /* transient */
+      } finally {
+        polling = false;
       }
     });
 
@@ -2057,6 +2078,11 @@ export async function renderMessages(mount, { id } = {}) {
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
+    onRouteCleanup(() => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      stopTypingSignal();
+    });
   }
 
   /* ---- private Saved Messages -------------------------------------- */

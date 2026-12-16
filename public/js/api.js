@@ -23,7 +23,7 @@ async function request(method, path, body) {
   try {
     response = await fetch(path, init);
   } catch {
-    throw new ApiError('You appear to be offline.', 0);
+    throw new ApiError(localizeError('You appear to be offline.'), 0);
   }
 
   let data = {};
@@ -142,7 +142,7 @@ export const api = {
     try {
       response = await fetch(`/api/me/exports/${id}/download`, { credentials: 'same-origin' });
     } catch {
-      throw new ApiError('You appear to be offline.', 0);
+      throw new ApiError(localizeError('You appear to be offline.'), 0);
     }
     if (!response.ok) {
       let data = {};

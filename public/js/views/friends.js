@@ -1,6 +1,6 @@
 import { el, icon, clear, spinner, toast } from '../ui.js';
 import { api } from '../api.js';
-import { state } from '../store.js';
+import { state, onRouteCleanup } from '../store.js';
 import { userRow, friendButton } from '../components.js';
 import { t } from '../i18n.js';
 
@@ -40,14 +40,16 @@ export async function renderFriends(mount) {
   ));
 
   let latest = 0;
+  let searchTimer;
+  onRouteCleanup(() => { ++latest; clearTimeout(searchTimer); });
   async function runSearch() {
+    const token = ++latest;
     const q = input.value.trim();
     if (!q) {
       clear(searchResults);
       searchResults.appendChild(note(t('friends.searchHint')));
       return;
     }
-    const token = ++latest;
     clear(searchResults);
     searchResults.appendChild(spinner());
     try {
@@ -67,7 +69,12 @@ export async function renderFriends(mount) {
       searchResults.appendChild(note(error.message));
     }
   }
-  input.addEventListener('input', () => setTimeout(runSearch, 180));
+  input.addEventListener('input', () => {
+    ++latest;
+    clearTimeout(searchTimer);
+    if (!input.value.trim()) { runSearch(); return; }
+    searchTimer = setTimeout(runSearch, 220);
+  });
 
   async function loadRequests() {
     clear(requestList);

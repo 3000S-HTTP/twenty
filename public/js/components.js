@@ -28,6 +28,7 @@ export function userRow(user, { action } = {}) {
 
 /** A modal that lets the signed-in user search for someone and start a chat. */
 export function openUserPicker(onPick) {
+  let searchTimer;
   return openModal((box, close) => {
     box.appendChild(el('div', { class: 'modal-head' },
       el('h2', {}, icon('search', 'sm'), ' ', t('messages.findPeople')),
@@ -44,7 +45,7 @@ export function openUserPicker(onPick) {
       results.appendChild(spinner());
       try {
         const { users } = await api.searchUsers(input.value.trim());
-        if (token !== latest) return;
+        if (token !== latest || !box.isConnected) return;
         clear(results);
         const list = users.filter((u) => u.id !== state.user?.id);
         if (!list.length) {
@@ -60,14 +61,18 @@ export function openUserPicker(onPick) {
           }));
         }
       } catch (error) {
-        if (token !== latest) return;
+        if (token !== latest || !box.isConnected) return;
         clear(results);
         results.appendChild(el('p', { class: 'muted', text: error.message }));
       }
     }
-    input.addEventListener('input', () => setTimeout(search, 180));
+    input.addEventListener('input', () => {
+      ++latest;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(search, 220);
+    });
     search();
-  });
+  }, { onClose: () => clearTimeout(searchTimer) });
 }
 
 /**
@@ -75,6 +80,7 @@ export function openUserPicker(onPick) {
  * collaborators). Resolves with an array of usernames via onSave.
  */
 export function openMultiUserPicker(initial, onSave) {
+  let searchTimer;
   return openModal((box, close) => {
     const selected = new Map();
     for (const user of initial || []) selected.set(user.username, user);
@@ -109,7 +115,7 @@ export function openMultiUserPicker(initial, onSave) {
       results.appendChild(spinner());
       try {
         const { users } = await api.searchUsers(input.value.trim());
-        if (token !== latest) return;
+        if (token !== latest || !box.isConnected) return;
         clear(results);
         const list = users.filter((u) => u.id !== state.user?.id);
         if (!list.length) {
@@ -132,12 +138,16 @@ export function openMultiUserPicker(initial, onSave) {
           }));
         }
       } catch (error) {
-        if (token !== latest) return;
+        if (token !== latest || !box.isConnected) return;
         clear(results);
         results.appendChild(el('p', { class: 'muted', text: error.message }));
       }
     }
-    input.addEventListener('input', () => setTimeout(search, 180));
+    input.addEventListener('input', () => {
+      ++latest;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(search, 220);
+    });
     search();
 
     const save = el('button', { class: 'btn btn-primary', type: 'button' }, t('action.done'));
@@ -146,7 +156,7 @@ export function openMultiUserPicker(initial, onSave) {
       el('button', { class: 'btn btn-ghost', type: 'button', onClick: close }, t('action.cancel')),
       save,
     ));
-  });
+  }, { onClose: () => clearTimeout(searchTimer) });
 }
 
 /**
