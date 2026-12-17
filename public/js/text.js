@@ -37,7 +37,7 @@ export const CONTENT_SELECTOR = [
   '.conv-item .who .name .name-row > span:first-child',
   '.chat-head .who .name.name-row > span:first-child',
   // Dynamic surfaces that can carry Persian text outside the main feed.
-  '.song-title',
+  '.song-text',
   '.repost-note',
   '.repost-by',
   '.profile-pronouns',

@@ -12,6 +12,7 @@
  */
 
 import { el } from './ui.js';
+import { doomModeControl } from './doom.js';
 
 /* IRON SILVER — a ceremonial Gothic longsword drawn as true pixel art on a 2px
    grid: a broad stepped blade with flat chrome bands, a tall gunmetal crossguard
@@ -569,4 +570,12 @@ export function themeWoodcutBand() {
     'aria-hidden': 'true',
     html: WOODCUT_BAND,
   });
+}
+
+/* Original local vector engraving; decorative, outside the navigation row. */
+export function themeDoomBand() {
+  return el('div', { class: 'doom-band' },
+    el('span', { class: 'doom-band-rule', 'aria-hidden': 'true' }),
+    el('img', { class: 'doom-seal', src: 'assets/doom/sovereign.svg', alt: '', 'aria-hidden': 'true', width: '64', height: '72', decoding: 'async' }),
+    doomModeControl({ compact: true }));
 }

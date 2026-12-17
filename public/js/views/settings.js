@@ -3,6 +3,7 @@ import { state, emit, setUser, navigate } from '../store.js';
 import { t, getLang, setLang } from '../i18n.js';
 import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
+import { doomModeControl } from '../doom.js';
 import { DENSITIES, getDensity, setDensity } from '../density.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { SOUNDS, getSoundPrefs, setSoundsEnabled, setSoundEnabled, setVolume, previewSound, playSound } from '../sounds.js';
@@ -59,7 +60,7 @@ export function renderSettings(mount) {
     const themeGrid = el('div', { class: 'theme-grid' });
     for (const theme of THEMES) {
       const active = getTheme() === theme.id;
-      const glyph = theme.id === 'iron' ? 'sword'
+      const glyph = theme.id === 'doom' ? 'shield' : theme.id === 'iron' ? 'sword'
         : theme.id === 'pride-white' ? 'sun'
           : theme.id === 'pride-black' ? 'moon'
             : theme.id === 'bluecut' ? 'theme'
@@ -124,6 +125,8 @@ export function renderSettings(mount) {
     body.appendChild(card('theme', 'settings.appearance', [
       el('span', { class: 'settings-label', text: t('settings.theme') }),
       themeGrid,
+      getTheme() === 'doom' ? el('div', { class: 'doom-mode-setting' },
+        doomModeControl(), el('p', { class: 'hint', text: t('settings.doomModeHint') })) : null,
       el('p', { class: 'hint', text: t('settings.themeHint') }),
       getTheme() === 'christmas'
         ? el('p', { class: 'hint christmas-hint' }, icon('snowflake', 'sm'), t('settings.christmasHint'))

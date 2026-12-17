@@ -8,7 +8,7 @@ import { initDensity } from './density.js';
 import { initContentTypography } from './text.js';
 import { initSounds, playSound } from './sounds.js';
 import { loadNotificationCategories, categoryEnabled, resetNotificationCategories } from './notif-prefs.js';
-import { themeCrest, themeBand, themePersianBand, themeWoodcutBand } from './decor.js';
+import { themeCrest, themeBand, themePersianBand, themeWoodcutBand, themeDoomBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderNotFound } from './views/notfound.js';
 import { renderDeactivated } from './views/deactivated.js';
@@ -118,6 +118,7 @@ function renderShell() {
     themeBand(),
     themePersianBand(),
     themeWoodcutBand(),
+    themeDoomBand(),
   );
   const main = el('main', { class: 'main', id: 'main', tabindex: '-1' });
   const mobileInner = el('div', { class: 'mobile-nav-inner' });

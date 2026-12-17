@@ -1,10 +1,11 @@
 /**
- * Theme switching. Eleven explicit choices — light, dark, monochrome,
+ * Theme switching. Twelve explicit choices — light, dark, monochrome,
  * monochrome-dark, amber (a warm retro-terminal look), Iron Silver (a
  * gothic-knight pixel-chrome theme), Christmas (a cozy evergreen palette),
  * Persian Vintage (aged parchment, lapis and terracotta), Pride White (a clean,
  * bright white surface), Pride Black (a true-black surface) and '94-'98 (a bold
- * cobalt woodcut/linocut print in blue and ivory). The array
+ * cobalt woodcut/linocut print in blue and ivory), and DOOM (engraved armor,
+ * Latverian stone, antique gold and emerald energy). The array
  * order is the selector order: it fills a two-column grid row by row, so it
  * must stay exact.
  *
@@ -14,6 +15,7 @@
  */
 
 const STORAGE_KEY = 'twenty_theme';
+const DOOM_MODE_KEY = 'twenty_doom_mode';
 
 /* Every entry also carries a small preview palette. The Settings selector
    paints a miniature post card from these exact surfaces and accents, so each
@@ -147,6 +149,17 @@ export const THEMES = [
       font: PIXEL_FONT,
     },
   },
+  {
+    id: 'doom',
+    labelKey: 'settings.theme.doom',
+    colors: ['#101719', '#b8c6c7', '#54d9a0', '#cbb577'],
+    meta: '#101719',
+    preview: {
+      bg: '#101719', card: '#202a2e', ink: '#e5ece9', muted: '#aebebb',
+      line: '#718783', accent: '#54d9a0', accent2: '#85ebbe', accentInk: '#0c2119',
+      font: PIXEL_FONT,
+    },
+  },
 ];
 
 const IDS = new Set(THEMES.map((theme) => theme.id));
@@ -176,11 +189,32 @@ function readStored() {
 }
 
 let current = readStored();
+let doomMode = 'dark';
+try { if (localStorage.getItem(DOOM_MODE_KEY) === 'light') doomMode = 'light'; } catch { /* device storage can be unavailable */ }
+
+export function getDoomMode() { return doomMode; }
+
+function paintDoomMode() {
+  const root = document.documentElement;
+  if (current === 'doom') root.dataset.doomMode = doomMode;
+  else delete root.dataset.doomMode;
+  document.querySelectorAll('[data-doom-toggle]').forEach((button) => {
+    button.setAttribute('aria-checked', String(doomMode === 'light'));
+  });
+}
+
+/** A device preference belonging only to DOOM; other theme keys are untouched. */
+export function setDoomMode(mode) {
+  doomMode = mode === 'light' ? 'light' : 'dark';
+  try { localStorage.setItem(DOOM_MODE_KEY, doomMode); } catch { /* ignore */ }
+  paintDoomMode();
+  if (current === 'doom') paintMeta(THEMES.find((theme) => theme.id === 'doom'));
+}
 
 function paintMeta(theme) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (!meta) return;
-  meta.setAttribute('content', theme.meta);
+  meta.setAttribute('content', theme.id === 'doom' && doomMode === 'light' ? '#e9e8df' : theme.meta);
 }
 
 export function getTheme() {
@@ -191,7 +225,9 @@ export function applyTheme(id) {
   const theme = THEMES.find((item) => item.id === id) || THEMES[0];
   current = theme.id;
   document.documentElement.dataset.theme = theme.id;
+  paintDoomMode();
   paintMeta(theme);
+  document.dispatchEvent(new CustomEvent('twenty:theme', { detail: { theme: current } }));
 }
 
 export function setTheme(id) {

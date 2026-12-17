@@ -26,7 +26,7 @@
     (function () {
       var root = document.documentElement;
       try {
-        var known = { light: 1, dark: 1, mono: 1, 'mono-dark': 1, amber: 1, iron: 1, christmas: 1, persian: 1, 'pride-white': 1, 'pride-black': 1, bluecut: 1 };
+        var known = { light: 1, dark: 1, mono: 1, 'mono-dark': 1, amber: 1, iron: 1, christmas: 1, persian: 1, 'pride-white': 1, 'pride-black': 1, bluecut: 1, doom: 1 };
         var theme = localStorage.getItem('twenty_theme');
         // The two OLED themes were renamed to Pride: upgrade a saved old id so
         // nobody loses their chosen theme.
@@ -36,6 +36,11 @@
         // to Light without touching any other setting.
         if (!known[theme]) { theme = 'light'; localStorage.setItem('twenty_theme', 'light'); }
         root.dataset.theme = theme;
+        if (theme === 'doom') {
+          var doomMode = localStorage.getItem('twenty_doom_mode') === 'light' ? 'light' : 'dark';
+          root.dataset.doomMode = doomMode;
+          document.querySelector('meta[name="theme-color"]').content = doomMode === 'light' ? '#e9e8df' : '#101719';
+        }
       } catch (e) {}
       try {
         var knownDensity = { comfortable: 1, compact: 1 };
@@ -54,6 +59,7 @@
   </script>
   <link rel="stylesheet" href="css/app.css?v=48">
   <link rel="stylesheet" href="css/digits.css?v=1">
+  <link rel="stylesheet" href="css/doom.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>

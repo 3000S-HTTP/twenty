@@ -1,0 +1,273 @@
+/* DOOM — original armor and Latverian architectural engravings. All treatment
+   is scoped to the selected theme; content and functional icon shapes survive. */
+[data-theme='doom'] {
+  color-scheme: dark;
+  background-color: var(--bg);
+  --bg: #101719;
+  --bg-2: #162221;
+  --card: #202a2e;
+  --card-2: #293638;
+  --ink: #e5ece9;
+  --muted: #aebebb;
+  --line: #718783;
+  --shadow: #070e10;
+  --accent: #54d9a0;
+  --accent-2: #85ebbe;
+  --accent-ink: #0c2119;
+  --green: #54d9a0;
+  --blue: #a9c9e8;
+  --yellow: #cbb577;
+  --danger: #f3a5b0;
+  --danger-ink: #29131b;
+  --ring: #e0ca8b;
+  --doom-silver: #b8c6c7;
+  --doom-gold: #cbb577;
+  --doom-crimson: #853f4c;
+  --doom-emerald: #1b4435;
+  --doom-bar: #172123;
+  --doom-input: #162123;
+  --doom-ambient: #21413366;
+  --doom-brush: #b8c6c708;
+  --doom-edge: #b8c6c72b;
+  --doom-strong-edge: #e5ece966;
+  --doom-music: #162b24;
+  --doom-unread: #19382e;
+  --doom-empty: #192528;
+  --doom-overlay: #070e10d9;
+  --doom-error: #301e27;
+  --doom-citadel: url('../assets/doom/citadel.svg');
+  --bw: 2px;
+}
+
+/* Daylight has its own stone / brushed silver / ivory hierarchy. */
+[data-theme='doom'][data-doom-mode='light'] {
+  color-scheme: light;
+  --bg: #e9e8df;
+  --bg-2: #f4f1e8;
+  --card: #f8f6ef;
+  --card-2: #d9dcd5;
+  --ink: #17231d;
+  --muted: #4e5e54;
+  --line: #69786e;
+  --shadow: #b9bfb4;
+  --accent: #174d35;
+  --accent-2: #236840;
+  --accent-ink: #fffdf4;
+  --green: #26764c;
+  --blue: #275a76;
+  --yellow: #a68a4d;
+  --danger: #973b4b;
+  --danger-ink: #fffaf2;
+  --ring: #174d35;
+  --doom-silver: #334b41;
+  --doom-gold: #896e32;
+  --doom-crimson: #973b4b;
+  --doom-emerald: #d4e3d7;
+  --doom-bar: #d9dcd5;
+  --doom-input: #fffdf6;
+  --doom-ambient: #83ad8d26;
+  --doom-brush: #4766530a;
+  --doom-edge: #ffffffb3;
+  --doom-strong-edge: #ffffff66;
+  --doom-music: #e1e9dc;
+  --doom-unread: #e0ecdf;
+  --doom-empty: #f0eee4;
+  --doom-overlay: #18291db3;
+  --doom-error: #f8e6e8;
+  --doom-citadel: url('../assets/doom/citadel-day.svg');
+}
+
+[data-theme='doom'] body {
+  background-color: var(--bg);
+  background-image: radial-gradient(ellipse at 50% 0, var(--doom-ambient), transparent 680px),
+    repeating-linear-gradient(90deg, transparent 0 95px, var(--doom-brush) 95px 96px);
+}
+[data-theme='doom'] ::selection { background: var(--doom-gold); color: var(--bg); }
+[data-theme='doom'] .topbar {
+  background: linear-gradient(180deg, var(--card-2), var(--doom-bar));
+  border-bottom-color: var(--doom-gold);
+  box-shadow: 0 4px 0 var(--shadow);
+}
+[data-theme='doom'] .brand-name { color: var(--doom-silver); text-shadow: 1px 1px 0 var(--shadow); }
+[data-theme='doom'] .logo-badge { background: var(--doom-emerald); border-color: var(--doom-gold); color: var(--ink); }
+[data-theme='doom'] .brand-mark { filter: hue-rotate(-75deg) saturate(.9) brightness(1.35); }
+[data-theme='doom'] .brand .logo-badge { box-shadow: 0 0 0 1px var(--doom-silver), 0 0 9px #54d9a022; }
+[data-theme='doom'][data-doom-mode='light'] .brand-mark { filter: hue-rotate(-75deg) saturate(1.1) brightness(.88); }
+[data-theme='doom'] .doom-band {
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; justify-content: center; gap: 18px;
+  position: relative; height: 76px; overflow: hidden;
+  background: var(--doom-citadel) center bottom / auto 100% no-repeat;
+  border-top: 1px solid var(--doom-edge);
+}
+[data-theme='doom'] .doom-seal { width: 64px; height: 72px; flex: none; z-index: 1; }
+[data-theme='doom'] .doom-band-rule {
+  width: min(22vw, 210px); height: 5px; border-block: 1px solid var(--doom-gold);
+  justify-self: end; pointer-events: none;
+  background: linear-gradient(90deg, transparent, #54d9a044, transparent);
+}
+[data-theme='doom'] :is(.frame, .settings-card, .modal, .sheet) {
+  background-color: var(--card);
+  box-shadow: inset 0 1px 0 var(--doom-edge), 4px 4px 0 var(--shadow);
+}
+[data-theme='doom'] :is(.post-head, .chat-head, .modal-head) {
+  background: linear-gradient(110deg, var(--card-2), var(--card));
+  border-bottom-color: var(--line);
+}
+[data-theme='doom'] :is(.page-title, .settings-card h2, .section-title) { color: var(--doom-silver); }
+[data-theme='doom'] :is(.page-title, .settings-card h2, .section-title) > .pixel-icon { color: var(--doom-gold); }
+[data-theme='doom'] :is(.btn, .icon-btn, .choice-option, .tabs button, .seg-tab) {
+  box-shadow: inset 0 1px 0 var(--doom-edge), 2px 3px 0 var(--shadow);
+}
+[data-theme='doom'] :is(.btn-primary, .nav-item.active, .tabs button.active, .seg-tab.active, .choice-option.active) {
+  background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--doom-strong-edge), 0 2px 0 var(--shadow);
+}
+[data-theme='doom'] .btn-primary:hover { background: var(--accent-2); }
+[data-theme='doom'] .btn-primary .pixel-icon { color: inherit; }
+[data-theme='doom'] .nav-item.active .pixel-icon { color: inherit; }
+[data-theme='doom'] :is(.icon-btn.plain, .btn-ghost) { box-shadow: none; }
+[data-theme='doom'] :is(input, textarea, select) {
+  background-color: var(--doom-input); color: var(--ink); border-color: var(--line);
+  caret-color: var(--accent);
+}
+[data-theme='doom'] :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+[data-theme='doom'] :is(input[type='checkbox'], input[type='radio'], input[type='range']) { accent-color: var(--accent); }
+[data-theme='doom'] .profile-card {
+  background-image: var(--doom-citadel);
+  background-position: center top; background-size: 100% auto; background-repeat: no-repeat;
+  border-top-color: var(--doom-gold);
+}
+[data-theme='doom'] .profile-head > .avatar { border-color: var(--doom-gold); box-shadow: 0 0 0 3px var(--bg), 0 0 0 4px var(--line); }
+[data-theme='doom'] :is(.profile-favorites, .composer-stage) { border-top-color: var(--doom-gold); }
+[data-theme='doom'] .song-card {
+  background: linear-gradient(115deg, var(--doom-music), var(--card-2) 65%);
+  border-color: var(--line); border-inline-start: 3px solid var(--doom-gold);
+}
+[data-theme='doom'] .song-cover { border-color: var(--doom-silver); }
+[data-theme='doom'] .song-play { background: var(--doom-emerald); color: var(--accent); border-color: var(--accent); }
+[data-theme='doom'] .song-play:hover { background: var(--accent); color: var(--accent-ink); }
+[data-theme='doom'] .song-progress-bar { box-shadow: 0 0 6px #54d9a055; }
+[data-theme='doom'] .mobile-nav { background: var(--doom-bar); border-top-color: var(--doom-gold); }
+[data-theme='doom'] .bubble-row.mine .msg {
+  background: var(--doom-emerald); color: var(--ink); border-color: var(--accent);
+  box-shadow: inset 0 1px 0 #54d9a033;
+}
+[data-theme='doom'] .bubble-row.mine .msg :is(a, .mention) { color: var(--accent-2); }
+[data-theme='doom'] .notif-item.unread { background: var(--doom-unread); border-inline-start-color: var(--accent); }
+[data-theme='doom'] :is(.empty-state, .profile-music-empty, .callout) { background-color: var(--doom-empty); border-color: var(--line); }
+[data-theme='doom'] .empty-state > .pixel-icon { color: var(--doom-gold); }
+[data-theme='doom'] .modal-overlay { background: var(--doom-overlay); }
+[data-theme='doom'] :is(.form-error, .toast.error) { background: var(--doom-error); color: var(--danger); border-color: var(--danger); }
+[data-theme='doom'] .toast.success { background: var(--doom-unread); color: var(--ink); border-color: var(--accent); }
+[data-theme='doom'] .spinner { border-color: var(--line); border-top-color: var(--accent); }
+[data-theme='doom'] .auth-card {
+  border-top-color: var(--doom-gold);
+  background-image: url('../assets/doom/sovereign.svg');
+  background-position: right 14px top 12px; background-size: 48px 54px; background-repeat: no-repeat;
+}
+
+/* The preview is independent of the current theme, including its artwork. */
+.theme-option[data-theme-id='doom'] .theme-preview {
+  background: #101719 url('../assets/doom/citadel.svg') center bottom / cover no-repeat;
+  border-color: #718783;
+}
+.theme-option[data-theme-id='doom'] .pv-mark {
+  width: 22px; height: 26px; border: 0; background: url('../assets/doom/sovereign.svg') center / contain no-repeat;
+}
+.theme-option[data-theme-id='doom'] .pv-avatar {
+  background: #162b24 url('../assets/doom/sovereign.svg') center / contain no-repeat;
+  border-color: #cbb577;
+}
+.theme-option[data-theme-id='doom'] .pv-card { border-top-color: #cbb577; }
+[data-theme='doom'] .theme-option.active { outline-color: var(--accent); border-color: var(--accent); }
+
+/* Engraved regalia: larger frames carry corners; compact controls stay clean. */
+[data-theme='doom'] :is(.settings-card, .modal, .composer-stage, .profile-favorites) {
+  position: relative;
+  background-image: repeating-linear-gradient(0deg, transparent 0 3px, var(--doom-brush) 3px 4px);
+}
+[data-theme='doom'] :is(.settings-card, .modal, .composer-stage, .profile-favorites)::before,
+[data-theme='doom'] :is(.settings-card, .modal, .composer-stage, .profile-favorites)::after {
+  content: ''; position: absolute; width: 19px; height: 9px; pointer-events: none;
+  border-top: 2px solid var(--doom-gold); top: 4px;
+}
+[data-theme='doom'] :is(.settings-card, .modal, .composer-stage, .profile-favorites)::before { left: 4px; border-left: 2px solid var(--doom-gold); }
+[data-theme='doom'] :is(.settings-card, .modal, .composer-stage, .profile-favorites)::after { right: 4px; border-right: 2px solid var(--doom-gold); }
+[data-theme='doom'] .page-title::after {
+  content: ''; width: 64px; height: 16px; flex: none; opacity: .8;
+  background: url('../assets/doom/regalia.svg') center / contain no-repeat; pointer-events: none;
+}
+[data-theme='doom'] :is(.post, .chat-panel > .frame) { border-top-color: var(--doom-gold); }
+[data-theme='doom'] .post-head {
+  background-image: repeating-linear-gradient(0deg, transparent 0 3px, var(--doom-brush) 3px 4px), linear-gradient(110deg, var(--card-2), var(--card));
+}
+[data-theme='doom'] .post-actions { border-top: 1px solid var(--doom-edge); }
+[data-theme='doom'] .chat-head { box-shadow: inset 0 2px 0 var(--doom-gold); }
+[data-theme='doom'] .day-sep { color: var(--doom-gold); }
+[data-theme='doom'] .conv-item.active { background-color: var(--doom-unread); }
+[data-theme='doom'] .repost-label { opacity: 1; }
+[data-theme='doom'] .song-cover { box-shadow: inset 0 0 0 2px var(--doom-edge); }
+[data-theme='doom'] .profile-music-head { border-bottom: 1px solid var(--doom-edge); padding-bottom: .35rem; }
+[data-theme='doom'] .empty-state {
+  background-image: url('../assets/doom/regalia.svg'); background-position: center 12px; background-size: 130px 18px; background-repeat: no-repeat;
+}
+[data-theme='doom'] .skeleton { background-image: repeating-linear-gradient(135deg, transparent 0 9px, var(--doom-brush) 9px 10px); }
+[data-theme='doom'] .skeleton::after { background: linear-gradient(90deg, transparent, var(--doom-ambient), transparent); }
+
+/* One control, two placements, one mode preference. */
+[data-theme='doom'] .doom-mode-setting { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
+[data-theme='doom'] .doom-mode-setting .hint { flex: 1 1 200px; }
+[data-theme='doom'] .doom-mode-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: .55rem;
+  position: relative; flex: none; min-height: 44px; padding: .5rem .7rem;
+  font: 600 .85rem/1.35 var(--font-pixel); color: var(--ink); cursor: pointer;
+  background: linear-gradient(130deg, var(--card-2), var(--card)); border: 1px solid var(--doom-gold);
+  box-shadow: inset 0 0 0 2px var(--doom-bar), 2px 2px 0 var(--shadow);
+  transition: box-shadow .18s ease, border-color .18s ease;
+}
+[data-theme='doom'] .doom-mode-toggle:hover { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--doom-bar), 0 0 0 2px var(--doom-ambient); }
+[data-theme='doom'] .doom-mode-toggle:active { box-shadow: inset 0 2px 0 var(--shadow); }
+[data-theme='doom'] .doom-band .doom-mode-toggle { justify-self: start; z-index: 1; }
+.doom-toggle-orbit { position: relative; width: 22px; height: 22px; flex: none; }
+.doom-toggle-orbit .pixel-icon { position: absolute; inset: 0; width: 22px; height: 22px; transition: opacity .35s ease, transform .55s ease; }
+.doom-toggle-orbit [data-icon='sun'] { opacity: .2; transform: rotate(-90deg) scale(.65); }
+.doom-mode-toggle[aria-checked='true'] .doom-toggle-orbit [data-icon='sun'] { opacity: 1; transform: rotate(0) scale(1); }
+.doom-mode-toggle[aria-checked='true'] .doom-toggle-orbit [data-icon='moon'] { opacity: 0; transform: rotate(90deg) scale(.65); }
+.doom-toggle-led { width: 5px; height: 5px; flex: none; background: var(--muted); }
+.doom-mode-toggle[aria-checked='true'] .doom-toggle-led { background: var(--accent); box-shadow: 0 0 5px var(--accent); }
+
+/* Animate the live surfaces: no full-page snapshots or interaction blockers. */
+[data-theme='doom'].doom-shifting body { transition: none; }
+[data-theme='doom'].doom-shifting .doom-shift-surface {
+  transition: background-color .65s ease, color .65s ease, border-color .65s ease;
+}
+[data-theme='doom'].doom-shifting .doom-mode-toggle::after {
+  content: ''; position: absolute; inset: -4px; border: 1px solid var(--accent);
+  pointer-events: none; animation: doom-charge .85s ease-out both;
+}
+[data-theme='doom'].doom-shifting .doom-seal { animation: doom-regalia .85s ease-out; }
+@keyframes doom-charge {
+  0%, 100% { opacity: 0; transform: scale(1); }
+  25% { opacity: .7; }
+  80% { opacity: 0; transform: scale(1.08); }
+}
+@keyframes doom-regalia { 0%, 100% { filter: brightness(1); } 35% { filter: brightness(1.2); } }
+.doom-energy-wave {
+  position: fixed; width: 320px; height: 320px; z-index: 10000; border-radius: 50%; pointer-events: none;
+  border: 2px solid #54d9a099;
+  background: radial-gradient(circle, transparent 45%, #54d9a011 65%, #54d9a033 85%, transparent 95%);
+  contain: strict; will-change: transform, opacity;
+}
+@media (max-width: 560px) {
+  [data-theme='doom'] .doom-band { height: 62px; gap: 10px; }
+  [data-theme='doom'] .doom-seal { width: 48px; height: 54px; }
+  [data-theme='doom'] .doom-mode-toggle.compact { gap: .3rem; padding: .4rem; font-size: .75rem; }
+  [data-theme='doom'] .page-title::after { width: 38px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='doom'] *, [data-theme='doom'] *::before, [data-theme='doom'] *::after {
+    scroll-behavior: auto; transition: none;
+  }
+  .doom-energy-wave { display: none; }
+  [data-theme='doom'] .doom-toggle-orbit .pixel-icon { transition: none; }
+}
