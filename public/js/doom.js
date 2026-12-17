@@ -70,15 +70,15 @@ async function toggleMode(button) {
   }
 }
 
-export function doomModeControl({ compact = false } = {}) {
+export function doomModeControl() {
   const label = t('settings.doomLight');
   const button = el('button', {
-    class: `doom-mode-toggle${compact ? ' compact' : ''}`, type: 'button', role: 'switch',
+    class: 'doom-mode-toggle', type: 'button', role: 'switch',
     'data-doom-toggle': '', 'aria-label': `DOOM · ${label}`, 'aria-checked': String(getDoomMode() === 'light'),
     title: `DOOM · ${label}`,
   },
     el('span', { class: 'doom-toggle-orbit', 'aria-hidden': 'true' }, icon('sun'), icon('moon')),
-    el('span', { class: 'doom-toggle-copy', text: compact ? t('settings.doomLightShort') : `DOOM · ${label}` }),
+    el('span', { class: 'doom-toggle-copy', text: `DOOM · ${label}` }),
     el('span', { class: 'doom-toggle-led', 'aria-hidden': 'true' }));
   button.addEventListener('click', () => { toggleMode(button).catch(() => { stopTransition(); }); });
   return button;
