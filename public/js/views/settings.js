@@ -14,6 +14,7 @@ import { APP_VERSION, openWhatsNew } from '../whats-new.js';
 import { openMediaHealth, openStorageBreakdown } from '../media-tools.js';
 import { openMyReports, openReportQueue } from '../report-center.js';
 import { openNetworkDiagnostics, openAppHealth } from '../diagnostics.js';
+import { renderMyModeration } from '../moderation-ui.js';
 
 function card(iconName, title, children) {
   return el('section', { class: 'frame settings-card' },
@@ -393,14 +394,27 @@ export function renderSettings(mount) {
         toolRow('activity', 'settings.diag', 'settings.diagHint', 'settings.diagOpen', openNetworkDiagnostics),
         toolRow('flag', 'settings.reports', 'settings.reportsHint', 'settings.reportsOpen', openMyReports),
       ];
+      if (state.user?.isCreator) {
+        rows.unshift(toolRow('shield', 'settings.creatorDashboard', 'settings.creatorDashboardHint', 'settings.creatorDashboardOpen', () => navigate('/creator')));
+      }
       if (state.user?.canPinHome) {
-        rows.push(toolRow('shield', 'settings.reportQueue', 'settings.reportQueueHint', 'settings.reportQueueOpen', openReportQueue));
+        rows.push(toolRow('flag', 'settings.reportQueue', 'settings.reportQueueHint', 'settings.reportQueueOpen', openReportQueue));
         rows.push(toolRow('server', 'settings.appHealth', 'settings.appHealthHint', 'settings.appHealthOpen', openAppHealth));
       }
       body.appendChild(card('shield', 'settings.tools', [
         el('p', { class: 'hint', text: t('settings.toolsHint') }),
         ...rows,
       ]));
+    }
+
+    /* ---- warnings, restrictions and appeals ---- */
+    {
+      const moderationMount = el('div', { class: 'moderation-mount' });
+      body.appendChild(card('shield', 'settings.moderation', [
+        el('p', { class: 'hint', text: t('settings.moderationHint') }),
+        moderationMount,
+      ]));
+      renderMyModeration(moderationMount);
     }
 
     /* ---- account ---- */

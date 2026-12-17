@@ -1,0 +1,124 @@
+/**
+ * Shared, runtime-agnostic constants and pure helpers for the creator account,
+ * reporting, moderation, warnings, restrictions, suspensions and appeals.
+ *
+ * Both backends (`server/api.js` on Node and `functions/api/[[path]].js` on
+ * Cloudflare) and the browser client import from this file, so the vocabulary
+ * and validation rules can never drift apart. Nothing here touches a database
+ * or trusts client-supplied roles: creator checks always read the stored
+ * `users.is_creator` flag of the authenticated row.
+ */
+
+/* The exclusive CREATOR identity. It is derived from the account row's
+ * `is_creator` flag (a stable internal identity), never from a username or a
+ * value supplied by a request body. */
+export const CREATOR_ROLE = 'CREATOR';
+export const USER_ROLE = 'USER';
+export const isCreatorAccount = (user) => !!user && Number(user.is_creator) === 1;
+export const roleFor = (row) => (Number(row && row.is_creator) === 1 ? CREATOR_ROLE : USER_ROLE);
+
+/* Reporting ---------------------------------------------------------- */
+export const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user']);
+export const REPORT_REASONS = new Set([
+  'spam', 'harassment', 'hate', 'violence', 'sexual', 'selfharm', 'misinformation', 'other',
+]);
+/* Stored report statuses stay unchanged for backward compatibility; the UI
+ * labels them Pending / Under review / Action taken / Dismissed. */
+export const REPORT_STATUSES = new Set(['open', 'reviewing', 'resolved', 'dismissed']);
+export const ACTIVE_REPORT_STATUSES = ['open', 'reviewing'];
+export const MAX_REPORT_NOTE = 500;
+export const MAX_REPORT_EVIDENCE = 1500;
+export const REPORT_HOURLY_LIMIT = 20;
+export const REPORT_DAILY_LIMIT = 80;
+
+/* Moderation actions ------------------------------------------------- */
+export const MODERATION_ACTIONS = new Set([
+  'under_review', 'warn', 'remove_post', 'restrict', 'suspend', 'delete_account', 'dismiss',
+]);
+export const APPEALABLE_ACTIONS = new Set(['warn', 'remove_post', 'restrict', 'suspend']);
+export const REPORT_UPDATE_AUDIT_ACTIONS = new Set(['under_review', 'dismiss']);
+/* Audit-only events stored in the same permanent moderation_actions log. */
+export const AUDIT_ACTIONS = new Set([
+  'report_update', 'appeal_submitted', 'appeal_under_review', 'appeal_accepted', 'appeal_rejected',
+  'announcement_create', 'announcement_update', 'announcement_archive',
+]);
+export const MAX_MODERATION_NOTE = 1000;
+export const MAX_MODERATION_REASON = 200;
+/* Restriction durations are optional; no duration (or 0) means indefinite. */
+export const MAX_DURATION_HOURS = 24 * 365 * 5;
+
+/** Parse an optional duration in hours. Returns null for indefinite, a
+ *  positive integer for a timed action, or undefined when the value is not a
+ *  valid duration. */
+export function parseDurationHours(value) {
+  if (value === null || value === undefined || value === '' || value === 0 || value === '0' || value === 'permanent') {
+    return null;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1 || n > MAX_DURATION_HOURS) return undefined;
+  return Math.round(n);
+}
+
+/** The stored report status that corresponds to a moderation action. */
+export function reportStatusForAction(action) {
+  if (action === 'under_review') return 'reviewing';
+  if (action === 'dismiss') return 'dismissed';
+  return 'resolved';
+}
+
+/* Appeals ------------------------------------------------------------ */
+export const APPEAL_TARGETS = new Set(['warning', 'restriction', 'suspension', 'post_removal']);
+export const APPEAL_STATUSES = new Set(['pending', 'under_review', 'accepted', 'rejected']);
+export const FINAL_APPEAL_STATUSES = new Set(['accepted', 'rejected']);
+export const MAX_APPEAL_MESSAGE = 1500;
+export const MAX_APPEAL_DECISION = 1000;
+export const APPEAL_DAILY_LIMIT = 5;
+
+/** Appeal target type for an appealable moderation action, or null. */
+export function appealTargetForAction(action) {
+  if (action === 'warn') return 'warning';
+  if (action === 'restrict') return 'restriction';
+  if (action === 'suspend') return 'suspension';
+  if (action === 'remove_post') return 'post_removal';
+  return null;
+}
+
+/* Announcements ------------------------------------------------------ */
+export const MAX_ANNOUNCEMENT_TITLE = 120;
+export const MAX_ANNOUNCEMENT_BODY = 4000;
+
+/* Dashboard ranges --------------------------------------------------- */
+export const DASHBOARD_RANGES = new Set(['7', '30', '90', 'all']);
+
+/* Notifications that belong to moderation/account updates. */
+export const MODERATION_NOTIFICATION_TYPES = [
+  'report_update',
+  'moderation_warning',
+  'moderation_post_removed',
+  'moderation_restricted',
+  'moderation_suspended',
+  'appeal_new',
+  'appeal_update',
+];
+export const MODERATION_TYPE_CATEGORY = {
+  report_update: 'account',
+  moderation_warning: 'account',
+  moderation_post_removed: 'account',
+  moderation_restricted: 'account',
+  moderation_suspended: 'account',
+  appeal_new: 'account',
+  appeal_update: 'account',
+};
+
+/* Account/moderation notices are mandatory: they are delivered regardless of
+ * the recipient's optional notification category switches. */
+export const MANDATORY_NOTIFICATION_TYPES = new Set([
+  'report_update',
+  'moderation_warning',
+  'moderation_post_removed',
+  'moderation_restricted',
+  'moderation_suspended',
+  'appeal_new',
+  'appeal_update',
+]);
+export const isMandatoryNotificationType = (type) => MANDATORY_NOTIFICATION_TYPES.has(type);

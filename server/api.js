@@ -4,6 +4,37 @@ import { buildZip, collectExport } from '../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../shared/postdna.js';
 import {
+  CREATOR_ROLE,
+  USER_ROLE,
+  roleFor,
+  isCreatorAccount,
+  REPORT_TARGETS,
+  REPORT_REASONS,
+  REPORT_STATUSES,
+  MAX_REPORT_NOTE,
+  MAX_REPORT_EVIDENCE,
+  REPORT_HOURLY_LIMIT,
+  REPORT_DAILY_LIMIT,
+  MODERATION_ACTIONS,
+  MAX_MODERATION_NOTE,
+  MAX_MODERATION_REASON,
+  MAX_DURATION_HOURS,
+  parseDurationHours,
+  reportStatusForAction,
+  APPEALABLE_ACTIONS,
+  APPEAL_TARGETS,
+  APPEAL_STATUSES,
+  FINAL_APPEAL_STATUSES,
+  MAX_APPEAL_MESSAGE,
+  MAX_APPEAL_DECISION,
+  APPEAL_DAILY_LIMIT,
+  appealTargetForAction,
+  MAX_ANNOUNCEMENT_TITLE,
+  MAX_ANNOUNCEMENT_BODY,
+  DASHBOARD_RANGES,
+  isMandatoryNotificationType,
+} from '../shared/moderation.js';
+import {
   HttpError,
   USERNAME_RE,
   EMAIL_RE,
@@ -39,6 +70,42 @@ const DEACTIVATION_ROUTES = new Set([
   '/api/accounts',
   '/api/accounts/switch',
   '/api/accounts/remove',
+]);
+/* A suspended account can still manage sessions, read its own moderation
+ * state, warnings and notifications, submit/view appeals, and read published
+ * announcements. Every other endpoint is refused centrally. */
+function suspensionRouteAllowed(method, pathname) {
+  if (
+    pathname === '/api/auth/me'
+    || pathname === '/api/auth/logout'
+    || pathname === '/api/accounts'
+    || pathname === '/api/accounts/switch'
+    || pathname === '/api/accounts/remove'
+    || pathname === '/api/me/reactivate'
+    || pathname === '/api/me/moderation'
+    || pathname === '/api/appeals'
+    || pathname === '/api/announcements'
+    || pathname === '/api/notifications/read'
+    || pathname === '/api/me/notification-categories'
+  ) {
+    return method === 'GET' || method === 'POST';
+  }
+  if (pathname === '/api/notifications') return method === 'GET';
+  if (/^\/api\/notifications\/\d+\/(read|unread)$/.test(pathname)) return method === 'POST';
+  return false;
+}
+/* Content-creating or content-mutating handlers refused while restricted.
+ * Appeals, moderation state, notifications and settings stay reachable. */
+const RESTRICTED_HANDLERS = new Set([
+  'createPost', 'updatePost', 'deletePost', 'repostPost', 'unrepostPost', 'toggleLike',
+  'recordPostView', 'addComment', 'toggleCommentLike', 'setCommentPin', 'deleteComment',
+  'setPostComments', 'setPostVisibility', 'pinPostHome', 'unpinPostHome',
+  'addCollaborators', 'respondCollaboration', 'removeCollaborator',
+  'createSong', 'deleteSong', 'uploadAttachment', 'openConversation', 'openSelfChat',
+  'sendMessage', 'editMessage', 'deleteMessage', 'deleteMessages', 'reactToMessage',
+  'pinMessage', 'unpinMessage', 'setTyping', 'markRead',
+  'createReport', 'saveMessage', 'createFavorite', 'updateFavorite',
+  'setFavoriteItemCover', 'setFavoriteCover', 'votePoll', 'closePoll',
 ]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
@@ -151,22 +218,28 @@ function publicUser(row, viewerId) {
     avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
     createdAt: row.created_at,
     isMe: viewerId === row.id,
-    isCreator: !!row.is_creator,
+    isCreator: Number(row.is_creator) === 1,
+    role: roleFor(row),
     deleted: !!row.deleted_at,
-    // Privacy toggles are only ever exposed to their owner.
-    ...(viewerId === row.id ? {
-      deactivated: !!row.deactivated_at,
-      readReceipts: row.read_receipts === undefined || row.read_receipts === null
-        ? true : !!Number(row.read_receipts),
-      typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
-        ? true : !!Number(row.typing_indicators),
-      linkPreviews: row.link_previews === undefined || row.link_previews === null
-        ? true : !!Number(row.link_previews),
-      mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
-        ? true : !!Number(row.mention_notifications),
-      // The stable creator identity (the Saber account) may pin Home posts.
-      canPinHome: Number(row.is_creator) === 1,
-    } : {}),
+    // Privacy toggles and moderation state are only ever exposed to their owner.
+    ...(viewerId === row.id ? (() => {
+      const moderation = moderationStateFor(row.id);
+      return {
+        deactivated: !!row.deactivated_at,
+        readReceipts: row.read_receipts === undefined || row.read_receipts === null
+          ? true : !!Number(row.read_receipts),
+        typingIndicators: row.typing_indicators === undefined || row.typing_indicators === null
+          ? true : !!Number(row.typing_indicators),
+        linkPreviews: row.link_previews === undefined || row.link_previews === null
+          ? true : !!Number(row.link_previews),
+        mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
+          ? true : !!Number(row.mention_notifications),
+        // The stable creator identity (the Saber account) may pin Home posts.
+        canPinHome: Number(row.is_creator) === 1,
+        suspended: !!moderation.suspension,
+        restricted: !!moderation.restriction,
+      };
+    })() : {}),
   };
 }
 
@@ -366,6 +439,50 @@ function clearHomePin(id) {
  *  display name or a client-supplied username. */
 const canPinHome = (user) => !!user && Number(user.is_creator) === 1;
 
+/** Server-side creator gate for every creator/moderation endpoint. Never
+ *  trusts a username, role field or request body. */
+function requireCreator(user, message = 'Only the creator can do that.') {
+  if (!canPinHome(user)) throw new HttpError(403, message);
+  return user;
+}
+
+/** The current restriction/suspension rows for one account. Both are read
+ *  live from the additive moderation tables, so they survive process restarts
+ *  and work identically under Node and Cloudflare. */
+function moderationStateFor(userId) {
+  if (!userId) return { suspension: null, restriction: null };
+  try {
+    const rows = db.prepare(
+      `SELECT * FROM user_restrictions
+        WHERE user_id = ? AND lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+        ORDER BY id DESC`,
+    ).all(userId, now());
+    let suspension = null;
+    let restriction = null;
+    for (const row of rows) {
+      if (row.kind === 'suspension' && !suspension) suspension = row;
+      if (row.kind === 'restriction' && !restriction) restriction = row;
+    }
+    return { suspension, restriction };
+  } catch {
+    // A database that has not run the additive migration yet has no rows of
+    // either kind, so everyone is unrestricted rather than locked out.
+    return { suspension: null, restriction: null };
+  }
+}
+
+/** SQL predicate that hides posts removed by moderation until an accepted
+ *  appeal restores them. Every feed/profile/post query includes it. */
+const livePostClause = (alias = 'p') =>
+  `NOT EXISTS (SELECT 1 FROM post_removals prm WHERE prm.post_id = ${alias}.id AND prm.restored_at IS NULL)`;
+
+function postIsRemoved(postId) {
+  const row = db
+    .prepare('SELECT 1 AS x FROM post_removals WHERE post_id = ? AND restored_at IS NULL LIMIT 1')
+    .get(postId);
+  return !!row;
+}
+
 function postView(row, pinnedId = null) {
   const media = postMedia(row);
   // The cover is a presentation choice only. NULL means the first slide, so
@@ -416,6 +533,7 @@ function postView(row, pinnedId = null) {
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
+      role: roleFor(row),
       deleted: !!row.deleted_at,
     },
     likeCount: Number(row.like_count) || 0,
@@ -453,6 +571,7 @@ function repostView(row) {
       avatar: row.reposter_deleted_at ? null : mediaUrl(row.reposter_avatar),
       avatarCrop: row.reposter_deleted_at ? null : cropValue(row.reposter_avatar_crop),
       isCreator: !!row.reposter_is_creator,
+      role: Number(row.reposter_is_creator) === 1 ? CREATOR_ROLE : USER_ROLE,
       deleted: !!row.reposter_deleted_at,
     },
     post: postView(row),
@@ -1306,10 +1425,6 @@ function storageBreakdown(_req, res, { user }) {
 /* Report Center + diagnostics                                         */
 /* ------------------------------------------------------------------ */
 
-const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user']);
-const REPORT_REASONS = new Set(['spam', 'harassment', 'hate', 'violence', 'sexual', 'selfharm', 'misinformation', 'other']);
-const REPORT_STATUSES = new Set(['open', 'reviewing', 'resolved', 'dismissed']);
-
 /** Resolve a (type, id) report target to a small, safe preview. The preview is
  *  derived at read time, so a later-deleted target never breaks the history. */
 function reportPreview(type, id) {
@@ -1343,6 +1458,15 @@ function reportPreview(type, id) {
   return { exists: false };
 }
 
+function reportEvidenceFor(reportId) {
+  try {
+    const row = db.prepare('SELECT evidence FROM report_evidence WHERE report_id = ?').get(reportId);
+    return row ? row.evidence || '' : '';
+  } catch {
+    return '';
+  }
+}
+
 function reportView(row, withReporter) {
   const target = reportPreview(row.target_type, row.target_id);
   const view = {
@@ -1359,24 +1483,57 @@ function reportView(row, withReporter) {
     updatedAt: row.updated_at,
   };
   if (withReporter) {
+    // Reporter identity, evidence and per-report moderation history are only
+    // ever returned to the signed-in creator reviewing the queue.
     const reporter = userRow(row.reporter_id);
     view.reporter = reporter ? reporter.username : null;
     view.reporterName = reporter ? reporter.display_name : null;
+    view.evidence = reportEvidenceFor(row.id);
+    const owner = target.exists ? userRow(target.ownerId) : null;
+    view.owner = owner && !owner.deleted_at
+      ? {
+        id: owner.id,
+        username: owner.username,
+        displayName: owner.display_name || owner.username,
+        isCreator: Number(owner.is_creator) === 1,
+        role: roleFor(owner),
+      }
+      : null;
+    view.actions = db
+      .prepare('SELECT id, action, note, created_at FROM moderation_actions WHERE report_id = ? ORDER BY id ASC')
+      .all(row.id)
+      .map((action) => ({ id: action.id, action: action.action, note: action.note || '', createdAt: action.created_at }));
   }
   return view;
 }
 
+/** DB-backed report rate limit that works identically on Node and Cloudflare
+ *  (no in-memory-only limiter can protect the hosted deployment). */
+function checkReportRate(userId) {
+  const stamp = now();
+  const hour = db.prepare('SELECT COUNT(*) AS n FROM reports WHERE reporter_id = ? AND created_at >= ?')
+    .get(userId, stamp - 60 * 60 * 1000);
+  const day = db.prepare('SELECT COUNT(*) AS n FROM reports WHERE reporter_id = ? AND created_at >= ?')
+    .get(userId, stamp - 24 * 60 * 60 * 1000);
+  if ((Number(hour && hour.n) || 0) >= REPORT_HOURLY_LIMIT || (Number(day && day.n) || 0) >= REPORT_DAILY_LIMIT) {
+    throw new HttpError(429, 'You are reporting too quickly. Please try again later.');
+  }
+}
+
 async function createReport(req, res, { user }) {
-  rateLimit(req, 'report', 30, 60 * 60 * 1000);
   const body = await readJson(req);
   const targetType = String(body.targetType || '');
   const targetId = toStringId(body.targetId);
   const reason = String(body.reason || '');
-  const note = clampText(body.note, 500);
+  const note = clampText(body.note, MAX_REPORT_NOTE);
+  const evidence = clampText(body.evidence, MAX_REPORT_EVIDENCE);
   if (!REPORT_TARGETS.has(targetType) || !targetId) throw new HttpError(400, 'Choose something to report.');
   if (!REPORT_REASONS.has(reason)) throw new HttpError(400, 'Choose a reason for the report.');
+  checkReportRate(user.id);
   const target = reportPreview(targetType, targetId);
-  if (!target.exists) throw new HttpError(404, 'That content is no longer available.');
+  if (!target.exists || (targetType === 'post' && postIsRemoved(targetId))) {
+    throw new HttpError(404, 'That content is no longer available.');
+  }
   if (target.ownerId === user.id) throw new HttpError(400, 'You cannot report your own content.');
   if (targetType === 'message') {
     const conv = db.prepare('SELECT user_a, user_b FROM conversations WHERE id = ?').get(target.conversationId);
@@ -1392,10 +1549,23 @@ async function createReport(req, res, { user }) {
     return json(res, 200, { report: reportView(row, false), duplicate: true });
   }
   const stamp = now();
-  const result = db.prepare(
-    "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
-  ).run(user.id, targetType, targetId, reason, note, stamp, stamp);
-  json(res, 201, { report: reportView(db.prepare('SELECT * FROM reports WHERE id = ?').get(Number(result.lastInsertRowid)), false) });
+  let reportId;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = db.prepare(
+      "INSERT INTO reports (reporter_id, target_type, target_id, reason, note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)",
+    ).run(user.id, targetType, targetId, reason, note, stamp, stamp);
+    reportId = Number(result.lastInsertRowid);
+    if (evidence) {
+      db.prepare('INSERT OR REPLACE INTO report_evidence (report_id, evidence, created_at) VALUES (?, ?, ?)')
+        .run(reportId, evidence, stamp);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    throw error;
+  }
+  json(res, 201, { report: reportView(db.prepare('SELECT * FROM reports WHERE id = ?').get(reportId), false) });
 }
 
 function myReports(_req, res, { user }) {
@@ -1405,11 +1575,11 @@ function myReports(_req, res, { user }) {
 }
 
 function listReports(_req, res, { user, url }) {
-  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can review reports.');
+  requireCreator(user, 'Only the creator can review reports.');
   const status = String(url.searchParams.get('status') || '');
   const rows = REPORT_STATUSES.has(status)
     ? db.prepare('SELECT * FROM reports WHERE status = ? ORDER BY id DESC LIMIT 300').all(status)
-    : db.prepare("SELECT * FROM reports ORDER BY (status = 'open') DESC, id DESC LIMIT 300").all();
+    : db.prepare("SELECT * FROM reports ORDER BY (status = 'open') DESC, (status = 'reviewing') DESC, id DESC LIMIT 300").all();
   const counts = {};
   for (const id of REPORT_STATUSES) {
     const row = db.prepare('SELECT COUNT(*) AS n FROM reports WHERE status = ?').get(id);
@@ -1418,8 +1588,65 @@ function listReports(_req, res, { user, url }) {
   json(res, 200, { reports: rows.map((row) => reportView(row, true)), counts });
 }
 
+function creatorAccountRow() {
+  try {
+    return db.prepare('SELECT * FROM users WHERE is_creator = 1 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1').get() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Append one row to the permanent moderation audit log. The tables are
+ *  deliberately additive with no cascading foreign keys, so a later account
+ *  deletion never erases the audit trail. */
+function insertModerationAction(entry) {
+  const result = db.prepare(
+    `INSERT INTO moderation_actions
+       (moderator_id, action, target_type, target_id, user_id, report_id,
+        warning_id, restriction_id, appeal_id, note, metadata, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    entry.moderatorId,
+    entry.action,
+    entry.targetType || '',
+    entry.targetId ?? null,
+    entry.userId ?? null,
+    entry.reportId ?? null,
+    entry.warningId ?? null,
+    entry.restrictionId ?? null,
+    entry.appealId ?? null,
+    entry.note || '',
+    JSON.stringify(entry.metadata || {}),
+    entry.createdAt ?? now(),
+  );
+  return Number(result.lastInsertRowid);
+}
+
+function reportStatusToken(status) {
+  if (status === 'reviewing') return 'under_review';
+  if (status === 'resolved') return 'resolved';
+  if (status === 'dismissed') return 'dismissed';
+  return 'updated';
+}
+
+function notifyReportReporter(reportRow, actorId, token) {
+  // The body is a fixed token translated by the client, never reporter
+  // identity, evidence or a free-text moderation note.
+  notify(reportRow.reporter_id, actorId, 'report_update', { body: token });
+}
+
+function reportTargetOwner(reportRow) {
+  const target = reportPreview(reportRow.target_type, reportRow.target_id);
+  if (!target.exists) throw new HttpError(404, 'That content is no longer available.');
+  const owner = userRow(target.ownerId);
+  if (!owner || owner.deleted_at) throw new HttpError(404, 'That account is no longer available.');
+  return { target, owner };
+}
+
+/** Legacy report status update (kept for old clients). It is audited and
+ *  notifies the reporter, but never performs content/account actions. */
 async function updateReport(req, res, { user, params }) {
-  if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can review reports.');
+  requireCreator(user, 'Only the creator can review reports.');
   const id = toStringId(params.id);
   const row = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
   if (!row) throw new HttpError(404, 'That report is gone.');
@@ -1427,9 +1654,903 @@ async function updateReport(req, res, { user, params }) {
   const status = String(body.status || '');
   if (!REPORT_STATUSES.has(status)) throw new HttpError(400, 'Unknown report status.');
   const resolution = clampText(body.resolution, 500);
+  const stamp = now();
+  const target = reportPreview(row.target_type, row.target_id);
   db.prepare('UPDATE reports SET status = ?, resolution = ?, handled_by = ?, updated_at = ? WHERE id = ?')
-    .run(status, resolution, user.id, now(), id);
+    .run(status, resolution, user.id, stamp, id);
+  insertModerationAction({
+    moderatorId: user.id,
+    action: 'report_update',
+    targetType: row.target_type,
+    targetId: Number(row.target_id),
+    userId: target.exists ? target.ownerId : null,
+    reportId: id,
+    note: resolution,
+    metadata: { status },
+    createdAt: stamp,
+  });
+  notifyReportReporter(row, user.id, reportStatusToken(status));
   json(res, 200, { report: reportView(db.prepare('SELECT * FROM reports WHERE id = ?').get(id), true) });
+}
+
+/** Creator moderation action on a stored report. The target is always derived
+ *  from the report row, never from client-supplied ids/roles. */
+async function createModerationAction(req, res, { user, params }) {
+  requireCreator(user, 'Only the creator can moderate reports.');
+  const id = toStringId(params.id);
+  const report = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
+  if (!report) throw new HttpError(404, 'That report is gone.');
+  const body = await readJson(req);
+  const action = String(body.action || '');
+  if (!MODERATION_ACTIONS.has(action)) throw new HttpError(400, 'Unknown moderation action.');
+  const note = clampText(body.note, MAX_MODERATION_NOTE);
+  const reason = clampText(body.reason, MAX_MODERATION_REASON) || String(report.reason || '');
+  const stamp = now();
+
+  let owner = null;
+  const needsOwner = ['warn', 'remove_post', 'restrict', 'suspend', 'delete_account'].includes(action);
+  if (needsOwner) {
+    owner = reportTargetOwner(report).owner;
+    if (Number(owner.is_creator) === 1) throw new HttpError(403, 'The creator account cannot be moderated.');
+    if (action === 'remove_post' && report.target_type !== 'post') {
+      throw new HttpError(400, 'Only reported posts can be removed directly.');
+    }
+  }
+  let durationHours = null;
+  if (action === 'restrict' || action === 'suspend') {
+    durationHours = parseDurationHours(body.durationHours);
+    if (durationHours === undefined) throw new HttpError(400, 'Choose a valid duration for this action.');
+  }
+  if (action === 'delete_account') {
+    const typed = clampText(body.confirmUsername, 40);
+    if (!typed || typed.toLowerCase() !== owner.username.toLowerCase()) {
+      throw new HttpError(400, 'Type the account username to confirm deletion.');
+    }
+  }
+  if (action === 'remove_post' && postIsRemoved(Number(report.target_id))) {
+    throw new HttpError(400, 'That post is already removed.');
+  }
+
+  const reportStatus = reportStatusForAction(action);
+  const resolution = clampText(note || ((action === 'under_review' || action === 'dismiss') ? '' : reason), 500);
+  const metadata = {
+    reportReason: report.reason,
+    targetType: report.target_type,
+    targetId: Number(report.target_id),
+  };
+  if (durationHours !== null) metadata.durationHours = durationHours;
+  let warningId = null;
+  let restrictionId = null;
+  let actionId = null;
+  let targetNotice = null;
+
+  const writeReportAndAudit = () => {
+    db.prepare('UPDATE reports SET status = ?, resolution = ?, handled_by = ?, updated_at = ? WHERE id = ?')
+      .run(reportStatus, resolution, user.id, stamp, id);
+    actionId = insertModerationAction({
+      moderatorId: user.id,
+      action,
+      targetType: report.target_type,
+      targetId: Number(report.target_id),
+      userId: owner ? owner.id : null,
+      reportId: id,
+      warningId,
+      restrictionId,
+      note,
+      metadata,
+      createdAt: stamp,
+    });
+  };
+
+  if (action === 'delete_account') {
+    // Removes only the confirmed target account through the shared
+    // transaction-safe deletion path. Audit and report rows have no FK to the
+    // deleted account, so they survive permanently.
+    removeUserAccount(owner);
+    writeReportAndAudit();
+  } else {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (action === 'warn') {
+        const result = db.prepare(
+          'INSERT INTO user_warnings (user_id, moderator_id, report_id, reason, note, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        ).run(owner.id, user.id, id, reason, note, stamp);
+        warningId = Number(result.lastInsertRowid);
+        targetNotice = { userId: owner.id, type: 'moderation_warning', body: reason };
+      } else if (action === 'remove_post') {
+        db.prepare(
+          `INSERT INTO post_removals (post_id, removed_by, removed_at, removed_reason, report_id, restored_at, restored_by, restored_reason)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, '')
+           ON CONFLICT(post_id) DO UPDATE SET
+             removed_by = excluded.removed_by, removed_at = excluded.removed_at,
+             removed_reason = excluded.removed_reason, report_id = excluded.report_id,
+             restored_at = NULL, restored_by = NULL, restored_reason = ''`,
+        ).run(Number(report.target_id), user.id, stamp, reason, id);
+        clearHomePin(Number(report.target_id));
+        targetNotice = {
+          userId: owner.id, type: 'moderation_post_removed', postId: Number(report.target_id), body: reason,
+        };
+      } else if (action === 'restrict' || action === 'suspend') {
+        const expiresAt = durationHours === null ? null : stamp + durationHours * 60 * 60 * 1000;
+        const kind = action === 'restrict' ? 'restriction' : 'suspension';
+        const result = db.prepare(
+          `INSERT INTO user_restrictions
+             (user_id, moderator_id, kind, reason, note, starts_at, expires_at, lifted_at, lifted_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+        ).run(owner.id, user.id, kind, reason, note, stamp, expiresAt, stamp);
+        restrictionId = Number(result.lastInsertRowid);
+        targetNotice = {
+          userId: owner.id,
+          type: kind === 'restriction' ? 'moderation_restricted' : 'moderation_suspended',
+          body: reason,
+        };
+      }
+      writeReportAndAudit();
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+      throw error;
+    }
+  }
+
+  // Notifications never include reporter identity or private evidence.
+  const token = action === 'under_review' ? 'under_review' : action === 'dismiss' ? 'dismissed' : 'resolved';
+  notifyReportReporter(report, user.id, token);
+  if (targetNotice) {
+    notify(targetNotice.userId, user.id, targetNotice.type, {
+      postId: targetNotice.postId ?? null,
+      body: targetNotice.body,
+    });
+  }
+  const updated = db.prepare('SELECT * FROM reports WHERE id = ?').get(id);
+  json(res, 200, {
+    ok: true,
+    action: { id: actionId, action, warningId, restrictionId },
+    report: reportView(updated, true),
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* User moderation state, warnings and appeals                         */
+/* ------------------------------------------------------------------ */
+
+function parseAuditMetadata(value) {
+  try {
+    const parsed = JSON.parse(value || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function latestAppealForAction(actionId) {
+  return db
+    .prepare('SELECT * FROM appeals WHERE moderation_action_id = ? ORDER BY id DESC LIMIT 1')
+    .get(actionId) || null;
+}
+
+function defaultAppealTargetId(actionRow) {
+  if (actionRow.action === 'warn') return actionRow.warning_id;
+  if (actionRow.action === 'restrict' || actionRow.action === 'suspend') return actionRow.restriction_id;
+  if (actionRow.action === 'remove_post') return actionRow.target_id;
+  return null;
+}
+
+function appealView(row, detailed = false) {
+  const view = {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    moderationActionId: row.moderation_action_id ? Number(row.moderation_action_id) : null,
+    targetType: row.target_type,
+    targetId: row.target_id === null || row.target_id === undefined ? null : Number(row.target_id),
+    message: row.message || '',
+    status: row.status,
+    decisionNote: row.decision_note || '',
+    decidedAt: row.decided_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (detailed) {
+    const appellant = userRow(row.user_id);
+    view.user = appellant
+      ? {
+        id: appellant.id,
+        username: appellant.username,
+        displayName: appellant.deleted_at ? '' : appellant.display_name || appellant.username,
+        role: roleFor(appellant),
+        deleted: !!appellant.deleted_at,
+      }
+      : null;
+    const action = row.moderation_action_id
+      ? db.prepare('SELECT * FROM moderation_actions WHERE id = ?').get(row.moderation_action_id)
+      : null;
+    view.action = action
+      ? {
+        id: action.id,
+        action: action.action,
+        note: action.note || '',
+        reason: actionReason(action),
+        reportId: action.report_id || null,
+        createdAt: action.created_at,
+      }
+      : null;
+  }
+  return view;
+}
+
+/** The human reason attached to a moderation action (warning/restriction or
+ *  removal reason), looked up by its stored target reference. */
+function actionReason(actionRow) {
+  if (!actionRow) return '';
+  if (actionRow.action === 'warn' && actionRow.warning_id) {
+    const row = db.prepare('SELECT reason FROM user_warnings WHERE id = ?').get(actionRow.warning_id);
+    return row ? row.reason || '' : '';
+  }
+  if ((actionRow.action === 'restrict' || actionRow.action === 'suspend') && actionRow.restriction_id) {
+    const row = db.prepare('SELECT reason FROM user_restrictions WHERE id = ?').get(actionRow.restriction_id);
+    return row ? row.reason || '' : '';
+  }
+  if (actionRow.action === 'remove_post' && actionRow.target_id) {
+    const row = db.prepare('SELECT removed_reason FROM post_removals WHERE post_id = ?').get(actionRow.target_id);
+    return row ? row.removed_reason || '' : '';
+  }
+  return '';
+}
+
+function listMyAppeals(_req, res, { user }) {
+  const rows = db.prepare('SELECT * FROM appeals WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(user.id);
+  json(res, 200, { appeals: rows.map((row) => appealView(row, false)) });
+}
+
+async function createAppeal(req, res, { user }) {
+  const body = await readJson(req);
+  const moderationActionId = toStringId(body.moderationActionId ?? body.actionId);
+  const message = clampText(body.message, MAX_APPEAL_MESSAGE);
+  if (!moderationActionId) throw new HttpError(400, 'That moderation decision is not available to appeal.');
+  if (!message) throw new HttpError(400, 'Add a message for your appeal.');
+  const stamp = now();
+  const recent = db.prepare('SELECT COUNT(*) AS n FROM appeals WHERE user_id = ? AND created_at >= ?')
+    .get(user.id, stamp - 24 * 60 * 60 * 1000);
+  if ((Number(recent && recent.n) || 0) >= APPEAL_DAILY_LIMIT) {
+    throw new HttpError(429, 'You have reached the appeal limit for today.');
+  }
+  const action = db.prepare('SELECT * FROM moderation_actions WHERE id = ? AND user_id = ?').get(moderationActionId, user.id);
+  if (!action || !APPEALABLE_ACTIONS.has(action.action)) {
+    throw new HttpError(404, 'That moderation decision is not available to appeal.');
+  }
+  const targetType = appealTargetForAction(action.action);
+  const targetId = defaultAppealTargetId(action);
+  let validTarget = false;
+  if (action.action === 'warn' && targetId) {
+    const row = db.prepare('SELECT id FROM user_warnings WHERE id = ? AND user_id = ?').get(targetId, user.id);
+    validTarget = !!row;
+  } else if ((action.action === 'restrict' || action.action === 'suspend') && targetId) {
+    const row = db.prepare('SELECT id, kind FROM user_restrictions WHERE id = ? AND user_id = ?').get(targetId, user.id);
+    validTarget = !!row && row.kind === (action.action === 'restrict' ? 'restriction' : 'suspension');
+  } else if (action.action === 'remove_post' && targetId) {
+    const row = db.prepare('SELECT post_id FROM post_removals WHERE post_id = ? AND restored_at IS NULL').get(targetId);
+    const post = db.prepare('SELECT id FROM posts WHERE id = ? AND user_id = ?').get(targetId, user.id);
+    validTarget = !!row && !!post;
+  }
+  if (!validTarget || !targetType || !targetId) {
+    throw new HttpError(404, 'That moderation decision is not available to appeal.');
+  }
+  const existing = db.prepare(
+    "SELECT id FROM appeals WHERE moderation_action_id = ? AND status IN ('pending', 'under_review') LIMIT 1",
+  ).get(action.id);
+  if (existing) throw new HttpError(409, 'You already have an appeal open for that decision.');
+
+  let appealId;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = db.prepare(
+      `INSERT INTO appeals
+         (user_id, moderation_action_id, target_type, target_id, message, status, decision_note, decided_by, decided_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', '', NULL, NULL, ?, ?)`,
+    ).run(user.id, action.id, targetType, targetId, message, stamp, stamp);
+    appealId = Number(result.lastInsertRowid);
+    insertModerationAction({
+      moderatorId: user.id,
+      action: 'appeal_submitted',
+      targetType,
+      targetId,
+      userId: user.id,
+      appealId,
+      note: message.slice(0, MAX_MODERATION_NOTE),
+      metadata: { moderationActionId: action.id },
+      createdAt: stamp,
+    });
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    throw error;
+  }
+  const creator = creatorAccountRow();
+  if (creator && creator.id !== user.id) {
+    // Body is only the appeal category token; the creator opens the appeal in
+    // the dashboard to read the appellant's message.
+    notify(creator.id, user.id, 'appeal_new', { body: targetType });
+  }
+  json(res, 201, { appeal: appealView(db.prepare('SELECT * FROM appeals WHERE id = ?').get(appealId), false) });
+}
+
+function myModeration(_req, res, { user }) {
+  const state = moderationStateFor(user.id);
+  const warnings = db
+    .prepare('SELECT * FROM user_warnings WHERE user_id = ? ORDER BY id DESC LIMIT 100')
+    .all(user.id)
+    .map((row) => ({
+      id: row.id,
+      reason: row.reason || '',
+      note: row.note || '',
+      createdAt: row.created_at,
+      revokedAt: row.revoked_at || null,
+      active: row.revoked_at === null || row.revoked_at === undefined,
+    }));
+  const restrictions = db
+    .prepare('SELECT * FROM user_restrictions WHERE user_id = ? ORDER BY id DESC LIMIT 100')
+    .all(user.id)
+    .map((row) => {
+      const active = !row.lifted_at && (row.expires_at === null || Number(row.expires_at) > now());
+      return {
+        id: row.id,
+        kind: row.kind,
+        reason: row.reason || '',
+        note: row.note || '',
+        startsAt: row.starts_at,
+        expiresAt: row.expires_at || null,
+        liftedAt: row.lifted_at || null,
+        active,
+      };
+    });
+  const history = db
+    .prepare(
+      `SELECT * FROM moderation_actions
+        WHERE user_id = ? AND action IN ('warn', 'remove_post', 'restrict', 'suspend')
+        ORDER BY id DESC LIMIT 100`,
+    )
+    .all(user.id)
+    .map((row) => {
+      const appeal = latestAppealForAction(row.id);
+      const appealOpen = appeal && (appeal.status === 'pending' || appeal.status === 'under_review');
+      const appealAccepted = appeal && appeal.status === 'accepted';
+      return {
+        id: row.id,
+        action: row.action,
+        note: row.note || '',
+        reason: actionReason(row),
+        targetType: row.target_type,
+        targetId: row.target_id === null || row.target_id === undefined ? null : Number(row.target_id),
+        createdAt: row.created_at,
+        appealable: APPEALABLE_ACTIONS.has(row.action) && !appealOpen && !appealAccepted,
+        appeal: appeal ? { id: appeal.id, status: appeal.status, decisionNote: appeal.decision_note || '' } : null,
+      };
+    });
+  const appeals = db
+    .prepare('SELECT * FROM appeals WHERE user_id = ? ORDER BY id DESC LIMIT 50')
+    .all(user.id)
+    .map((row) => appealView(row, false));
+  const summarize = (row) => (row ? {
+    id: row.id, reason: row.reason || '', note: row.note || '',
+    startsAt: row.starts_at, expiresAt: row.expires_at || null,
+  } : null);
+  json(res, 200, {
+    role: roleFor(user),
+    suspended: !!state.suspension,
+    restricted: !!state.restriction,
+    suspension: summarize(state.suspension),
+    restriction: summarize(state.restriction),
+    warnings,
+    restrictions,
+    history,
+    appeals,
+  });
+}
+
+function listModerationAppeals(_req, res, { user, url }) {
+  requireCreator(user, 'Only the creator can review appeals.');
+  const status = String(url.searchParams.get('status') || '');
+  const rows = APPEAL_STATUSES.has(status)
+    ? db.prepare('SELECT * FROM appeals WHERE status = ? ORDER BY id DESC LIMIT 200').all(status)
+    : db.prepare("SELECT * FROM appeals ORDER BY (status IN ('pending', 'under_review')) DESC, id DESC LIMIT 200").all();
+  const counts = {};
+  for (const key of APPEAL_STATUSES) {
+    const row = db.prepare('SELECT COUNT(*) AS n FROM appeals WHERE status = ?').get(key);
+    counts[key] = Number(row.n) || 0;
+  }
+  json(res, 200, { appeals: rows.map((row) => appealView(row, true)), counts });
+}
+
+async function decideAppeal(req, res, { user, params }) {
+  requireCreator(user, 'Only the creator can decide appeals.');
+  const id = toStringId(params.id);
+  const appeal = db.prepare('SELECT * FROM appeals WHERE id = ?').get(id);
+  if (!appeal) throw new HttpError(404, 'That appeal is gone.');
+  if (FINAL_APPEAL_STATUSES.has(appeal.status)) {
+    throw new HttpError(409, 'That appeal has already been decided.');
+  }
+  const body = await readJson(req);
+  const decision = String(body.decision || '');
+  if (decision !== 'accept' && decision !== 'reject') throw new HttpError(400, 'Choose to accept or reject this appeal.');
+  const note = clampText(body.note, MAX_APPEAL_DECISION);
+  const stamp = now();
+  const status = decision === 'accept' ? 'accepted' : 'rejected';
+  const action = appeal.moderation_action_id
+    ? db.prepare('SELECT * FROM moderation_actions WHERE id = ?').get(appeal.moderation_action_id)
+    : null;
+  const targetId = appeal.target_id !== null && appeal.target_id !== undefined
+    ? Number(appeal.target_id)
+    : (action ? defaultAppealTargetId(action) : null);
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (decision === 'accept' && targetId) {
+      if (appeal.target_type === 'warning') {
+        db.prepare('UPDATE user_warnings SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL')
+          .run(stamp, user.id, targetId);
+      } else if (appeal.target_type === 'restriction' || appeal.target_type === 'suspension') {
+        db.prepare('UPDATE user_restrictions SET lifted_at = ?, lifted_by = ? WHERE id = ? AND lifted_at IS NULL')
+          .run(stamp, user.id, targetId);
+      } else if (appeal.target_type === 'post_removal') {
+        db.prepare(
+          'UPDATE post_removals SET restored_at = ?, restored_by = ?, restored_reason = ? WHERE post_id = ? AND restored_at IS NULL',
+        ).run(stamp, user.id, note, targetId);
+      }
+    }
+    db.prepare(
+      `UPDATE appeals SET status = ?, decision_note = ?, decided_by = ?, decided_at = ?, updated_at = ? WHERE id = ?`,
+    ).run(status, note, user.id, stamp, stamp, id);
+    insertModerationAction({
+      moderatorId: user.id,
+      action: status === 'accepted' ? 'appeal_accepted' : 'appeal_rejected',
+      targetType: appeal.target_type,
+      targetId,
+      userId: appeal.user_id,
+      appealId: id,
+      note,
+      metadata: { moderationActionId: appeal.moderation_action_id || null, decision: status },
+      createdAt: stamp,
+    });
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    throw error;
+  }
+
+  // appeal_update body: "<accepted|rejected>|<decision note>"
+  notify(appeal.user_id, user.id, 'appeal_update', { body: `${status}|${note}` });
+  const updated = db.prepare('SELECT * FROM appeals WHERE id = ?').get(id);
+  json(res, 200, { ok: true, appeal: appealView(updated, true) });
+}
+
+/** Minimal public probe for the in-app Network Diagnostics tool. Exposes no
+ *  account, content or schema data — only that the API answered. */
+/* ------------------------------------------------------------------ */
+/* Creator dashboard, own-content management and announcements        */
+/* ------------------------------------------------------------------ */
+
+function parseDashboardRange(raw) {
+  if (raw === null || raw === undefined || raw === '') {
+    return { range: '30', days: 30 };
+  }
+  const value = String(raw);
+  if (!DASHBOARD_RANGES.has(value)) throw new HttpError(400, 'Unknown dashboard range.');
+  return { range: value, days: value === 'all' ? null : Number(value) };
+}
+
+function scalar(sql, ...args) {
+  try {
+    const row = db.prepare(sql).get(...args);
+    return Number(row && row.n) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function periodMetrics(since, until = null) {
+  const upper = until === null ? '' : ' AND created_at < ?';
+  const rangeArgs = until === null ? [since] : [since, until];
+  const countSince = (table) =>
+    scalar(`SELECT COUNT(*) AS n FROM ${table} WHERE created_at >= ?${upper}`, ...rangeArgs);
+  const newUsers = scalar(
+    `SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL AND created_at >= ?${upper}`,
+    ...rangeArgs,
+  );
+  const newPosts = scalar(
+    `SELECT COUNT(*) AS n FROM posts p WHERE p.created_at >= ?${upper} AND ${livePostClause('p')}`,
+    ...rangeArgs,
+  );
+  const newComments = countSince('comments');
+  const newLikes = countSince('likes');
+  const newCommentLikes = countSince('comment_likes');
+  const newReposts = countSince('reposts');
+  const newMessages = countSince('messages');
+  const newReports = countSince('reports');
+  const newViews = scalar(
+    `SELECT COALESCE(SUM(view_count), 0) AS n FROM post_views WHERE last_viewed_at >= ?${upper.replace('created_at', 'last_viewed_at')}`,
+    ...rangeArgs,
+  );
+  return {
+    newUsers, newPosts, newComments, newLikes, newCommentLikes,
+    newReposts, newMessages, newReports, newViews,
+  };
+}
+
+function creatorDashboard(_req, res, { user, url }) {
+  requireCreator(user, 'Only the creator can view the dashboard.');
+  const { range, days } = parseDashboardRange(url.searchParams.get('range'));
+  const stamp = now();
+  const since = days === null ? 0 : stamp - days * 24 * 60 * 60 * 1000;
+
+  const activePosts = scalar(`SELECT COUNT(*) AS n FROM posts p WHERE ${livePostClause('p')}`);
+  const totals = {
+    users: scalar('SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL'),
+    posts: activePosts,
+    comments: scalar('SELECT COUNT(*) AS n FROM comments'),
+    likes: scalar('SELECT COUNT(*) AS n FROM likes'),
+    commentLikes: scalar('SELECT COUNT(*) AS n FROM comment_likes'),
+    reposts: scalar('SELECT COUNT(*) AS n FROM reposts'),
+    messages: scalar('SELECT COUNT(*) AS n FROM messages'),
+    views: scalar('SELECT COALESCE(SUM(view_count), 0) AS n FROM post_views'),
+    removedPosts: scalar('SELECT COUNT(*) AS n FROM post_removals WHERE restored_at IS NULL'),
+    reports: scalar('SELECT COUNT(*) AS n FROM reports'),
+  };
+  const period = periodMetrics(since);
+  let previous = null;
+  if (days !== null) {
+    const previousSince = since - days * 24 * 60 * 60 * 1000;
+    previous = periodMetrics(previousSince, since);
+  }
+
+  const audience = {
+    totalUsers: totals.users,
+    newUsers: period.newUsers,
+    activeUsers: scalar(
+      `SELECT COUNT(*) AS n FROM (
+         SELECT p.user_id FROM posts p WHERE p.created_at >= ? AND ${livePostClause('p')}
+         UNION SELECT user_id FROM comments WHERE created_at >= ?
+         UNION SELECT user_id FROM likes WHERE created_at >= ?
+         UNION SELECT user_id FROM comment_likes WHERE created_at >= ?
+         UNION SELECT sender_id FROM messages WHERE created_at >= ?
+         UNION SELECT user_id FROM reports WHERE created_at >= ?
+       )`,
+      since, since, since, since, since, since,
+    ),
+    posters: scalar(`SELECT COUNT(DISTINCT p.user_id) AS n FROM posts p WHERE p.created_at >= ? AND ${livePostClause('p')}`, since),
+    commenters: scalar('SELECT COUNT(DISTINCT user_id) AS n FROM comments WHERE created_at >= ?', since),
+    engagers: scalar(
+      `SELECT COUNT(*) AS n FROM (
+         SELECT user_id FROM likes WHERE created_at >= ?
+         UNION SELECT user_id FROM comment_likes WHERE created_at >= ?
+       )`,
+      since, since,
+    ),
+    friends: scalar("SELECT COUNT(*) AS n FROM friendships WHERE status = 'accepted' AND created_at >= ?", since),
+  };
+
+  const topPosts = db.prepare(
+    `SELECT p.id, p.caption, p.image, p.created_at, u.username, u.display_name, u.deleted_at,
+            (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes,
+            (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments,
+            (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS reposts,
+            (SELECT COALESCE(SUM(v.view_count), 0) FROM post_views v WHERE v.post_id = p.id) AS views
+       FROM posts p JOIN users u ON u.id = p.user_id
+      WHERE p.created_at >= ? AND p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)
+        AND ${livePostClause('p')}
+      ORDER BY likes DESC, comments DESC, views DESC, p.id DESC
+      LIMIT 5`,
+  ).all(since).map((row) => ({
+    id: row.id,
+    caption: (row.caption || '').slice(0, 140),
+    image: mediaUrl(row.image),
+    createdAt: row.created_at,
+    author: {
+      username: row.username,
+      displayName: row.deleted_at ? '' : row.display_name || row.username,
+    },
+    likes: Number(row.likes) || 0,
+    comments: Number(row.comments) || 0,
+    reposts: Number(row.reposts) || 0,
+    views: Number(row.views) || 0,
+  }));
+
+  const topContributors = db.prepare(
+    `SELECT u.id, u.username, u.display_name, u.is_creator, u.deleted_at,
+            (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.created_at >= ? AND ${livePostClause('p')}) AS posts,
+            (SELECT COUNT(*) FROM comments c WHERE c.user_id = u.id AND c.created_at >= ?) AS comments,
+            (SELECT COUNT(*) FROM likes l WHERE l.user_id = u.id AND l.created_at >= ?) AS likes
+       FROM users u
+      WHERE u.deleted_at IS NULL
+        AND u.id IN (
+          SELECT p.user_id FROM posts p WHERE p.created_at >= ? AND ${livePostClause('p')}
+          UNION SELECT user_id FROM comments WHERE created_at >= ?
+          UNION SELECT user_id FROM likes WHERE created_at >= ?
+        )
+      ORDER BY posts DESC, comments DESC, likes DESC, u.id ASC
+      LIMIT 5`,
+  ).all(since, since, since, since, since, since).map((row) => ({
+    id: row.id,
+    username: row.username,
+    displayName: row.deleted_at ? '' : row.display_name || row.username,
+    isCreator: Number(row.is_creator) === 1,
+    posts: Number(row.posts) || 0,
+    comments: Number(row.comments) || 0,
+    likes: Number(row.likes) || 0,
+  }));
+
+  // Daily real activity series merged from the existing timestamped tables.
+  const dayExpr = (column) => `strftime('%Y-%m-%d', ${column} / 1000, 'unixepoch')`;
+  const seriesMap = new Map();
+  const addSeries = (rows, key) => {
+    for (const row of rows) {
+      if (!row.day) continue;
+      let entry = seriesMap.get(row.day);
+      if (!entry) {
+        entry = { date: row.day, users: 0, posts: 0, comments: 0, likes: 0, views: 0 };
+        seriesMap.set(row.day, entry);
+      }
+      entry[key] = Number(row.n) || 0;
+    }
+  };
+  const safeRows = (sql, ...args) => {
+    try { return db.prepare(sql).all(...args); } catch { return []; }
+  };
+  addSeries(safeRows(
+    `SELECT ${dayExpr('created_at')} AS day, COUNT(*) AS n FROM users WHERE deleted_at IS NULL AND created_at >= ? GROUP BY day`,
+    since,
+  ), 'users');
+  addSeries(safeRows(
+    `SELECT ${dayExpr('p.created_at')} AS day, COUNT(*) AS n FROM posts p
+      WHERE p.created_at >= ? AND ${livePostClause('p')} GROUP BY day`,
+    since,
+  ), 'posts');
+  addSeries(safeRows(
+    `SELECT ${dayExpr('created_at')} AS day, COUNT(*) AS n FROM comments WHERE created_at >= ? GROUP BY day`,
+    since,
+  ), 'comments');
+  addSeries(safeRows(
+    `SELECT ${dayExpr('created_at')} AS day, COUNT(*) AS n FROM likes WHERE created_at >= ? GROUP BY day`,
+    since,
+  ), 'likes');
+  addSeries(safeRows(
+    `SELECT ${dayExpr('last_viewed_at')} AS day, COALESCE(SUM(view_count), 0) AS n FROM post_views WHERE last_viewed_at >= ? GROUP BY day`,
+    since,
+  ), 'views');
+  const series = [...seriesMap.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+  const moderation = {
+    reportsOpen: scalar("SELECT COUNT(*) AS n FROM reports WHERE status = 'open'"),
+    reportsReviewing: scalar("SELECT COUNT(*) AS n FROM reports WHERE status = 'reviewing'"),
+    reportsResolved: scalar("SELECT COUNT(*) AS n FROM reports WHERE status = 'resolved'"),
+    reportsDismissed: scalar("SELECT COUNT(*) AS n FROM reports WHERE status = 'dismissed'"),
+    warningsActive: scalar('SELECT COUNT(*) AS n FROM user_warnings WHERE revoked_at IS NULL'),
+    restrictionsActive: scalar(
+      "SELECT COUNT(*) AS n FROM user_restrictions WHERE kind = 'restriction' AND lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+      stamp,
+    ),
+    suspensionsActive: scalar(
+      "SELECT COUNT(*) AS n FROM user_restrictions WHERE kind = 'suspension' AND lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+      stamp,
+    ),
+    appealsPending: scalar("SELECT COUNT(*) AS n FROM appeals WHERE status IN ('pending', 'under_review')"),
+    actionsInRange: scalar('SELECT COUNT(*) AS n FROM moderation_actions WHERE created_at >= ?', since),
+  };
+
+  json(res, 200, {
+    range,
+    generatedAt: stamp,
+    totals,
+    period,
+    previous,
+    audience,
+    topPosts,
+    topContributors,
+    series,
+    moderation,
+  });
+}
+
+function creatorContent(_req, res, { user }) {
+  requireCreator(user, 'Only the creator can manage content.');
+  const pinnedId = homePinId();
+  const rows = db.prepare(
+    `SELECT p.*, u.username, u.display_name, u.deleted_at,
+            (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes,
+            (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments,
+            (SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id) AS reposts,
+            (SELECT COALESCE(SUM(v.view_count), 0) FROM post_views v WHERE v.post_id = p.id) AS views,
+            pr.removed_at, pr.removed_reason, pr.restored_at,
+            EXISTS(SELECT 1 FROM post_removals pr2 WHERE pr2.post_id = p.id AND pr2.restored_at IS NULL) AS removed_active
+       FROM posts p JOIN users u ON u.id = p.user_id
+       LEFT JOIN post_removals pr ON pr.post_id = p.id
+      WHERE p.user_id = ?
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT 200`,
+  ).all(user.id);
+  const posts = rows.map((row) => ({
+    id: row.id,
+    caption: row.caption || '',
+    articleTitle: row.article_title || '',
+    image: mediaUrl(row.image),
+    mediaCount: scalar('SELECT COUNT(*) AS n FROM post_media WHERE post_id = ?', row.id),
+    createdAt: row.created_at,
+    hidden: !!Number(row.hidden_from_profile || 0),
+    removed: !!Number(row.removed_active || 0),
+    removedAt: row.removed_at || null,
+    removedReason: row.removed_reason || '',
+    restoredAt: row.restored_at || null,
+    pinnedHome: pinnedId !== null && Number(pinnedId) === Number(row.id),
+    likes: Number(row.likes) || 0,
+    comments: Number(row.comments) || 0,
+    reposts: Number(row.reposts) || 0,
+    views: Number(row.views) || 0,
+    href: `/p/${row.id}`,
+  }));
+  json(res, 200, {
+    posts,
+    summary: {
+      posts: posts.length,
+      hidden: posts.filter((post) => post.hidden).length,
+      removed: posts.filter((post) => post.removed).length,
+      likes: posts.reduce((sum, post) => sum + post.likes, 0),
+      comments: posts.reduce((sum, post) => sum + post.comments, 0),
+      views: posts.reduce((sum, post) => sum + post.views, 0),
+    },
+  });
+}
+
+const ANNOUNCEMENT_SELECT = `
+  SELECT a.*, u.username, u.display_name, u.is_creator, u.deleted_at
+    FROM announcements a
+    LEFT JOIN users u ON u.id = a.author_id
+`;
+
+function announcementView(row) {
+  return {
+    id: row.id,
+    title: row.title || '',
+    body: row.body || '',
+    pinned: !!Number(row.pinned || 0),
+    archived: row.archived_at !== null && row.archived_at !== undefined,
+    archivedAt: row.archived_at || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    author: {
+      id: row.author_id,
+      username: row.username || '',
+      displayName: row.deleted_at || !row.display_name ? (row.username || '') : row.display_name,
+      isCreator: Number(row.is_creator) === 1,
+    },
+  };
+}
+
+function listAnnouncements(_req, res) {
+  const rows = db
+    .prepare(`${ANNOUNCEMENT_SELECT} WHERE a.archived_at IS NULL ORDER BY a.pinned DESC, a.created_at DESC, a.id DESC LIMIT 20`)
+    .all();
+  json(res, 200, { announcements: rows.map(announcementView) });
+}
+
+function listCreatorAnnouncements(_req, res, { user }) {
+  requireCreator(user, 'Only the creator can manage announcements.');
+  const rows = db
+    .prepare(`${ANNOUNCEMENT_SELECT} ORDER BY a.pinned DESC, (a.archived_at IS NULL) DESC, a.created_at DESC, a.id DESC LIMIT 100`)
+    .all();
+  json(res, 200, { announcements: rows.map(announcementView) });
+}
+
+async function createAnnouncement(req, res, { user }) {
+  requireCreator(user, 'Only the creator can manage announcements.');
+  const body = await readJson(req);
+  const title = clampText(body.title, MAX_ANNOUNCEMENT_TITLE);
+  const text = clampText(body.body, MAX_ANNOUNCEMENT_BODY);
+  if (!title || !text) throw new HttpError(400, 'Add a title and message for the announcement.');
+  const pinned = asBool(body.pinned) ? 1 : 0;
+  const stamp = now();
+  let id;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = db.prepare(
+      'INSERT INTO announcements (author_id, title, body, pinned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(user.id, title, text, pinned, stamp, stamp);
+    id = Number(result.lastInsertRowid);
+    insertModerationAction({
+      moderatorId: user.id, action: 'announcement_create', targetType: 'announcement', targetId: id,
+      note: title, metadata: { pinned: !!pinned }, createdAt: stamp,
+    });
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    throw error;
+  }
+  const row = db.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.id = ?`).get(id);
+  json(res, 201, { announcement: announcementView(row) });
+}
+
+async function updateAnnouncement(req, res, { user, params }) {
+  requireCreator(user, 'Only the creator can manage announcements.');
+  const id = toStringId(params.id);
+  const existing = db.prepare('SELECT * FROM announcements WHERE id = ?').get(id);
+  if (!existing) throw new HttpError(404, 'That announcement is gone.');
+  const body = await readJson(req);
+  let title = existing.title;
+  let text = existing.body;
+  let pinned = Number(existing.pinned) ? 1 : 0;
+  if (body.title !== undefined) title = clampText(body.title, MAX_ANNOUNCEMENT_TITLE);
+  if (body.body !== undefined) text = clampText(body.body, MAX_ANNOUNCEMENT_BODY);
+  if (body.pinned !== undefined) pinned = asBool(body.pinned) ? 1 : 0;
+  if (!title || !text) throw new HttpError(400, 'Add a title and message for the announcement.');
+  const stamp = now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('UPDATE announcements SET title = ?, body = ?, pinned = ?, updated_at = ? WHERE id = ?')
+      .run(title, text, pinned, stamp, id);
+    insertModerationAction({
+      moderatorId: user.id, action: 'announcement_update', targetType: 'announcement', targetId: id,
+      note: title, metadata: { pinned: !!pinned }, createdAt: stamp,
+    });
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+    throw error;
+  }
+  const row = db.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.id = ?`).get(id);
+  json(res, 200, { announcement: announcementView(row) });
+}
+
+function archiveAnnouncement(_req, res, { user, params }) {
+  requireCreator(user, 'Only the creator can manage announcements.');
+  const id = toStringId(params.id);
+  const existing = db.prepare('SELECT * FROM announcements WHERE id = ?').get(id);
+  if (!existing) throw new HttpError(404, 'That announcement is gone.');
+  if (existing.archived_at === null || existing.archived_at === undefined) {
+    const stamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE announcements SET archived_at = ?, updated_at = ? WHERE id = ?').run(stamp, stamp, id);
+      insertModerationAction({
+        moderatorId: user.id, action: 'announcement_archive', targetType: 'announcement', targetId: id,
+        note: existing.title || '', metadata: {}, createdAt: stamp,
+      });
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* no active transaction */ }
+      throw error;
+    }
+  }
+  const row = db.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.id = ?`).get(id);
+  json(res, 200, { ok: true, archived: true, announcement: announcementView(row) });
+}
+
+function moderationHistory(_req, res, { user, url }) {
+  requireCreator(user, 'Only the creator can view moderation history.');
+  const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+  const action = String(url.searchParams.get('action') || '');
+  const rows = action
+    ? db.prepare('SELECT * FROM moderation_actions WHERE action = ? ORDER BY id DESC LIMIT ?').all(action, limit)
+    : db.prepare('SELECT * FROM moderation_actions ORDER BY id DESC LIMIT ?').all(limit);
+  const actions = rows.map((row) => {
+    const moderator = userRow(row.moderator_id);
+    const target = row.user_id ? userRow(row.user_id) : null;
+    return {
+      id: row.id,
+      action: row.action,
+      targetType: row.target_type || '',
+      targetId: row.target_id === null || row.target_id === undefined ? null : Number(row.target_id),
+      reportId: row.report_id || null,
+      userId: row.user_id || null,
+      note: row.note || '',
+      metadata: parseAuditMetadata(row.metadata),
+      createdAt: row.created_at,
+      moderator: moderator
+        ? { id: moderator.id, username: moderator.username, displayName: moderator.deleted_at ? '' : moderator.display_name || moderator.username, role: roleFor(moderator) }
+        : null,
+      user: target
+        ? { id: target.id, username: target.username, displayName: target.deleted_at ? '' : target.display_name || target.username, deleted: !!target.deleted_at, role: roleFor(target) }
+        : null,
+    };
+  });
+  json(res, 200, { actions });
 }
 
 /** Minimal public probe for the in-app Network Diagnostics tool. Exposes no
@@ -2041,6 +3162,15 @@ async function deleteAccount(req, res, { user }) {
     throw new HttpError(400, 'Type your username to confirm.');
   }
 
+  removeUserAccount(user);
+  res.setHeader('set-cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
+  json(res, 200, { ok: true, deleted: true });
+}
+
+/** Shared, transaction-safe permanent removal used by self-deletion and the
+ *  creator's carefully confirmed account-deletion moderation action. The caller
+ *  is responsible for authorization and confirmation. */
+function removeUserAccount(user) {
   const uploadKeys = collectUserUploadKeys(user.id);
   const at = now();
 
@@ -2137,9 +3267,6 @@ async function deleteAccount(req, res, { user }) {
   // Only now are the owned uploads unreferenced; survivors' bytes are still in
   // use by their saved threads, so cleanupUploads keeps them.
   cleanupUploads(uploadKeys);
-
-  res.setHeader('set-cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
-  json(res, 200, { ok: true, deleted: true });
 }
 
 function searchUsers(req, res, { user, url }) {
@@ -2228,7 +3355,7 @@ function getProfile(req, res, { user, params }) {
   const viewer = user ? user.id : null;
   const posts = db
     .prepare(
-      `${POST_SELECT} WHERE p.hidden_from_profile = 0 AND (
+      `${POST_SELECT} WHERE p.hidden_from_profile = 0 AND ${livePostClause('p')} AND (
          p.user_id = ?
          OR EXISTS(SELECT 1 FROM post_collaborators pc
                    WHERE pc.post_id = p.id AND pc.user_id = ? AND pc.status = 'accepted')
@@ -2236,7 +3363,7 @@ function getProfile(req, res, { user, params }) {
     )
     .all(viewer, viewer, target.id, target.id);
   const reposts = db
-    .prepare(`${REPOST_SELECT} WHERE r.user_id = ? ORDER BY r.id DESC LIMIT 60`)
+    .prepare(`${REPOST_SELECT} WHERE r.user_id = ? AND ${livePostClause('p')} ORDER BY r.id DESC LIMIT 60`)
     .all(viewer, viewer, target.id)
     .map(repostView);
   const songs = db
@@ -2818,6 +3945,7 @@ function notificationView(row) {
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
+      role: roleFor(row),
       deleted: !!row.deleted_at,
     },
   };
@@ -2872,6 +4000,13 @@ const NOTIFICATION_TYPE_CATEGORY = {
   comment: 'comments',
   reply: 'comments',
   mention: 'comments',
+  report_update: 'account',
+  moderation_warning: 'account',
+  moderation_post_removed: 'account',
+  moderation_restricted: 'account',
+  moderation_suspended: 'account',
+  appeal_new: 'account',
+  appeal_update: 'account',
 };
 
 function notificationCategoryFor(type) {
@@ -2898,6 +4033,8 @@ function parseCategoryPrefs(raw) {
 }
 
 function notificationCategoryAllowed(userId, type) {
+  // Account/moderation/appeal notices are mandatory and cannot be switched off.
+  if (isMandatoryNotificationType(type)) return true;
   try {
     const row = db.prepare('SELECT notification_categories FROM users WHERE id = ?').get(userId);
     const prefs = parseCategoryPrefs(row && row.notification_categories);
@@ -3112,6 +4249,8 @@ function listPosts(req, res, { user, url }) {
   const postParams = [viewer, viewer]; // liked, reposted
   // Deactivated accounts keep their posts, but they are hidden from the feed.
   postClauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  // Posts removed by moderation disappear from every feed until restored.
+  postClauses.push(livePostClause('p'));
   if (viewer) {
     postClauses.push(mutedAuthorClause('p.user_id'));
     postParams.push(viewer, stamp);
@@ -3149,6 +4288,7 @@ function listPosts(req, res, { user, url }) {
   const repostParams = [viewer, viewer];
   repostClauses.push('r.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
   repostClauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  repostClauses.push(livePostClause('p'));
   if (viewer) {
     repostClauses.push(mutedAuthorClause('r.user_id'));
     repostParams.push(viewer, stamp);
@@ -3188,7 +4328,7 @@ function listPosts(req, res, { user, url }) {
   const nextBefore = items.length === limit && last ? `${last.at}:${last.sortId}` : null;
   let pinnedView = null;
   if (!rawBefore && pinnedId && mode === 'latest' && newestFirst && showReposts) {
-    const pinnedRow = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(viewer, viewer, pinnedId);
+    const pinnedRow = db.prepare(`${POST_SELECT} WHERE p.id = ? AND ${livePostClause('p')}`).get(viewer, viewer, pinnedId);
     if (pinnedRow) pinnedView = postView(pinnedRow, pinnedId);
   }
   json(res, 200, {
@@ -3203,7 +4343,7 @@ function listPosts(req, res, { user, url }) {
 function getPost(req, res, { user, params }) {
   const id = toStringId(params.id);
   const viewer = user ? user.id : null;
-  const row = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(viewer, viewer, id);
+  const row = db.prepare(`${POST_SELECT} WHERE p.id = ? AND ${livePostClause('p')}`).get(viewer, viewer, id);
   if (!row) throw new HttpError(404, 'That post is gone.');
   json(res, 200, { post: postView(row, homePinId()) });
 }
@@ -3217,7 +4357,7 @@ function getPost(req, res, { user, params }) {
 async function repostPost(req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   const body = await readJson(req);
   const note = clampText(body.note, MAX_NOTE_LENGTH);
   db.prepare(
@@ -3256,7 +4396,7 @@ function collabRows(postId) {
 function listCollaborators(_req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   const viewer = user ? user.id : null;
   const isOwner = !!viewer && post.user_id === viewer;
   const collaborators = [];
@@ -3275,7 +4415,7 @@ function listCollaborators(_req, res, { user, params }) {
 async function addCollaborators(req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (post.user_id !== user.id) throw new HttpError(403, 'Only the author can invite collaborators.');
   const body = await readJson(req);
   const names = Array.isArray(body.usernames) ? body.usernames : (body.username ? [body.username] : []);
@@ -3288,7 +4428,7 @@ async function addCollaborators(req, res, { user, params }) {
 function removeCollaborator(_req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   const target = userByName(params.username);
   if (!target) throw new HttpError(404, 'That profile does not exist.');
   const isOwner = post.user_id === user.id;
@@ -3302,7 +4442,7 @@ function removeCollaborator(_req, res, { user, params }) {
 async function respondCollaboration(req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   const body = await readJson(req);
   if (typeof body.accept !== 'boolean') throw new HttpError(400, 'Choose to accept or decline.');
   const row = db.prepare('SELECT status FROM post_collaborators WHERE post_id = ? AND user_id = ?').get(id, user.id);
@@ -3803,7 +4943,7 @@ async function createPost(req, res, { user }) {
 function deletePost(req, res, { user, params }) {
   const id = toStringId(params.id);
   const row = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
-  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (!row || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const media = db.prepare('SELECT image FROM post_media WHERE post_id = ?').all(id);
   const music = db.prepare('SELECT audio, cover FROM post_music WHERE post_id = ?').get(id);
@@ -3868,6 +5008,7 @@ function hashtagPostCount(hashtagId, viewer) {
   const clauses = ['ph.hashtag_id = ?'];
   const params = [hashtagId];
   clauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  clauses.push(livePostClause('p'));
   if (viewer) {
     clauses.push(mutedAuthorClause('p.user_id'));
     params.push(viewer, now());
@@ -3904,6 +5045,7 @@ function trendingHashtags(viewer, limit) {
   // The SELECT's placeholder comes first in the statement, so bind it first.
   const params = [recent];
   clauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  clauses.push(livePostClause('p'));
   if (viewer) {
     clauses.push(mutedAuthorClause('p.user_id'));
     params.push(viewer, stamp);
@@ -3955,7 +5097,9 @@ function searchHashtags(_req, res, { user, url }) {
   const rows = db
     .prepare(
       `SELECT h.id, h.tag, h.display,
-              (SELECT COUNT(*) FROM post_hashtags ph WHERE ph.hashtag_id = h.id) AS post_count
+              (SELECT COUNT(*) FROM post_hashtags ph
+                 JOIN posts p ON p.id = ph.post_id
+                WHERE ph.hashtag_id = h.id AND ${livePostClause('p')}) AS post_count
          FROM hashtags h
         WHERE h.tag LIKE ? ESCAPE '\\'
         ORDER BY post_count DESC, h.last_used_at DESC, h.tag ASC
@@ -3990,6 +5134,7 @@ function getHashtag(req, res, { user, params, url }) {
   const clauses = ['ph.hashtag_id = ?'];
   const paramsList = [viewer, viewer, row.id];
   clauses.push('p.user_id NOT IN (SELECT id FROM users WHERE deactivated_at IS NOT NULL)');
+  clauses.push(livePostClause('p'));
   if (viewer) {
     clauses.push(mutedAuthorClause('p.user_id'));
     paramsList.push(viewer, now());
@@ -4039,7 +5184,9 @@ function listFollowedHashtags(_req, res, { user }) {
   const rows = db
     .prepare(
       `SELECT h.id, h.tag, h.display,
-              (SELECT COUNT(*) FROM post_hashtags ph WHERE ph.hashtag_id = h.id) AS post_count
+              (SELECT COUNT(*) FROM post_hashtags ph
+                 JOIN posts p ON p.id = ph.post_id
+                WHERE ph.hashtag_id = h.id AND ${livePostClause('p')}) AS post_count
          FROM hashtag_follows f JOIN hashtags h ON h.id = f.hashtag_id
         WHERE f.user_id = ?
         ORDER BY f.created_at DESC, h.tag ASC`,
@@ -4056,7 +5203,7 @@ function listFollowedHashtags(_req, res, { user }) {
 async function setPostVisibility(req, res, { user, params }) {
   const id = toStringId(params.id);
   const row = db.prepare('SELECT user_id FROM posts WHERE id = ?').get(id);
-  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (!row || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const body = await readJson(req);
   const hidden = !!body.hidden;
@@ -4068,7 +5215,7 @@ async function setPostVisibility(req, res, { user, params }) {
 function listHiddenPosts(_req, res, { user }) {
   const pinnedId = homePinId();
   const rows = db
-    .prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 1 ORDER BY p.id DESC`)
+    .prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 1 AND ${livePostClause('p')} ORDER BY p.id DESC`)
     .all(user.id, user.id, user.id);
   json(res, 200, { posts: rows.map((row) => postView(row, pinnedId)) });
 }
@@ -4081,7 +5228,7 @@ function pinPostHome(_req, res, { user, params }) {
   if (!canPinHome(user)) throw new HttpError(403, 'Only the creator can pin a post to Home.');
   const id = toStringId(params.id);
   const row = db.prepare('SELECT id FROM posts WHERE id = ?').get(id);
-  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (!row || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   setHomePin(id);
   json(res, 200, { pinned: true, id });
 }
@@ -4096,7 +5243,7 @@ function unpinPostHome(_req, res, { user, params }) {
 async function updatePost(req, res, { user, params }) {
   const id = toStringId(params.id);
   const row = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
-  if (!row) throw new HttpError(404, 'That post is gone.');
+  if (!row || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
 
   const contentType = req.headers['content-type'] || '';
@@ -4330,7 +5477,7 @@ async function updatePost(req, res, { user, params }) {
 async function toggleLike(req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   const existing = db.prepare('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(id, user.id);
   if (existing) {
     db.prepare('DELETE FROM likes WHERE post_id = ? AND user_id = ?').run(id, user.id);
@@ -4354,7 +5501,7 @@ async function toggleLike(req, res, { user, params }) {
 async function recordPostView(_req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   // The author does not count toward their own insights.
   if (post.user_id === user.id) return json(res, 200, { counted: false, own: true });
   const stamp = now();
@@ -4382,7 +5529,7 @@ async function recordPostView(_req, res, { user, params }) {
 function getPostInsights(_req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (post.user_id !== user.id) throw new HttpError(403, 'You can only see insights for your own posts.');
   const views = db.prepare('SELECT COALESCE(SUM(view_count), 0) AS n, COUNT(*) AS viewers FROM post_views WHERE post_id = ?').get(id);
   const likes = db.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').get(id);
@@ -4435,7 +5582,7 @@ function likeUserView(row) {
 function listPostLikes(_req, res, { user, params, url }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   const requested = Number(url.searchParams.get('limit'));
   const limit = Number.isInteger(requested) && requested > 0
     ? Math.min(requested, MAX_LIKES_PAGE_SIZE) : LIKES_PAGE_SIZE;
@@ -4515,6 +5662,11 @@ const COMMENT_SELECT = `
 
 function listComments(req, res, { user, params }) {
   const id = toStringId(params.id);
+  const post = db.prepare('SELECT id FROM posts WHERE id = ?').get(id);
+  if (!post || postIsRemoved(id)) {
+    json(res, 200, { comments: [] });
+    return;
+  }
   const rows = db
     .prepare(`${COMMENT_SELECT} WHERE c.post_id = ? ORDER BY c.id ASC`)
     .all(user ? user.id : 0, user ? user.id : 0, id);
@@ -4524,7 +5676,7 @@ function listComments(req, res, { user, params }) {
 async function addComment(req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id, comments_enabled FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (post.comments_enabled !== undefined && post.comments_enabled !== null && !Number(post.comments_enabled)) {
     throw new HttpError(403, 'Comments are disabled for this post.');
   }
@@ -4586,7 +5738,7 @@ function commentReactionSummary(commentId, viewerId) {
 async function toggleCommentLike(req, res, { user, params }) {
   const id = toStringId(params.id);
   const comment = db.prepare('SELECT id, user_id, post_id FROM comments WHERE id = ?').get(id);
-  if (!comment) throw new HttpError(404, 'That comment is gone.');
+  if (!comment || postIsRemoved(comment.post_id)) throw new HttpError(404, 'That comment is gone.');
 
   let desired = null;
   let reaction = null;
@@ -4621,8 +5773,8 @@ async function toggleCommentLike(req, res, { user, params }) {
  *  with the reaction each one chose. Only the public identity is exposed. */
 function listCommentReactions(_req, res, { user, params, url }) {
   const id = toStringId(params.id);
-  const comment = db.prepare('SELECT id FROM comments WHERE id = ?').get(id);
-  if (!comment) throw new HttpError(404, 'That comment is gone.');
+  const comment = db.prepare('SELECT id, post_id FROM comments WHERE id = ?').get(id);
+  if (!comment || postIsRemoved(comment.post_id)) throw new HttpError(404, 'That comment is gone.');
   const requested = Number(url.searchParams.get('limit'));
   const limit = Number.isInteger(requested) && requested > 0
     ? Math.min(requested, MAX_LIKES_PAGE_SIZE) : LIKES_PAGE_SIZE;
@@ -4657,7 +5809,7 @@ function deleteComment(req, res, { user, params }) {
       `SELECT c.*, p.user_id AS post_owner FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.id = ?`,
     )
     .get(id);
-  if (!row) throw new HttpError(404, 'That comment is gone.');
+  if (!row || postIsRemoved(row.post_id)) throw new HttpError(404, 'That comment is gone.');
   if (row.user_id !== user.id && row.post_owner !== user.id) {
     throw new HttpError(403, 'You cannot remove that comment.');
   }
@@ -4693,7 +5845,7 @@ async function setCommentPin(req, res, { user, params }) {
   const row = db
     .prepare('SELECT c.id, c.post_id, p.user_id AS post_owner FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.id = ?')
     .get(id);
-  if (!row) throw new HttpError(404, 'That comment is gone.');
+  if (!row || postIsRemoved(row.post_id)) throw new HttpError(404, 'That comment is gone.');
   if (row.post_owner !== user.id) throw new HttpError(403, 'Only the post owner can pin comments.');
 
   let desired = true;
@@ -4725,7 +5877,7 @@ async function setCommentPin(req, res, { user, params }) {
 async function setPostComments(req, res, { user, params }) {
   const id = toStringId(params.id);
   const post = db.prepare('SELECT id, user_id, comments_enabled FROM posts WHERE id = ?').get(id);
-  if (!post) throw new HttpError(404, 'That post is gone.');
+  if (!post || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (post.user_id !== user.id) throw new HttpError(403, 'Only the post owner can change this.');
   const body = await readJson(req);
   const enabled = typeof body.enabled === 'boolean' ? body.enabled : !Number(post.comments_enabled);
@@ -5312,7 +6464,7 @@ function pollForViewer(pollId, viewerId) {
     ).get(id, viewerId, viewerId);
     if (!member) return null;
   } else if (poll.post_id) {
-    const exists = db.prepare('SELECT 1 FROM posts WHERE id = ?').get(poll.post_id);
+    const exists = db.prepare(`SELECT 1 FROM posts p WHERE p.id = ? AND ${livePostClause('p')}`).get(poll.post_id);
     if (!exists) return null;
   }
   return poll;
@@ -6335,6 +7487,20 @@ const routes = [
   ['DELETE', /^\/api\/posts\/(\d+)\/collaborators\/([^/]+)$/, true, removeCollaborator],
   ['POST', /^\/api\/conversations\/(\d+)\/mute$/, true, muteConversation],
   ['DELETE', /^\/api\/conversations\/(\d+)\/mute$/, true, unmuteConversation],
+  ['POST', /^\/api\/reports\/(\d+)\/actions$/, true, createModerationAction],
+  ['GET', /^\/api\/me\/moderation$/, true, myModeration],
+  ['GET', /^\/api\/appeals$/, true, listMyAppeals],
+  ['POST', /^\/api\/appeals$/, true, createAppeal],
+  ['GET', /^\/api\/moderation\/appeals$/, true, listModerationAppeals],
+  ['POST', /^\/api\/moderation\/appeals\/(\d+)\/decision$/, true, decideAppeal],
+  ['GET', /^\/api\/moderation\/history$/, true, moderationHistory],
+  ['GET', /^\/api\/creator\/dashboard$/, true, creatorDashboard],
+  ['GET', /^\/api\/creator\/content$/, true, creatorContent],
+  ['GET', /^\/api\/creator\/announcements$/, true, listCreatorAnnouncements],
+  ['POST', /^\/api\/creator\/announcements$/, true, createAnnouncement],
+  ['PATCH', /^\/api\/creator\/announcements\/(\d+)$/, true, updateAnnouncement],
+  ['DELETE', /^\/api\/creator\/announcements\/(\d+)$/, true, archiveAnnouncement],
+  ['GET', /^\/api\/announcements$/, true, listAnnouncements],
 ];
 
 const PARAM_KEYS = {
@@ -6404,6 +7570,10 @@ const PARAM_KEYS = {
   followHashtag: ['tag'],
   unfollowHashtag: ['tag'],
   updateReport: ['id'],
+  createModerationAction: ['id'],
+  decideAppeal: ['id'],
+  updateAnnouncement: ['id'],
+  archiveAnnouncement: ['id'],
 };
 
 /** Main API entry point. Returns true when the request was handled. */
@@ -6418,6 +7588,15 @@ export async function handleApi(req, res, url) {
   // from acting until the owner reactivates.
   if (user && user.deactivated_at && !DEACTIVATION_ROUTES.has(pathname)) {
     json(res, 403, { error: 'This account is deactivated. Reactivate it to continue.' });
+    return true;
+  }
+
+  // A suspended account is blocked centrally from every endpoint except the
+  // small allowlist needed to read its moderation state, appeal, and manage
+  // sessions. Suspension state is read live from the database on every request.
+  const moderation = user ? moderationStateFor(user.id) : null;
+  if (user && moderation.suspension && !suspensionRouteAllowed(req.method, pathname)) {
+    json(res, 403, { error: 'This account is suspended. You can still view your moderation history and submit an appeal.' });
     return true;
   }
 
@@ -6456,6 +7635,10 @@ export async function handleApi(req, res, url) {
     if (!match) continue;
     if (needsAuth && !user) {
       json(res, 401, { error: 'Please sign in first.' });
+      return true;
+    }
+    if (user && moderation.restriction && RESTRICTED_HANDLERS.has(handler.name)) {
+      json(res, 403, { error: 'Your account is restricted from posting or sending content right now.' });
       return true;
     }
     const keys = PARAM_KEYS[handler.name] || [];

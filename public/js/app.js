@@ -34,6 +34,8 @@ const renderPrivacy = lazyView('privacy', 'renderPrivacy');
 const renderFriends = lazyView('friends', 'renderFriends');
 const renderNotifications = lazyView('notifications', 'renderNotifications');
 const renderHashtag = lazyView('hashtag', 'renderHashtag');
+const renderCreator = lazyView('creator', 'renderCreator');
+const renderSuspended = lazyView('suspended', 'renderSuspended');
 
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
@@ -184,6 +186,10 @@ async function logout() {
 
 function startRealtimeSession() {
   if (stopRealtime) stopRealtime();
+  stopRealtime = null;
+  // Suspended accounts only reach their moderation screen; the stream would
+  // be refused, so no reconnect or polling loop runs for them.
+  if (state.user?.suspended) return;
   stopRealtime = startRealtime({
     stream: state.streaming,
     onMessage: (payload) => { if (categoryEnabled('dms')) playSound('message'); emit('message:new', payload); refreshConversations(); },
@@ -226,6 +232,17 @@ async function route() {
     const mount = el('div');
     app.appendChild(mount);
     renderDeactivated(mount);
+    return;
+  }
+
+  // A suspended account only sees the suspension screen with its moderation
+  // history and appeals; every other API route is refused server-side.
+  if (state.user.suspended) {
+    clear(app);
+    shellNavRefs = [];
+    const mount = el('div');
+    app.appendChild(mount);
+    renderSuspended(mount);
     return;
   }
 
@@ -272,6 +289,7 @@ async function route() {
     if (first === 'profile') return await renderProfile(main, { username: state.user.username });
     if (first === 'p') return await renderPost(main, { id: second });
     if (first === 'tag') return await renderHashtag(main, { tag: second ? decodeURIComponent(second) : null });
+    if (first === 'creator') return await renderCreator(main);
     return renderNotFound(main);
   } catch (error) {
     if (!main.isConnected) return;
@@ -294,7 +312,7 @@ function markReleaseSeen() {
 }
 
 function maybeShowWhatsNew() {
-  if (state.user && state.user.deactivated) return;
+  if (state.user && (state.user.deactivated || state.user.suspended)) return;
   let seen = null;
   try { seen = localStorage.getItem(WHATS_NEW_KEY); } catch { /* storage may be blocked */ }
   if (seen === APP_VERSION || releaseSeenRemotely() || whatsNewShowing) return;
@@ -339,7 +357,7 @@ async function boot() {
   on('notifications', () => updateNotifBadge());
   on('authed', () => {
     startRealtimeSession();
-    refreshConversations();
+    if (!state.user?.suspended) refreshConversations();
     refreshNotifications();
     loadNotificationCategories();
     // Honor a deep link (for example a shared URL after an expired session);
@@ -377,7 +395,7 @@ async function boot() {
 
   if (state.user) {
     startRealtimeSession();
-    refreshConversations();
+    if (!state.user.suspended) refreshConversations();
     refreshNotifications();
     loadNotificationCategories();
   }

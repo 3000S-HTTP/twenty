@@ -16,7 +16,20 @@ const FILTERS = [
 
 const PAGE = 30;
 
-/** The sentence shown for each kind of activity. */
+/**
+ * The sentence shown for each kind of activity. Moderation notices render
+ * from fixed server tokens/fields only: reporter identity and private
+ * evidence never reach notification bodies.
+ */
+function lastAppealStatus(n) {
+  const raw = String(n.body || '');
+  const cut = raw.indexOf('|');
+  return {
+    status: cut >= 0 ? raw.slice(0, cut) : raw,
+    note: cut >= 0 ? raw.slice(cut + 1).trim() : '',
+  };
+}
+
 function sentence(n) {
   const name = actorName(n);
   switch (n.type) {
@@ -28,12 +41,41 @@ function sentence(n) {
     case 'friend_accept': return t('notif.friendAccepted', { name });
     case 'collab_invite': return t('notif.collabInvite', { name });
     case 'mention': return t(n.message ? 'notif.mentionMessage' : 'notif.mentionPost', { name, body: n.body });
+    case 'report_update': {
+      const token = String(n.body || '').trim();
+      if (token === 'under_review') return t('notif.reportUnderReview', { name });
+      if (token === 'resolved') return t('notif.reportResolved', { name });
+      if (token === 'dismissed') return t('notif.reportDismissed', { name });
+      return t('notif.reportUpdated', { name });
+    }
+    case 'moderation_warning': return t('notif.moderationWarning', { name, reason: n.body });
+    case 'moderation_post_removed': return t('notif.moderationPostRemoved', { name, reason: n.body });
+    case 'moderation_restricted': return t('notif.moderationRestricted', { name, reason: n.body });
+    case 'moderation_suspended': return t('notif.moderationSuspended', { name, reason: n.body });
+    case 'appeal_new': {
+      const target = n.body ? t(`report.target.${n.body}`) : '';
+      if (!target || target === `report.target.${n.body}`) return t('notif.appealNewGeneric', { name });
+      return t('notif.appealNew', { name, target });
+    }
+    case 'appeal_update': {
+      const { status, note } = lastAppealStatus(n);
+      const key = status === 'accepted' ? 'notif.appealAccepted'
+        : status === 'rejected' ? 'notif.appealRejected' : 'notif.appealUpdated';
+      return t(key, { name, note: note ? t('notif.appealNote', { note }) : '' });
+    }
     default: return name;
   }
 }
 
+const MODERATION_OPEN_TYPES = new Set([
+  'report_update', 'appeal_update', 'moderation_warning', 'moderation_post_removed',
+  'moderation_restricted', 'moderation_suspended',
+]);
+
 /** True when a notification points somewhere we can open. */
 function targetOf(n) {
+  if (n.type === 'appeal_new') return '/creator?tab=appeals';
+  if (MODERATION_OPEN_TYPES.has(n.type)) return '/settings';
   if (n.message && n.message.conversationId) return `/messages/${n.message.conversationId}`;
   if (n.post) return `/p/${n.post.id}`;
   return null;
@@ -268,6 +310,20 @@ export async function renderNotifications(mount) {
       accept.addEventListener('click', stop(() => respond(true)));
       decline.addEventListener('click', stop(() => respond(false)));
       actions.append(accept, decline, done);
+    } else if (n.type === 'appeal_new') {
+      const review = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('shield', 'sm'), t('notif.reviewAppeal'));
+      review.addEventListener('click', stop(() => {
+        markRead([n.id]);
+        navigate('/creator?tab=appeals');
+      }));
+      actions.appendChild(review);
+    } else if (MODERATION_OPEN_TYPES.has(n.type)) {
+      const open = el('button', { class: 'btn sm', type: 'button' }, icon('shield', 'sm'), t('notif.openModeration'));
+      open.addEventListener('click', stop(() => {
+        markRead([n.id]);
+        navigate('/settings');
+      }));
+      actions.appendChild(open);
     }
     return actions;
   }

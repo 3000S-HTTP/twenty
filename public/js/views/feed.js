@@ -1,4 +1,4 @@
-import { el, icon, spinner, emptyState, toast, openModal, confirmDialog, avatar, clear } from '../ui.js';
+import { el, icon, spinner, emptyState, toast, openModal, confirmDialog, avatar, clear, fullDate } from '../ui.js';
 import { api } from '../api.js';
 import { navigate, bindRoute, state } from '../store.js';
 import { postCard, repostCard } from '../postcard.js';
@@ -68,12 +68,74 @@ export async function renderFeed(mount) {
   });
   wrap.appendChild(nav.node);
 
+  // Published announcements from the creator sit above the feed until
+  // dismissed on this device. Dismissal never changes server data.
+  const annMount = el('div', { class: 'ann-banner-list', 'aria-live': 'polite' });
+  wrap.appendChild(annMount);
+
   const list = el('div');
   const footer = el('div', { style: { marginTop: '.4rem' } });
   const moreBtn = el('button', { class: 'btn btn-block', type: 'button' }, t('action.loadMore'));
   footer.appendChild(moreBtn);
   wrap.append(list, footer);
   mount.appendChild(wrap);
+
+  const ANNOUNCEMENT_DISMISSED_KEY = 'twenty_announcements_dismissed';
+  function readDismissedAnnouncements() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(ANNOUNCEMENT_DISMISSED_KEY) || '[]');
+      return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch {
+      return new Set();
+    }
+  }
+  function writeDismissedAnnouncements(set) {
+    try {
+      localStorage.setItem(ANNOUNCEMENT_DISMISSED_KEY, JSON.stringify([...set].slice(-200)));
+    } catch {
+      /* storage may be blocked; the banner simply returns next visit */
+    }
+  }
+  async function loadAnnouncements() {
+    let announcements = [];
+    try {
+      const data = await api.announcements();
+      announcements = Array.isArray(data.announcements) ? data.announcements : [];
+    } catch {
+      return;
+    }
+    if (!annMount.isConnected) return;
+    const dismissed = readDismissedAnnouncements();
+    const visible = announcements.filter((item) => item && !item.archived && !dismissed.has(String(item.id))).slice(0, 3);
+    if (!visible.length) return;
+    clear(annMount);
+    for (const ann of visible) {
+      const dismissBtn = el('button', {
+        class: 'icon-btn plain ann-dismiss', type: 'button',
+        'aria-label': t('announcements.dismiss'), title: t('announcements.dismiss'),
+      }, icon('close', 'sm'));
+      const banner = el('div', { class: `ann-banner frame${ann.pinned ? ' pinned' : ''}`, role: 'status' },
+        el('span', { class: 'ann-banner-icon' }, icon('bell', 'sm')),
+        el('div', { class: 'ann-banner-copy' },
+          el('div', { class: 'ann-banner-head' },
+            el('strong', { class: 'ann-banner-title', text: ann.title || '' }),
+            ann.pinned ? el('span', { class: 'ann-banner-badge', text: t('announcements.pinned') }) : null,
+          ),
+          el('p', { class: 'ann-banner-body', dir: 'auto', text: ann.body || '' }),
+          el('span', { class: 'hint', text: `${t('announcements.by', { name: ann.author?.displayName || ann.author?.username || '' })} · ${fullDate(ann.createdAt)}` }),
+        ),
+        dismissBtn,
+      );
+      dismissBtn.addEventListener('click', () => {
+        const set = readDismissedAnnouncements();
+        set.add(String(ann.id));
+        writeDismissedAnnouncements(set);
+        banner.remove();
+      });
+      annMount.appendChild(banner);
+    }
+  }
+  loadAnnouncements();
 
   let before = null;
   let done = false;
