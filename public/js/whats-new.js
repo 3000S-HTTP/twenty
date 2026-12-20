@@ -11,34 +11,29 @@ import { el, icon, openModal } from './ui.js';
 import { t } from './i18n.js';
 
 /** The application version. Bump together with a new ANNOUNCEMENTS entry. */
-export const APP_VERSION = '10';
+export const APP_VERSION = '10.0.0';
 
 /** Newest first. Each announcement has a heading, a lead line and feature groups. */
 export const ANNOUNCEMENTS = {
-  '10': {
-    version: '10',
+  '10.0.0': {
+    version: '10.0.0',
     headingKey: 'whatsNew.v10.heading',
     leadKey: 'whatsNew.v10.lead',
     groups: [
       { titleKey: 'history.v10.s1.title', items: [
-        { icon: 'sparkle', titleKey: 'whatsNew.v10.design', bodyKey: 'history.v10.s1.p1' },
-        { icon: 'eye', titleKey: 'whatsNew.v10.themes', bodyKey: 'history.v10.s1.p2' },
+        { icon: 'idcard', titleKey: 'whatsNew.v10.idcardTitle', bodyKey: 'history.v10.s1.p1' },
       ] },
       { titleKey: 'history.v10.s2.title', items: [
-        { icon: 'select', titleKey: 'whatsNew.v10.dialogs', bodyKey: 'history.v10.s2.p1' },
-        { icon: 'languages', titleKey: 'whatsNew.v10.forms', bodyKey: 'history.v10.s2.p2' },
+        { icon: 'quote', titleKey: 'whatsNew.v10.quoteTitle', bodyKey: 'history.v10.s2.p1' },
       ] },
       { titleKey: 'history.v10.s3.title', items: [
-        { icon: 'home', titleKey: 'whatsNew.v10.filters', bodyKey: 'history.v10.s3.p1' },
-        { icon: 'search', titleKey: 'whatsNew.v10.search', bodyKey: 'history.v10.s3.p2' },
+        { icon: 'pin', titleKey: 'whatsNew.v10.locationTitle', bodyKey: 'history.v10.s3.p1' },
       ] },
       { titleKey: 'history.v10.s4.title', items: [
-        { icon: 'chat', titleKey: 'whatsNew.v10.messages', bodyKey: 'history.v10.s4.p1' },
-        { icon: 'lock', titleKey: 'whatsNew.v10.privacy', bodyKey: 'history.v10.s4.p2' },
+        { icon: 'eye', titleKey: 'whatsNew.v10.presenceTitle', bodyKey: 'history.v10.s4.p1' },
       ] },
       { titleKey: 'history.v10.s5.title', items: [
-        { icon: 'activity', titleKey: 'whatsNew.v10.performance', bodyKey: 'history.v10.s5.p1' },
-        { icon: 'heart', titleKey: 'whatsNew.v10.familiar', bodyKey: 'history.v10.s5.p2' },
+        { icon: 'shield', titleKey: 'whatsNew.v10.sessionsTitle', bodyKey: 'history.v10.s5.p1' },
       ] },
     ],
   },

@@ -281,7 +281,7 @@ async function route() {
     if (!first) return await renderFeed(main);
     if (first === 'settings') return await renderSettings(main);
     if (first === 'privacy') return await renderPrivacy(main);
-    if (first === 'create') return await renderCreate(main);
+    if (first === 'create') return await renderCreate(main, { query });
     if (first === 'messages') return await renderMessages(main, { id: second });
     if (first === 'friends') return await renderFriends(main);
     if (first === 'notifications') return await renderNotifications(main);

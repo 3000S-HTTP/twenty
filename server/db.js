@@ -994,6 +994,52 @@ CREATE TABLE IF NOT EXISTS favorite_item_covers (
 );
 `);
 
+// Version 10.0.0 additive tables: quotes, location tags, presence privacy,
+// Digital ID cards and session metadata. Idempotent and untouched by older
+// data; absence of a presence row means both visibility controls are on.
+db.exec(`
+CREATE TABLE IF NOT EXISTS post_quotes (
+  post_id        INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  quoted_post_id INTEGER NOT NULL,
+  created_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_post_quotes_quoted ON post_quotes(quoted_post_id);
+
+CREATE TABLE IF NOT EXISTS post_locations (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  label      TEXT NOT NULL,
+  detail     TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_presence_settings (
+  user_id          INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  show_online      INTEGER NOT NULL DEFAULT 1,
+  show_last_active INTEGER NOT NULL DEFAULT 1,
+  last_active_at   INTEGER,
+  updated_at       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_user_presence_active ON user_presence_settings(last_active_at);
+
+CREATE TABLE IF NOT EXISTS user_id_cards (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  public_id  TEXT NOT NULL UNIQUE,
+  tagline    TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_id_cards_public ON user_id_cards(public_id);
+
+CREATE TABLE IF NOT EXISTS session_meta (
+  session_token  TEXT PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
+  browser        TEXT NOT NULL DEFAULT '',
+  os             TEXT NOT NULL DEFAULT '',
+  device_label   TEXT NOT NULL DEFAULT '',
+  login_location TEXT NOT NULL DEFAULT '',
+  last_seen_at   INTEGER NOT NULL DEFAULT 0,
+  created_at     INTEGER NOT NULL
+);
+`);
+
 seedDatabase(db);
 
 /** One-time, idempotent backfill so posts written before hashtags existed still

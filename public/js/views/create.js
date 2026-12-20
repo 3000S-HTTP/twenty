@@ -14,6 +14,7 @@ import { formatBytes } from '../media.js';
 import { articleToolbar } from '../article.js';
 import { weatherSelectOptions, weatherLabel } from '../weather.js';
 import { buildMusicComposer } from '../music.js';
+import { quoteCard, quoteSnapshotFromPost, postHasVideo, locationField } from '../v10-ui.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -37,15 +38,24 @@ async function fingerprint(blob, fallback) {
   }
 }
 
-export async function renderCreate(mount) {
+export async function renderCreate(mount, { query } = {}) {
   const wrap = el('div', { class: 'container' });
   wrap.appendChild(el('h1', { class: 'page-title' }, icon('imagePlus'), t('create.title')));
   mount.appendChild(wrap);
 
+  /* Quote Posts: /create?quote=<id> opens the existing composer with the
+     original post attached. The server re-validates the target on submit. */
+  const quoteParam = query && typeof query.get === 'function' ? query.get('quote') : null;
+  const quoteId = Number(quoteParam);
+  const hasQuoteParam = quoteParam !== null && quoteParam !== '' && Number.isInteger(quoteId) && quoteId > 0;
+  let quotePost = null;
+  let quoteUnavailable = false;
+  let quoteLoading = hasQuoteParam;
+
   /* The post-kind selector: a compact, icon-first segmented nav that matches the
      Home and Notifications filters. The selected kind expands to show its label;
      every other kind stays icon-only. Choosing a kind repaints the stage. */
-  let mode = 'photo';
+  let mode = hasQuoteParam ? 'note' : 'photo';
   const modeNav = segmentedNav({
     ariaLabel: t('create.title'),
     selected: mode,
@@ -162,7 +172,7 @@ export async function renderCreate(mount) {
   const syncNote = () => {
     const length = [...noteInput.value].length;
     noteCount.textContent = `${length}/280`;
-    if (!noteBusy) noteShareBtn.disabled = !noteInput.value.trim();
+    if (!noteBusy) noteShareBtn.disabled = !noteInput.value.trim() && !quotePost;
   };
   noteInput.addEventListener('input', syncNote);
 
@@ -238,6 +248,7 @@ export async function renderCreate(mount) {
     contextSongId: '',
     weather: '',
     collaborators: [],
+    location: null,
   };
   let ownSong = null;
   let imageMusicComposer = null;
@@ -362,12 +373,49 @@ export async function renderCreate(mount) {
         ),
       ),
       collaboratorsRow(),
+      el('details', { class: 'extras-disclosure location-disclosure' },
+        el('summary', {}, icon('pin', 'sm'), ' ', t('location.toggle')),
+        locationField(extras.location, (value) => { extras.location = value; }).node,
+      ),
     );
+  }
+
+  /** Quote preview shown at the top of every composer mode. */
+  function quotePanel() {
+    if (!quoteLoading && !quotePost && !quoteUnavailable) return null;
+    const wrap = el('div', { class: 'composer-quote' });
+    if (quoteLoading) {
+      wrap.appendChild(el('div', { class: 'composer-quote-loading' },
+        el('span', { class: 'spinner sm' }), ' ', t('quote.loading')));
+      return wrap;
+    }
+    const head = el('div', { class: 'composer-quote-head' },
+      icon('quote', 'sm'),
+      quoteUnavailable ? el('strong', { text: t('quote.composerUnavailableTitle') }) : null,
+      el('span', { class: 'spacer' }),
+      el('button', {
+        class: 'btn sm btn-ghost', type: 'button',
+        onClick: () => {
+          quotePost = null;
+          quoteUnavailable = false;
+          quoteLoading = false;
+          paint();
+        },
+      }, icon('close', 'sm'), t('quote.remove')),
+    );
+    wrap.appendChild(head);
+    if (quoteUnavailable) {
+      wrap.appendChild(el('p', { class: 'hint', text: t('quote.composerUnavailable') }));
+    } else if (quotePost) {
+      const card = quoteCard(quoteSnapshotFromPost(quotePost));
+      if (card) wrap.appendChild(card);
+    }
+    return wrap;
   }
 
   /** The shared metadata fields sent with every kind of post. */
   function metaPayload() {
-    return {
+    const payload = {
       spoiler: extras.spoiler,
       spoilerLabel: extras.spoilerLabel,
       spoilerLabelText: extras.spoilerLabelText,
@@ -377,7 +425,10 @@ export async function renderCreate(mount) {
       contextSongId: extras.contextSongId,
       weather: extras.weather,
       collaborators: extras.collaborators,
+      location: extras.location,
     };
+    if (quotePost) payload.quotedPostId = quotePost.id;
+    return payload;
   }
 
   /* ---- rendering ---- */
@@ -402,9 +453,11 @@ export async function renderCreate(mount) {
   }
 
   function paintPhoto() {
+    const qp = quotePanel();
     if (!selected.length) {
       uploadQueue.hide();
       photoShareBtn.disabled = true;
+      if (qp) stage.appendChild(qp);
       stage.append(
         drop,
         fileInput,
@@ -439,6 +492,7 @@ export async function renderCreate(mount) {
     photoShareBtn.disabled = uploading;
     photoCancelBtn.disabled = uploading;
 
+    if (qp) stage.appendChild(qp);
     stage.append(
       el('div', { class: 'media-toolbar' },
         summary,
@@ -761,6 +815,8 @@ export async function renderCreate(mount) {
     form.append('contextSongId', meta.contextSongId);
     form.append('weather', meta.weather);
     form.append('collaborators', JSON.stringify(meta.collaborators));
+    if (meta.location) form.append('location', JSON.stringify(meta.location));
+    if (quotePost) form.append('quotedPostId', String(quotePost.id));
     if (imageMusicComposer) imageMusicComposer.appendTo(form);
     return form;
   }
@@ -846,6 +902,8 @@ export async function renderCreate(mount) {
     form.append('contextSongId', meta.contextSongId);
     form.append('weather', meta.weather);
     form.append('collaborators', JSON.stringify(meta.collaborators));
+    if (meta.location) form.append('location', JSON.stringify(meta.location));
+    if (quotePost) form.append('quotedPostId', String(quotePost.id));
     return form;
   }
 
@@ -889,6 +947,8 @@ export async function renderCreate(mount) {
 
   function paintMusic() {
     const composer = ensureMusicComposer();
+    const qp = quotePanel();
+    if (qp) stage.appendChild(qp);
     stage.append(
       el('p', { class: 'hint', text: t('music.postHint') }),
       composer.node,
@@ -907,6 +967,8 @@ export async function renderCreate(mount) {
 
   function paintNote() {
     syncNote();
+    const qp = quotePanel();
+    if (qp) stage.appendChild(qp);
     stage.append(
       el('div', { class: 'field' },
         el('label', { text: t('create.note') }),
@@ -926,6 +988,8 @@ export async function renderCreate(mount) {
   }
 
   function paintPoll() {
+    const qp = quotePanel();
+    if (qp) stage.appendChild(qp);
     stage.append(
       el('p', { class: 'hint', text: t('create.pollHint') }),
       pollComposer.node,
@@ -935,6 +999,8 @@ export async function renderCreate(mount) {
 
   function paintArticle() {
     syncArticle();
+    const qp = quotePanel();
+    if (qp) stage.appendChild(qp);
     stage.append(
       el('p', { class: 'hint', text: t('article.composeHint') }),
       el('div', { class: 'field' },
@@ -959,8 +1025,8 @@ export async function renderCreate(mount) {
   /* ---- note handling ---- */
   noteShareBtn.addEventListener('click', async () => {
     const text = noteInput.value.trim();
-    if (!text || noteBusy) {
-      if (!text) noteError.replaceChildren(el('div', { class: 'form-error', text: t('err.noteEmpty') }));
+    if ((!text && !quotePost) || noteBusy) {
+      if (!text && !quotePost) noteError.replaceChildren(el('div', { class: 'form-error', text: t('err.noteEmpty') }));
       return;
     }
     noteBusy = true;
@@ -983,5 +1049,19 @@ export async function renderCreate(mount) {
     }
   });
 
+  if (hasQuoteParam) {
+    api.post(quoteId).then(({ post }) => {
+      if (disposed) return;
+      if (!post || !post.author || post.author.deleted || postHasVideo(post)) quoteUnavailable = true;
+      else quotePost = post;
+      quoteLoading = false;
+      paint();
+    }).catch(() => {
+      if (disposed) return;
+      quoteLoading = false;
+      quoteUnavailable = true;
+      paint();
+    });
+  }
   paint();
 }

@@ -16,6 +16,7 @@ import { openReportDialog } from './report-center.js';
 import { weatherLayer, weatherChip, weatherSelectOptions, weatherLabel } from './weather.js';
 import { musicPlayer, musicHeaderChip, buildMusicComposer } from './music.js';
 import { postDnaPanel } from './postdna.js';
+import { quoteCard, locationChip, locationField, postHasVideo } from './v10-ui.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -492,6 +493,34 @@ function editPostDialog(post) {
       return musicComposer;
     };
 
+    let quoteRemoved = false;
+    const quoteBlock = post.quote ? el('div', { class: 'field quote-edit-field' }) : null;
+    const paintQuoteEdit = () => {
+      if (!quoteBlock) return;
+      clear(quoteBlock);
+      const card = quoteCard(post.quote);
+      if (card) quoteBlock.appendChild(card);
+      if (quoteRemoved) {
+        quoteBlock.appendChild(el('p', { class: 'hint', text: t('quote.willRemove') }));
+        const keep = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('quote', 'sm'), t('quote.keep'));
+        keep.addEventListener('click', () => { quoteRemoved = false; paintQuoteEdit(); });
+        quoteBlock.appendChild(keep);
+      } else {
+        const remove = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('close', 'sm'), t('quote.remove'));
+        remove.addEventListener('click', () => { quoteRemoved = true; paintQuoteEdit(); });
+        quoteBlock.appendChild(remove);
+      }
+    };
+    paintQuoteEdit();
+
+    let locationValue = post.location
+      ? { label: String(post.location.label || ''), detail: String(post.location.detail || '') }
+      : null;
+    const locationBlock = el('div', { class: 'field location-edit-field' },
+      el('label', {}, icon('pin', 'sm'), ' ', t('location.label')),
+      locationField(locationValue, (value) => { locationValue = value; }).node,
+    );
+
     let weatherValue = post.weather || '';
     const weatherSelectEl = el('select', { class: 'weather-select' });
     for (const mood of weatherSelectOptions()) {
@@ -634,6 +663,8 @@ function editPostDialog(post) {
         el('label', { text: isNote ? t('edit.captionNote') : t('edit.caption') }),
         textarea,
       ));
+      if (quoteBlock) box.appendChild(quoteBlock);
+      box.appendChild(locationBlock);
       if (previewImg) {
         box.appendChild(el('div', { class: 'field' },
           el('label', { text: t('edit.preview') }),
@@ -696,6 +727,8 @@ function editPostDialog(post) {
         contextMemoryAt: memoryInput.value || '',
         contextSongId: musicSelect.value || '',
         weather: weatherSelectEl.value,
+        location: locationValue,
+        ...(quoteRemoved ? { quotedPostId: null } : {}),
       });
 
       box.appendChild(el('div', { class: 'field' },
@@ -730,7 +763,8 @@ function editPostDialog(post) {
       saveBtn.addEventListener('click', async () => {
         if (busy) return;
         const text = textarea.value;
-        if (isNote && !text.trim()) {
+        const keepsQuote = !!(post.quote && !quoteRemoved);
+        if (isNote && !text.trim() && !keepsQuote) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: t('err.noteEmpty') }));
           return;
         }
@@ -779,6 +813,8 @@ function editPostDialog(post) {
             payload.append('contextMemoryAt', meta.contextMemoryAt);
             payload.append('contextSongId', meta.contextSongId);
             payload.append('weather', meta.weather);
+            payload.append('location', meta.location ? JSON.stringify(meta.location) : '');
+            if (quoteRemoved) payload.append('quotedPostId', 'null');
             if (music && removingMusic) music.appendTo(payload, { remove: true });
             else if (music && sendMusic) music.appendTo(payload);
           } else if (hasCarousel) {
@@ -880,6 +916,13 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     'aria-label': t('repost.aria'), title: t('repost.aria'),
   }, icon('repost'));
   const shareBtn = el('button', { class: 'action-btn', type: 'button', 'aria-label': t('card.shareAria'), title: t('card.shareAria') }, icon('share'));
+  const canQuote = !post.author.deleted && !postHasVideo(post);
+  const quoteBtn = canQuote
+    ? el('button', {
+        class: 'action-btn quote-action-btn', type: 'button',
+        'aria-label': t('quote.action'), title: t('quote.action'),
+      }, icon('quote'))
+    : null;
 
   const paint = () => {
     likeBtn.classList.toggle('liked', liked);
@@ -936,6 +979,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
 
   commentBtn.addEventListener('click', () => navigate(`/p/${post.id}`));
   shareBtn.addEventListener('click', () => { sharePost(post); });
+  quoteBtn?.addEventListener('click', () => navigate(`/create?quote=${post.id}`));
   repostBtn.addEventListener('click', () => {
     repostSheet(post, (updated) => {
       reposted = !!updated.reposted;
@@ -1022,6 +1066,14 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     }
     if (updated.spoiler !== undefined) post.spoiler = updated.spoiler;
     if (updated.collaborators !== undefined) post.collaborators = updated.collaborators;
+    if (updated.quote !== undefined) {
+      post.quote = updated.quote;
+      paintQuote();
+    }
+    if (updated.location !== undefined) {
+      post.location = updated.location;
+      paintLocation();
+    }
     if (updated.weather !== undefined) {
       post.weather = updated.weather;
       paintWeather();
@@ -1046,7 +1098,14 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     }
     if (Array.isArray(updated.media)) post.media = updated.media;
     if (isNote) {
-      if (noteTextEl) noteTextEl.textContent = updated.caption;
+      if (noteTextEl) {
+        clear(noteTextEl);
+        noteTextEl.hidden = !updated.caption;
+        if (updated.caption) {
+          noteTextEl.appendChild(renderRichText(updated.caption, { previews: captionPreviews }));
+        }
+      }
+      if (noteLabelEl) noteLabelEl.hidden = !updated.caption;
     } else {
       if (!isCarousel && updated.image && mediaImg) {
         mediaImg.src = updated.image;
@@ -1266,11 +1325,27 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   }
 
   const captionPreviews = !post.previewDisabled && state.user?.linkPreviews !== false;
-  const noteTextEl = isNote ? el('p', { class: 'note-text' }, renderRichText(post.caption, { previews: captionPreviews })) : null;
+  const quoteSlot = el('div', { class: 'post-quote-slot' });
+  function paintQuote() {
+    clear(quoteSlot);
+    const node = quoteCard(post.quote);
+    if (node) quoteSlot.appendChild(node);
+    quoteSlot.style.display = node ? '' : 'none';
+  }
+  paintQuote();
+  const noteTextEl = isNote
+    ? el('p', { class: 'note-text', hidden: !post.caption }, post.caption
+        ? renderRichText(post.caption, { previews: captionPreviews })
+        : null)
+    : null;
+  const noteLabelEl = isNote
+    ? el('div', { class: 'note-label', hidden: !post.caption }, icon('pencil', 'sm'), t('note.label'))
+    : null;
   const note = isNote
     ? el('div', { class: 'post-note' },
-        el('div', { class: 'note-label' }, icon('pencil', 'sm'), t('note.label')),
+        noteLabelEl,
         noteTextEl,
+        quoteSlot,
       )
     : null;
   const noteNode = note && post.spoiler && post.spoiler.enabled
@@ -1295,7 +1370,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   }
   paintArticle();
 
-  const actions = el('div', { class: 'post-actions' }, likeBtn, commentBtn, repostBtn, shareBtn);
+  const actions = el('div', { class: 'post-actions' }, likeBtn, commentBtn, repostBtn, quoteBtn, shareBtn);
 
   const captionSlot = el('div', { class: 'caption-slot' });
   function paintCaption() {
@@ -1337,10 +1412,20 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   }
   paintWeather();
 
+  const locationSlot = el('span', { class: 'post-location-slot' });
+  function paintLocation() {
+    clear(locationSlot);
+    const chip = post.location ? locationChip(post.location) : null;
+    if (chip) locationSlot.appendChild(chip);
+    locationSlot.style.display = chip ? '' : 'none';
+  }
+  paintLocation();
+
   const dnaNode = postDnaPanel(post);
   const body = el('div', { class: 'post-body' },
-    el('div', { class: 'row wrap post-stats' }, likeCountBtn, repostCountEl, commentsOff, weatherSlot),
+    el('div', { class: 'row wrap post-stats' }, likeCountBtn, repostCountEl, commentsOff, weatherSlot, locationSlot),
     captionSlot,
+    isNote ? null : quoteSlot,
     contextNode,
     viewCommentsBtn,
     dnaNode,
@@ -1382,11 +1467,15 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
   return el('button', {
     class: `grid-item${isNote ? ' grid-note' : ''}${covered ? ' is-spoiled' : ''}`,
     type: 'button',
-    'aria-label': post.caption || t('card.open'),
+    'aria-label': post.caption || (post.quote ? t('quote.onlyLabel') : t('card.open')),
     onClick: onClick || (() => navigate(`/p/${post.id}`)),
   },
     isNote
-      ? el('span', { class: 'grid-note-text', text: post.caption })
+      ? (post.caption
+          ? el('span', { class: 'grid-note-text', text: post.caption })
+          : post.quote
+            ? el('span', { class: 'grid-quote-mark', 'aria-hidden': 'true' }, icon('quote', 'sm'))
+            : el('span', { class: 'grid-note-text', text: '' }))
       : applyCrop(el('img', { src: post.image, alt: '', loading: 'lazy', decoding: 'async' }), post.coverCrop),
     covered
       ? el('span', { class: 'grid-spoiler', 'aria-label': spoilerLabelText(post) }, icon('lock', 'sm'))

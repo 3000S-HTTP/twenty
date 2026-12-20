@@ -12,6 +12,7 @@ import {
 } from '../media.js';
 import { sha256Hex, resolveDuplicate } from '../media-tools.js';
 import { openReportDialog } from '../report-center.js';
+import { presenceDot, presenceBadge } from '../v10-ui.js';
 
 /** The direct-message reaction set. This is intentionally separate from post
  *  likes, and never includes the retired "smile". */
@@ -114,7 +115,8 @@ export async function renderMessages(mount, { id } = {}) {
       type: 'button',
       onClick: () => navigate(`/messages/${conv.id}`),
     },
-      archived ? archivedAvatar(48) : avatar(conv.other, 48),
+      archived ? archivedAvatar(48)
+        : el('span', { class: 'avatar-presence-wrap' }, avatar(conv.other, 48), presenceDot(conv.other.presence)),
       el('div', { class: 'who' },
         el('span', { class: 'name' },
           el('span', { class: 'name-row' },
@@ -944,6 +946,7 @@ export async function renderMessages(mount, { id } = {}) {
               mutedNote,
             ),
             el('span', { class: 'handle', text: `@${conv.other.username}` }),
+            presenceBadge(conv.other.presence),
           );
 
     const head = el('div', { class: 'chat-head' },

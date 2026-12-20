@@ -10,6 +10,7 @@
 import { el, icon, openModal } from './ui.js';
 import { api } from './api.js';
 import { t } from './i18n.js';
+import { locationField } from './v10-ui.js';
 
 const FENCE = /^```/;
 const HEADING = /^(#{1,4})\s+(.*)$/;
@@ -231,6 +232,13 @@ export function editArticleDialog(post) {
         placeholder: t('article.bodyPlaceholder'),
       });
       bodyInput.value = post.article ? post.article.body : '';
+      let locationValue = post.location
+        ? { label: String(post.location.label || ''), detail: String(post.location.detail || '') }
+        : null;
+      const locationBlock = el('div', { class: 'field location-edit-field' },
+        el('label', {}, icon('pin', 'sm'), ' ', t('location.label')),
+        locationField(locationValue, (value) => { locationValue = value; }).node,
+      );
       const errorBox = el('div');
       let busy = false;
 
@@ -246,6 +254,7 @@ export function editArticleDialog(post) {
         try {
           const { post: updated } = await api.editPost(post.id, {
             article: { title: titleInput.value.trim(), body: bodyInput.value },
+            location: locationValue,
           });
           resolve(updated);
           close();
@@ -272,6 +281,7 @@ export function editArticleDialog(post) {
           el('label', { text: t('article.bodyLabel') }),
           bodyInput,
         ),
+        locationBlock,
         errorBox,
         el('div', { class: 'row wrap mt' },
           saveBtn,

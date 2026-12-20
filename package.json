@@ -1,6 +1,6 @@
 {
   "name": "twenty",
-  "version": "1.0.0",
+  "version": "10.0.0",
   "private": true,
   "description": "twenty — a tiny pixel-art photo community. Share photos and notes, react, and chat. Cozy, simple, no clutter.",
   "type": "module",

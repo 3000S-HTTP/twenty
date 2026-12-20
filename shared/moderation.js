@@ -99,6 +99,7 @@ export const MODERATION_NOTIFICATION_TYPES = [
   'moderation_suspended',
   'appeal_new',
   'appeal_update',
+  'login_alert',
 ];
 export const MODERATION_TYPE_CATEGORY = {
   report_update: 'account',
@@ -108,6 +109,7 @@ export const MODERATION_TYPE_CATEGORY = {
   moderation_suspended: 'account',
   appeal_new: 'account',
   appeal_update: 'account',
+  login_alert: 'account',
 };
 
 /* Account/moderation notices are mandatory: they are delivered regardless of
@@ -120,5 +122,6 @@ export const MANDATORY_NOTIFICATION_TYPES = new Set([
   'moderation_suspended',
   'appeal_new',
   'appeal_update',
+  'login_alert',
 ]);
 export const isMandatoryNotificationType = (type) => MANDATORY_NOTIFICATION_TYPES.has(type);

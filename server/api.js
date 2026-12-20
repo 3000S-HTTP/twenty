@@ -52,6 +52,19 @@ import {
 } from './util.js';
 import { db, UPLOAD_DIR, now } from './db.js';
 import * as sse from './sse.js';
+import {
+  ONLINE_WINDOW_MS,
+  ACTIVITY_TOUCH_MS,
+  MAX_ID_CARD_TAGLINE,
+  sanitizeTagline,
+  randomPublicId,
+  sessionPublicId,
+  parseUserAgent,
+  cloudflareLocation,
+  loginAlertBody,
+  sanitizeLocationInput,
+  sanitizeGeoResult,
+} from '../shared/v10.js';
 
 const SESSION_COOKIE = 'pg_session';
 /* A long-lived, HttpOnly per-browser id groups the sessions that belong to one
@@ -87,9 +100,15 @@ function suspensionRouteAllowed(method, pathname) {
     || pathname === '/api/announcements'
     || pathname === '/api/notifications/read'
     || pathname === '/api/me/notification-categories'
+    || pathname === '/api/me/sessions'
+    || pathname === '/api/me/sessions/revoke-others'
   ) {
+    if (pathname === '/api/me/sessions' || pathname === '/api/me/sessions/revoke-others') {
+      return method === 'GET' || method === 'DELETE' || method === 'POST';
+    }
     return method === 'GET' || method === 'POST';
   }
+  if (/^\/api\/me\/sessions\/[A-Za-z0-9]+$/.test(pathname)) return method === 'DELETE' || method === 'POST';
   if (pathname === '/api/notifications') return method === 'GET';
   if (/^\/api\/notifications\/\d+\/(read|unread)$/.test(pathname)) return method === 'POST';
   return false;
@@ -234,6 +253,7 @@ function publicUser(row, viewerId) {
           ? true : !!Number(row.link_previews),
         mentionNotifications: row.mention_notifications === undefined || row.mention_notifications === null
           ? true : !!Number(row.mention_notifications),
+        ...presenceSettingsFor(row.id),
         // The stable creator identity (the Saber account) may pin Home posts.
         canPinHome: Number(row.is_creator) === 1,
         suspended: !!moderation.suspension,
@@ -483,6 +503,198 @@ function postIsRemoved(postId) {
   return !!row;
 }
 
+/* ------------------------------------------------------------------ */
+/* Version 10.0.0: presence, ID cards, quotes and locations         */
+/* ------------------------------------------------------------------ */
+
+function mutedEither(viewerId, targetId) {
+  if (!viewerId || !targetId || Number(viewerId) === Number(targetId)) return false;
+  return isMuted(viewerId, targetId) || isMuted(targetId, viewerId);
+}
+
+function presenceSettingsFor(userId) {
+  const row = db
+    .prepare('SELECT show_online, show_last_active, last_active_at FROM user_presence_settings WHERE user_id = ?')
+    .get(userId);
+  return {
+    showOnline: row ? !!Number(row.show_online) : true,
+    showLastActive: row ? !!Number(row.show_last_active) : true,
+    lastActiveAt: row && row.last_active_at !== null && row.last_active_at !== undefined
+      ? Number(row.last_active_at) : null,
+  };
+}
+
+/** Server-computed presence for one viewer. `online` is null when the owner
+ *  hides it; `lastActiveAt` is null when hidden. Mutes in either direction and
+ *  deleted/deactivated accounts always hide both. */
+function presenceViewFor(targetId, viewerId) {
+  const target = userRow(targetId);
+  const self = !!viewerId && Number(viewerId) === Number(targetId);
+  if (!target || target.deleted_at || target.deactivated_at) {
+    return { online: self ? false : null, lastActiveAt: null };
+  }
+  const settings = presenceSettingsFor(targetId);
+  const muted = !self && viewerId ? mutedEither(viewerId, targetId) : false;
+  const showOnline = !muted && settings.showOnline;
+  const showLastActive = !muted && settings.showLastActive;
+  const online = showOnline && settings.lastActiveAt !== null && now() - settings.lastActiveAt <= ONLINE_WINDOW_MS;
+  return {
+    online: showOnline ? online : null,
+    lastActiveAt: showLastActive ? settings.lastActiveAt : null,
+    ...(self ? { showOnline: settings.showOnline, showLastActive: settings.showLastActive } : {}),
+  };
+}
+
+/** Record the signed-in account's activity, throttled to one write per minute.
+ *  The raw activity clock is always kept so switching a privacy toggle back on
+ *  has an accurate last-active time; visibility is applied only when reading. */
+function touchPresence(userId, token) {
+  if (!userId) return;
+  const stamp = now();
+  const row = db.prepare('SELECT last_active_at FROM user_presence_settings WHERE user_id = ?').get(userId);
+  if (!row) {
+    db.prepare(
+      `INSERT OR IGNORE INTO user_presence_settings (user_id, show_online, show_last_active, last_active_at, updated_at)
+       VALUES (?, 1, 1, ?, 0)`,
+    ).run(userId, stamp);
+  } else if (!row.last_active_at || stamp - Number(row.last_active_at) >= ACTIVITY_TOUCH_MS) {
+    db.prepare('UPDATE user_presence_settings SET last_active_at = ? WHERE user_id = ?').run(stamp, userId);
+  }
+  if (token) {
+    db.prepare(
+      `UPDATE session_meta SET last_seen_at = ?
+        WHERE session_token = ? AND (last_seen_at = 0 OR last_seen_at <= ?)`,
+    ).run(stamp, token, stamp - ACTIVITY_TOUCH_MS);
+  }
+}
+
+function ensureIdCard(userId) {
+  let row = db.prepare('SELECT * FROM user_id_cards WHERE user_id = ?').get(userId);
+  if (row) return row;
+  const stamp = now();
+  for (let attempt = 0; attempt < 5 && !row; attempt += 1) {
+    db.prepare(
+      'INSERT OR IGNORE INTO user_id_cards (user_id, public_id, tagline, updated_at) VALUES (?, ?, ?, ?)',
+    ).run(userId, randomPublicId(), '', stamp);
+    row = db.prepare('SELECT * FROM user_id_cards WHERE user_id = ?').get(userId);
+  }
+  if (!row) throw new HttpError(500, 'Could not create the ID card.');
+  return row;
+}
+
+function idCardPayload(target, card, viewerId) {
+  return {
+    publicId: card.public_id,
+    displayName: target.deleted_at ? '' : target.display_name || target.username,
+    username: target.username,
+    avatar: target.deleted_at ? null : mediaUrl(target.avatar),
+    avatarCrop: target.deleted_at ? null : cropValue(target.avatar_crop),
+    createdAt: Number(target.created_at) || 0,
+    tagline: card.tagline || '',
+    isCreator: Number(target.is_creator) === 1,
+    role: roleFor(target),
+    profilePath: `/#/u/${encodeURIComponent(target.username)}`,
+    brand: '.twenty',
+    editable: !!viewerId && Number(viewerId) === Number(target.id),
+  };
+}
+
+function parseQuotedPostId(value) {
+  if (value === undefined || value === null || value === '' || value === 'null') return null;
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'That post cannot be quoted.');
+  return id;
+}
+
+/** A post may only be quoted while it is live and its author is available.
+ *  Mutes in either direction are treated like blocks and refuse the quote. */
+function validateQuotedPost(userId, quotedId) {
+  const row = db
+    .prepare(
+      `SELECT p.id, p.user_id, u.deleted_at, u.deactivated_at
+         FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?`,
+    )
+    .get(quotedId);
+  if (!row || row.deleted_at || row.deactivated_at || postIsRemoved(quotedId)) {
+    throw new HttpError(404, 'That post is unavailable to quote.');
+  }
+  if (mutedEither(userId, row.user_id)) {
+    throw new HttpError(404, 'That post is unavailable to quote.');
+  }
+  return row;
+}
+
+function parseLocationField(value) {
+  if (value === undefined) return { touched: false, location: null };
+  if (value === null) return { touched: true, location: null };
+  if (typeof value === 'string' && !value.trim()) return { touched: true, location: null };
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try { candidate = JSON.parse(candidate); } catch { throw new HttpError(400, 'Choose a valid place name.'); }
+  }
+  if (candidate === null || candidate === '') return { touched: true, location: null };
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    throw new HttpError(400, 'Choose a valid place name.');
+  }
+  const rawLabel = String(candidate.label ?? candidate.name ?? '').trim();
+  if (!rawLabel) return { touched: true, location: null };
+  const location = sanitizeLocationInput(candidate);
+  if (!location) throw new HttpError(400, 'Choose a valid place name.');
+  return { touched: true, location };
+}
+
+function savePostLocation(postId, location) {
+  db.prepare('DELETE FROM post_locations WHERE post_id = ?').run(postId);
+  if (!location) return;
+  db.prepare('INSERT INTO post_locations (post_id, label, detail, created_at) VALUES (?, ?, ?, ?)')
+    .run(postId, location.label, location.detail || '', now());
+}
+
+function quoteViewFromRow(row) {
+  if (!row.quote_json) return null;
+  let raw;
+  try { raw = JSON.parse(row.quote_json); } catch { return null; }
+  if (!raw || raw.quotedPostId === null || raw.quotedPostId === undefined) return null;
+  if (!Number(raw.available)) return { available: false, postId: Number(raw.quotedPostId) };
+  const article = raw.articleBody
+    ? { title: raw.articleTitle || '', body: raw.articleBody }
+    : null;
+  return {
+    available: true,
+    post: {
+      id: Number(raw.id),
+      caption: raw.caption || '',
+      image: mediaUrl(raw.image),
+      article,
+      weather: raw.weather || '',
+      createdAt: Number(raw.createdAt) || 0,
+      author: {
+        username: raw.username || '',
+        displayName: raw.displayName || raw.username || '',
+        avatar: mediaUrl(raw.avatar),
+        avatarCrop: cropValue(raw.avatarCrop),
+        isCreator: !!Number(raw.isCreator || 0),
+      },
+    },
+  };
+}
+
+const QUOTE_JSON_SQL = `(SELECT json_object(
+    'quotedPostId', pq.quoted_post_id,
+    'available', CASE WHEN qp.id IS NOT NULL AND qu.id IS NOT NULL
+      AND qu.deleted_at IS NULL AND qu.deactivated_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM post_removals prm2 WHERE prm2.post_id = qp.id AND prm2.restored_at IS NULL)
+      THEN 1 ELSE 0 END,
+    'id', qp.id, 'caption', qp.caption, 'image', qp.image,
+    'articleTitle', qp.article_title, 'articleBody', substr(qp.article_body, 1, 320),
+    'weather', qp.weather, 'createdAt', qp.created_at,
+    'username', qu.username, 'displayName', qu.display_name, 'avatar', qu.avatar,
+    'avatarCrop', qu.avatar_crop, 'isCreator', qu.is_creator)
+  FROM post_quotes pq
+  LEFT JOIN posts qp ON qp.id = pq.quoted_post_id
+  LEFT JOIN users qu ON qu.id = qp.user_id
+  WHERE pq.post_id = p.id) AS quote_json`;
+
 function postView(row, pinnedId = null) {
   const media = postMedia(row);
   // The cover is a presentation choice only. NULL means the first slide, so
@@ -525,6 +737,10 @@ function postView(row, pinnedId = null) {
     },
     context: postContext(row),
     collaborators: collaboratorsFrom(row),
+    location: row.location_label
+      ? { label: row.location_label, detail: row.location_detail || '' }
+      : null,
+    quote: quoteViewFromRow(row),
     pinnedHome: pinnedId !== null && Number(row.id) === Number(pinnedId),
     author: {
       id: row.user_id,
@@ -708,6 +924,8 @@ const POST_SELECT = `
     mu.audio AS music_audio, mu.cover AS music_cover, mu.duration AS music_duration,
     mu.clip_start AS music_clip_start, mu.clip_end AS music_clip_end,
     mu.source AS music_source, mu.is_primary AS music_is_primary, mu.song_id AS music_song_id,
+    pl.label AS location_label, pl.detail AS location_detail,
+    ${QUOTE_JSON_SQL},
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -729,6 +947,7 @@ const POST_SELECT = `
   LEFT JOIN post_contexts pcx ON pcx.post_id = p.id
   LEFT JOIN songs s ON s.id = pcx.song_id
   LEFT JOIN post_music mu ON mu.post_id = p.id
+  LEFT JOIN post_locations pl ON pl.post_id = p.id
 `;
 
 /* A repost joins the reshared post with the resharer so a feed/profile can
@@ -747,6 +966,8 @@ const REPOST_SELECT = `
     mu.audio AS music_audio, mu.cover AS music_cover, mu.duration AS music_duration,
     mu.clip_start AS music_clip_start, mu.clip_end AS music_clip_end,
     mu.source AS music_source, mu.is_primary AS music_is_primary, mu.song_id AS music_song_id,
+    pl.label AS location_label, pl.detail AS location_detail,
+    ${QUOTE_JSON_SQL},
     (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS like_count,
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
@@ -771,6 +992,7 @@ const REPOST_SELECT = `
   LEFT JOIN post_contexts pcx ON pcx.post_id = p.id
   LEFT JOIN songs s ON s.id = pcx.song_id
   LEFT JOIN post_music mu ON mu.post_id = p.id
+  LEFT JOIN post_locations pl ON pl.post_id = p.id
 `;
 
 const CONV_SELECT = `
@@ -954,6 +1176,7 @@ function conversationView(row, viewerId) {
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
       deleted: !!row.deleted_at,
+      presence: row.deleted_at ? { online: null, lastActiveAt: null } : presenceViewFor(row.other_id, viewerId),
     },
     lastMessage: row.last_body || row.last_kind
       ? { body: row.last_body || '', kind: row.last_kind || null, createdAt: row.last_at, mine: row.last_sender === viewerId }
@@ -1123,6 +1346,32 @@ function currentUser(req) {
   return { user, token };
 }
 
+/** Safe, coarse request metadata for login activity. The raw User-Agent is
+ *  parsed into browser/OS labels and discarded; location comes only from a
+ *  platform-provided `cf` object (Cloudflare), never from client headers. */
+function sessionRequestMeta(req) {
+  const ua = parseUserAgent(req && req.headers ? req.headers['user-agent'] : '');
+  const location = cloudflareLocation(req && req.cf ? req.cf : null);
+  return { ...ua, location };
+}
+
+/** Insert a self-addressed login alert directly. `notify()` ignores self
+ *  actions, and an unfamiliar-login notice must always reach the account. */
+function createLoginAlert(userId, meta, location) {
+  try {
+    const result = db
+      .prepare(
+        `INSERT INTO notifications (user_id, actor_id, type, body, created_at)
+         VALUES (?, ?, 'login_alert', ?, ?)`,
+      )
+      .run(userId, userId, loginAlertBody(meta, location), now());
+    const row = db.prepare(`${NOTIF_SELECT} WHERE n.id = ?`).get(Number(result.lastInsertRowid));
+    if (row) sse.sendTo(userId, 'notification', { notification: notificationView(row) });
+  } catch {
+    // A failed notice must never block an otherwise successful sign-in.
+  }
+}
+
 /** Append a Set-Cookie header without disturbing any already queued on the
  *  response (one request may set both the device and the session cookie). */
 function addCookie(res, value) {
@@ -1147,13 +1396,40 @@ function startSession(req, res, userId) {
   const token = randomToken(32);
   const existing = readDeviceId(req);
   const deviceId = existing || randomToken(16);
+  const stamp = now();
+  const meta = sessionRequestMeta(req);
+  // Compare against the account's previous sessions before inserting this one.
+  // First-ever sign-ins never alert; a known browser/OS or an existing device
+  // cookie does not alert; anything else gets an in-app security notice.
+  const prior = db
+    .prepare(
+      `SELECT sm.browser, sm.os, sm.device_label
+         FROM session_meta sm JOIN sessions s ON s.token = sm.session_token
+        WHERE s.user_id = ? ORDER BY sm.created_at DESC LIMIT 50`,
+    )
+    .all(userId);
   db.prepare('INSERT INTO sessions (token, user_id, device_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)').run(
     token,
     userId,
     deviceId,
-    now(),
-    now() + SESSION_TTL,
+    stamp,
+    stamp + SESSION_TTL,
   );
+  db.prepare(
+    `INSERT OR REPLACE INTO session_meta
+       (session_token, browser, os, device_label, login_location, last_seen_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(token, meta.browser, meta.os, meta.deviceLabel, meta.location, stamp, stamp);
+  db.prepare(
+    `INSERT OR IGNORE INTO user_presence_settings (user_id, show_online, show_last_active, last_active_at, updated_at)
+     VALUES (?, 1, 1, ?, 0)`,
+  ).run(userId, stamp);
+  db.prepare('UPDATE user_presence_settings SET last_active_at = ? WHERE user_id = ?').run(stamp, userId);
+  if (!existing && prior.length) {
+    const familiar = prior.some((row) =>
+      row.browser === meta.browser && row.os === meta.os && row.device_label === meta.deviceLabel);
+    if (!familiar) createLoginAlert(userId, meta, meta.location);
+  }
   // Send the session cookie first: the browser stores every Set-Cookie, and any
   // single-cookie reader still sees the session rather than the device id.
   addCookie(res, sessionCookie(token));
@@ -2677,7 +2953,11 @@ async function logout(req, res) {
 
 function me(_req, res, { user }) {
   if (!user) return json(res, 200, { user: null, realtime: true });
-  json(res, 200, { user: publicUser(user, user.id), realtime: true, releaseSeen: listReleaseSeen(user.id) });
+  json(res, 200, {
+    user: publicUser(user, user.id),
+    realtime: true,
+    releaseSeen: listReleaseSeen(user.id),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -2745,6 +3025,7 @@ async function switchAccount(req, res) {
   const target = userRow(session.user_id);
   if (!target || target.deleted_at) throw new HttpError(401, 'That account is no longer available.');
   addCookie(res, sessionCookie(session.token));
+  touchPresence(target.id, session.token);
   json(res, 200, { user: publicUser(target, target.id), releaseSeen: listReleaseSeen(target.id) });
 }
 
@@ -3376,12 +3657,16 @@ function getProfile(req, res, { user, params }) {
     .prepare('SELECT kind, item_id FROM profile_order WHERE user_id = ? ORDER BY position ASC')
     .all(target.id)
     .map((row) => `${row.kind}:${row.item_id}`);
+  const viewerMuted = viewer ? mutedEither(viewer, target.id) : false;
+  const card = ensureIdCard(target.id);
   json(res, 200, {
     user: {
       ...publicUser(target, viewer),
       relation: relationBetween(viewer, target.id),
       // Muting is a private relationship: only the signed-in viewer learns it.
       ...(viewer ? { muted: isMuted(viewer, target.id) } : {}),
+      presence: presenceViewFor(target.id, viewer),
+      idCard: { publicId: card.public_id, tagline: card.tagline || '' },
     },
     postCount: posts.length,
     friends: friendCount(target.id),
@@ -3392,6 +3677,179 @@ function getProfile(req, res, { user, params }) {
     favoriteCovers: favoriteCoversFor(target.id),
     order,
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Presence privacy                                                    */
+/* ------------------------------------------------------------------ */
+
+function getPresence(_req, res, { user }) {
+  const settings = presenceSettingsFor(user.id);
+  json(res, 200, {
+    presence: {
+      showOnline: settings.showOnline,
+      showLastActive: settings.showLastActive,
+      lastActiveAt: settings.lastActiveAt,
+    },
+  });
+}
+
+function savePresenceSettings(userId, body, base) {
+  const showOnline = typeof body.showOnline === 'boolean' ? body.showOnline : base.showOnline;
+  const showLastActive = typeof body.showLastActive === 'boolean' ? body.showLastActive : base.showLastActive;
+  const stamp = now();
+  const lastActive = base.lastActiveAt ?? stamp;
+  db.prepare(
+    `INSERT INTO user_presence_settings (user_id, show_online, show_last_active, last_active_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       show_online = excluded.show_online,
+       show_last_active = excluded.show_last_active,
+       last_active_at = COALESCE(user_presence_settings.last_active_at, excluded.last_active_at),
+       updated_at = excluded.updated_at`,
+  ).run(userId, showOnline ? 1 : 0, showLastActive ? 1 : 0, lastActive, stamp);
+  return presenceSettingsFor(userId);
+}
+
+async function setPresence(req, res, { user }) {
+  const body = await readJson(req);
+  const settings = savePresenceSettings(user.id, body, presenceSettingsFor(user.id));
+  json(res, 200, {
+    presence: {
+      showOnline: settings.showOnline,
+      showLastActive: settings.showLastActive,
+      lastActiveAt: settings.lastActiveAt,
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Digital ID card                                                     */
+/* ------------------------------------------------------------------ */
+
+function getIdCard(_req, res, { user, params }) {
+  const target = userByName(params.username);
+  if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
+  const card = ensureIdCard(target.id);
+  json(res, 200, { idCard: idCardPayload(target, card, user ? user.id : null) });
+}
+
+async function updateIdCard(req, res, { user }) {
+  const body = await readJson(req);
+  const card = ensureIdCard(user.id);
+  const tagline = body.tagline !== undefined ? sanitizeTagline(body.tagline) : (card.tagline || '');
+  db.prepare('UPDATE user_id_cards SET tagline = ?, updated_at = ? WHERE user_id = ?').run(tagline, now(), user.id);
+  const freshCard = db.prepare('SELECT * FROM user_id_cards WHERE user_id = ?').get(user.id);
+  const target = userRow(user.id);
+  json(res, 200, { idCard: idCardPayload(target, freshCard, user.id) });
+}
+
+function getOwnIdCard(_req, res, { user }) {
+  const card = ensureIdCard(user.id);
+  json(res, 200, { idCard: idCardPayload(user, card, user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Post location search                                                */
+/* ------------------------------------------------------------------ */
+
+async function searchLocations(_req, res, { user, url }) {
+  if (!user) throw new HttpError(401, 'Please sign in first.');
+  const query = String(url.searchParams.get('q') || '')
+    .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  if (query.length < 2) return json(res, 200, { query, results: [] });
+  const results = [];
+  try {
+    const endpoint = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=6&language=en&format=json`;
+    const response = await fetch(endpoint, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.ok) {
+      const data = await response.json();
+      const seen = new Set();
+      for (const item of Array.isArray(data.results) ? data.results : []) {
+        const safe = sanitizeGeoResult(item);
+        if (!safe) continue;
+        const key = `${safe.label.toLowerCase()}|${safe.detail.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push(safe);
+      }
+    }
+  } catch {
+    // Offline, rate-limited or malformed upstream: the composer falls back to
+    // manual place entry, so a failed search is simply an empty result list.
+  }
+  json(res, 200, { query, results: results.slice(0, 6) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Login activity and session management                               */
+/* ------------------------------------------------------------------ */
+
+async function listSessions(_req, res, { user, token }) {
+  const rows = db
+    .prepare(
+      `SELECT s.token, s.created_at, s.expires_at,
+              sm.browser, sm.os, sm.device_label, sm.login_location,
+              sm.last_seen_at, sm.created_at AS meta_created_at
+         FROM sessions s
+         LEFT JOIN session_meta sm ON sm.session_token = s.token
+        WHERE s.user_id = ?
+        ORDER BY COALESCE(sm.last_seen_at, s.created_at) DESC, s.created_at DESC
+        LIMIT 50`,
+    )
+    .all(user.id);
+  const stamp = now();
+  const sessions = [];
+  for (const row of rows) {
+    const id = await sessionPublicId(row.token);
+    if (!id) continue;
+    sessions.push({
+      id,
+      current: row.token === token,
+      browser: row.browser || 'Unknown',
+      os: row.os || 'Unknown',
+      deviceLabel: row.device_label || 'Unknown device',
+      location: row.login_location || '',
+      createdAt: Number(row.meta_created_at || row.created_at) || Number(row.created_at) || 0,
+      lastActiveAt: Number(row.last_seen_at || row.created_at) || Number(row.created_at) || 0,
+      expiresAt: Number(row.expires_at) || 0,
+      status: Number(row.expires_at) > stamp ? 'active' : 'expired',
+    });
+  }
+  json(res, 200, { sessions });
+}
+
+async function revokeSession(_req, res, { user, token, params }) {
+  const wanted = String(params.sessionId || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{16,64}$/.test(wanted)) throw new HttpError(404, 'That session was not found.');
+  const rows = db.prepare('SELECT token FROM sessions WHERE user_id = ?').all(user.id);
+  let match = null;
+  for (const row of rows) {
+    if ((await sessionPublicId(row.token)) === wanted) {
+      match = row.token;
+      break;
+    }
+  }
+  if (!match) throw new HttpError(404, 'That session was not found.');
+  if (match === token) throw new HttpError(400, 'Use Sign out to end the current session.');
+  db.prepare('DELETE FROM session_meta WHERE session_token = ?').run(match);
+  const result = db.prepare('DELETE FROM sessions WHERE token = ? AND user_id = ?').run(match, user.id);
+  json(res, 200, { ok: true, revoked: wanted, revokedCount: Number(result.changes) || 0 });
+}
+
+function revokeOtherSessions(_req, res, { user, token }) {
+  const rows = db.prepare('SELECT token FROM sessions WHERE user_id = ? AND token <> ?').all(user.id, token || '');
+  const deleteMeta = db.prepare('DELETE FROM session_meta WHERE session_token = ?');
+  for (const row of rows) deleteMeta.run(row.token);
+  const result = db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(user.id, token || '');
+  const revoked = Number(result.changes) || rows.length;
+  json(res, 200, { ok: true, revokedCount: revoked });
 }
 
 /* ------------------------------------------------------------------ */
@@ -4007,6 +4465,7 @@ const NOTIFICATION_TYPE_CATEGORY = {
   moderation_suspended: 'account',
   appeal_new: 'account',
   appeal_update: 'account',
+  login_alert: 'account',
 };
 
 function notificationCategoryFor(type) {
@@ -4725,6 +5184,10 @@ async function createPost(req, res, { user }) {
   let musicMeta = null;
   let musicAudioFile = null;
   let musicCoverFile = null;
+  let quotedPostId = null;
+  let quoteTouched = false;
+  let location = null;
+  let locationTouched = false;
 
   if (contentType.includes('application/json')) {
     // Text-only note: no image. A poll carries its own content, so a caption is
@@ -4748,7 +5211,18 @@ async function createPost(req, res, { user }) {
     }
     weather = sanitizeWeather(body.weather);
     musicMeta = normalizeMusicMeta(body.music);
-    if (!caption && !pollInput && !articleBody && !musicMeta) throw new HttpError(400, 'A note cannot be empty.');
+    if (body.quotedPostId !== undefined) {
+      quotedPostId = parseQuotedPostId(body.quotedPostId);
+      quoteTouched = true;
+    }
+    if (body.location !== undefined) {
+      const parsedLocation = parseLocationField(body.location);
+      locationTouched = parsedLocation.touched;
+      location = parsedLocation.location;
+    }
+    if (!caption && !pollInput && !articleBody && !musicMeta && !quotedPostId) {
+      throw new HttpError(400, 'A note cannot be empty.');
+    }
   } else if (contentType.includes('multipart/form-data')) {
     const raw = await readBody(req, 30 * 1024 * 1024);
     const parsed = parseMultipart(raw, contentType);
@@ -4820,13 +5294,26 @@ async function createPost(req, res, { user }) {
     musicMeta = musicMetaFromFields(parsed.fields);
     musicAudioFile = parsed.files.find((file) => file.name === 'musicAudio' && file.data && file.data.length) || null;
     musicCoverFile = parsed.files.find((file) => file.name === 'musicCover' && file.data && file.data.length) || null;
+    if (parsed.fields.quotedPostId !== undefined) {
+      quotedPostId = parseQuotedPostId(parsed.fields.quotedPostId);
+      quoteTouched = true;
+    }
+    if (parsed.fields.location !== undefined) {
+      const parsedLocation = parseLocationField(parsed.fields.location);
+      locationTouched = parsedLocation.touched;
+      location = parsedLocation.location;
+    }
     const reused = reuseMedia.some((value) => value && ownedMediaKey(user.id, value) && mediaKeyExists(value));
-    if (!files.length && !reused && !musicMeta) {
+    if (!files.length && !reused && !musicMeta && !quotedPostId) {
       throw new HttpError(400, 'Please choose an image.');
     }
   } else {
     throw new HttpError(400, 'Expected an upload.');
   }
+
+  // Validate the quote target before storing any upload bytes. The original
+  // must be live, its author available, and neither side muted.
+  if (quoteTouched && quotedPostId !== null) validateQuotedPost(user.id, quotedPostId);
 
   const keys = [];
   try {
@@ -4922,6 +5409,11 @@ async function createPost(req, res, { user }) {
     });
     savePostContext(id, contextStory, contextPlace, contextMemoryAt, contextSongId);
     if (musicResolved) savePostMusic(id, musicResolved.record);
+    if (quoteTouched && quotedPostId !== null) {
+      db.prepare('INSERT INTO post_quotes (post_id, quoted_post_id, created_at) VALUES (?, ?, ?)')
+        .run(id, quotedPostId, createdAt);
+    }
+    if (locationTouched && location) savePostLocation(id, location);
     inviteCollaborators(id, user, collaboratorNames);
   } catch (error) {
     if (id) {
@@ -4948,6 +5440,8 @@ function deletePost(req, res, { user, params }) {
   const media = db.prepare('SELECT image FROM post_media WHERE post_id = ?').all(id);
   const music = db.prepare('SELECT audio, cover FROM post_music WHERE post_id = ?').get(id);
   db.prepare('DELETE FROM polls WHERE post_id = ?').run(id);
+  db.prepare('DELETE FROM post_quotes WHERE post_id = ?').run(id);
+  db.prepare('DELETE FROM post_locations WHERE post_id = ?').run(id);
   db.prepare('DELETE FROM posts WHERE id = ?').run(id);
   pruneHashtags();
   clearHomePin(id);
@@ -5283,8 +5777,22 @@ async function updatePost(req, res, { user, params }) {
   let musicMeta = null;
   let musicAudioFile = null;
   let musicCoverFile = null;
+  let quoteTouched = false;
+  let quotedPostId = null;
+  let locationTouched = false;
+  let location = null;
 
   const applyPresentation = (fields) => {
+    if (fields.quotedPostId !== undefined) {
+      quotedPostId = parseQuotedPostId(fields.quotedPostId);
+      quoteTouched = true;
+      if (quotedPostId === id) throw new HttpError(400, 'A post cannot quote itself.');
+    }
+    if (fields.location !== undefined) {
+      const parsedLocation = parseLocationField(fields.location);
+      locationTouched = parsedLocation.touched;
+      location = parsedLocation.location;
+    }
     if (fields.weather !== undefined) weather = sanitizeWeather(fields.weather);
     if (fields.spoiler !== undefined || fields.spoilerLabel !== undefined || fields.spoilerLabelText !== undefined) {
       metaTouched = true;
@@ -5379,10 +5887,14 @@ async function updatePost(req, res, { user, params }) {
     }
   }
 
+  if (quoteTouched && quotedPostId !== null) validateQuotedPost(user.id, quotedPostId);
   const hasMusic = musicTouched
     ? !!musicMeta
     : !!db.prepare('SELECT 1 FROM post_music WHERE post_id = ?').get(id);
-  if (!image && !caption && !articleBody && !hasMusic) throw new HttpError(400, 'A note cannot be empty.');
+  const hasQuote = quoteTouched
+    ? quotedPostId !== null
+    : !!db.prepare('SELECT 1 FROM post_quotes WHERE post_id = ?').get(id);
+  if (!image && !caption && !articleBody && !hasMusic && !hasQuote) throw new HttpError(400, 'A note cannot be empty.');
 
   const media = db.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC').all(id);
   if (replaced && media.length > 1) {
@@ -5445,6 +5957,14 @@ async function updatePost(req, res, { user, params }) {
     savePostSpoiler(id, spoiler, spoilerLabel, spoilerText);
     savePostContext(id, contextStory, contextPlace, contextMemoryAt, contextSongId);
   }
+  if (quoteTouched) {
+    db.prepare('DELETE FROM post_quotes WHERE post_id = ?').run(id);
+    if (quotedPostId !== null) {
+      db.prepare('INSERT INTO post_quotes (post_id, quoted_post_id, created_at) VALUES (?, ?, ?)')
+        .run(id, quotedPostId, now());
+    }
+  }
+  if (locationTouched) savePostLocation(id, location);
   if (mediaSpoilerList) {
     db.prepare('DELETE FROM post_media_spoilers WHERE media_id IN (SELECT id FROM post_media WHERE post_id = ?)').run(id);
     const currentMedia = db.prepare('SELECT id FROM post_media WHERE post_id = ?').all(id);
@@ -7182,7 +7702,15 @@ async function setPrivacy(req, res, { user }) {
     user.id,
   );
   if (!typingIndicators) db.prepare('DELETE FROM typing WHERE user_id = ?').run(user.id);
-  json(res, 200, { user: publicUser(userRow(user.id), user.id) });
+  // Presence switches live in privacy settings too; an update may carry either
+  // or both independent controls, leaving anything omitted untouched.
+  if (typeof body.showOnline === 'boolean' || typeof body.showLastActive === 'boolean') {
+    savePresenceSettings(user.id, body, presenceSettingsFor(user.id));
+  }
+  json(res, 200, {
+    user: publicUser(userRow(user.id), user.id),
+    presence: presenceSettingsFor(user.id),
+  });
 }
 
 async function editMessage(req, res, { user, params }) {
@@ -7367,6 +7895,16 @@ const routes = [
   ['POST', /^\/api\/auth\/login$/, false, login],
   ['POST', /^\/api\/auth\/logout$/, false, logout],
   ['GET', /^\/api\/auth\/me$/, false, me],
+  ['GET', /^\/api\/me\/presence$/, true, getPresence],
+  ['PUT', /^\/api\/me\/presence$/, true, setPresence],
+  ['PATCH', /^\/api\/me\/presence$/, true, setPresence],
+  ['GET', /^\/api\/me\/id-card$/, true, getOwnIdCard],
+  ['PATCH', /^\/api\/me\/id-card$/, true, updateIdCard],
+  ['GET', /^\/api\/me\/sessions$/, true, listSessions],
+  ['DELETE', /^\/api\/me\/sessions\/revoke-others$/, true, revokeOtherSessions],
+  ['DELETE', /^\/api\/me\/sessions$/, true, revokeOtherSessions],
+  ['DELETE', /^\/api\/me\/sessions\/([A-Za-z0-9]+)$/, true, revokeSession],
+  ['GET', /^\/api\/locations\/search$/, true, searchLocations],
   ['GET', /^\/api\/accounts$/, false, listAccounts],
   ['POST', /^\/api\/accounts\/switch$/, false, switchAccount],
   ['POST', /^\/api\/accounts\/remove$/, false, removeAccount],
@@ -7391,6 +7929,7 @@ const routes = [
   ['DELETE', /^\/api\/users\/([^/]+)\/friend$/, true, removeFriend],
   ['DELETE', /^\/api\/friends\/(\d+)$/, true, removeFriendById],
   ['GET', /^\/api\/users\/([^/]+)\/friends$/, false, listFriends],
+  ['GET', /^\/api\/users\/([^/]+)\/id-card$/, false, getIdCard],
   ['GET', /^\/api\/users\/([^/]+)$/, false, getProfile],
   ['POST', /^\/api\/users\/([^/]+)\/mute$/, true, muteUser],
   ['DELETE', /^\/api\/users\/([^/]+)\/mute$/, true, unmuteUser],
@@ -7505,6 +8044,8 @@ const routes = [
 
 const PARAM_KEYS = {
   getProfile: ['username'],
+  getIdCard: ['username'],
+  revokeSession: ['sessionId'],
   addFriend: ['username'],
   removeFriend: ['username'],
   removeFriendById: ['id'],
@@ -7581,7 +8122,7 @@ export async function handleApi(req, res, url) {
   const pathname = url.pathname;
   if (!pathname.startsWith('/api/')) return false;
 
-  const { user } = currentUser(req);
+  const { user, token } = currentUser(req);
 
   // A deactivated account may only read its own state, reactivate, or log out.
   // Its sessions are cleared on deactivation; this also blocks any fresh login
@@ -7599,6 +8140,9 @@ export async function handleApi(req, res, url) {
     json(res, 403, { error: 'This account is suspended. You can still view your moderation history and submit an appeal.' });
     return true;
   }
+  // Authenticated activity feeds online status/last-active. Visibility is
+  // decided server-side when another viewer reads it, never by the client.
+  if (user && !moderation.suspension) touchPresence(user.id, token);
 
   // Server-Sent Events stream lives outside the normal request/response cycle.
   if (pathname === '/api/events' && req.method === 'GET') {
@@ -7647,7 +8191,7 @@ export async function handleApi(req, res, url) {
       params[key] = match[i + 1];
     });
     try {
-      await handler(req, res, { user, params, url });
+      await handler(req, res, { user, token, params, url });
     } catch (error) {
       if (error instanceof HttpError) {
         json(res, error.status, { error: error.message });

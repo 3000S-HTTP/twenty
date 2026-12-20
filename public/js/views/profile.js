@@ -12,6 +12,9 @@ import { applyCrop } from '../crop.js';
 import { openCropEditor, cropPayload } from '../imgedit.js';
 import { t, formatNumber } from '../i18n.js';
 import { openReportDialog } from '../report-center.js';
+import {
+  openIdCardDialog, presenceBadge, presenceDot,
+} from '../v10-ui.js';
 
 /* Songs may be up to 5 MB; the hosted backend splits larger clips into parts. */
 const MAX_AUDIO_BYTES = 5_000_000;
@@ -364,10 +367,15 @@ export async function renderProfile(mount, { username }) {
           ? el('span', { class: 'follows-you', text: t('friends.incoming') })
           : null,
       ),
+      presenceBadge(user.presence),
       statsRow,
     );
 
-    card.appendChild(el('div', { class: 'profile-head' }, avatar(user, 96), meta));
+    card.appendChild(el('div', { class: 'profile-head' },
+      el('span', { class: 'avatar-presence-wrap' }, avatar(user, 96), presenceDot(user.presence)),
+      meta,
+    ));
+
 
     if (user.bio) card.appendChild(el('p', { class: 'profile-bio', text: user.bio }));
 
@@ -439,6 +447,10 @@ export async function renderProfile(mount, { username }) {
       return btn;
     }
 
+    const idCardButton = () => el('button', {
+      class: 'btn btn-ghost', type: 'button',
+      onClick: () => openIdCardDialog(profile, { onUpdated: () => load() }),
+    }, icon('idcard', 'sm'), t('idcard.action'));
     const actions = el('div', { class: 'profile-actions' });
     if (user.isMe) {
       actions.append(
@@ -446,11 +458,13 @@ export async function renderProfile(mount, { username }) {
           icon('pencil', 'sm'), t('profile.edit')),
         el('button', { class: 'btn btn-ghost', type: 'button', onClick: () => navigate('/create') },
           icon('plus', 'sm'), t('profile.newPost')),
+        idCardButton(),
       );
     } else {
       actions.append(
         friendButton(user, { size: '', onChange: (result) => setFriends(result.friends) }),
         messageButton(user),
+        idCardButton(),
         profileMenu(),
       );
     }

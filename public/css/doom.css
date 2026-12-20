@@ -280,3 +280,45 @@
   .doom-energy-wave { display: none; }
   [data-theme='doom'] .doom-toggle-orbit .pixel-icon { transition: none; }
 }
+
+/* ---------- Version 10.0.0 surfaces -------------------------------------- */
+
+[data-theme='doom'] .presence-badge,
+[data-theme='doom'] .post-location-chip {
+  background: linear-gradient(130deg, var(--card-2), var(--card));
+  border-color: var(--doom-gold);
+  box-shadow: inset 0 1px 0 var(--doom-edge), 2px 2px 0 var(--shadow);
+  color: var(--ink);
+}
+[data-theme='doom'] .presence-badge.is-online { color: var(--accent); border-color: var(--accent); }
+[data-theme='doom'] .presence-dot.online { background: var(--accent); box-shadow: 0 0 0 1px var(--doom-gold), 0 0 5px #54d9a066; }
+[data-theme='doom'] .twenty-id-card {
+  background-color: var(--card);
+  background-image: repeating-linear-gradient(0deg, transparent 0 3px, var(--doom-brush) 3px 4px), linear-gradient(140deg, var(--card), var(--card-2));
+  border-color: var(--doom-gold);
+  box-shadow: inset 0 0 0 2px var(--doom-bar), 4px 4px 0 var(--shadow);
+}
+[data-theme='doom'] .idcard-top { border-bottom-color: var(--doom-gold); }
+[data-theme='doom'] .idcard-brand, [data-theme='doom'] .idcard-brand-small { color: var(--accent); text-shadow: 1px 1px 0 var(--shadow); }
+[data-theme='doom'] .idcard-main .avatar { border-color: var(--doom-gold); box-shadow: 0 0 0 2px var(--bg), 2px 2px 0 var(--shadow); }
+[data-theme='doom'] .idcard-tagline { border-inline-start-color: var(--doom-gold); background: var(--doom-input); }
+[data-theme='doom'] .idcard-meta, [data-theme='doom'] .idcard-foot { border-color: var(--doom-edge); }
+[data-theme='doom'] .idcard-public-id { color: var(--accent); }
+[data-theme='doom'] .quote-card {
+  background: linear-gradient(130deg, var(--card-2), var(--card));
+  border-color: var(--line); border-inline-start: 3px solid var(--doom-gold);
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+[data-theme='doom'] a.quote-card:hover { border-color: var(--accent); border-inline-start-color: var(--accent); background: var(--doom-unread); }
+[data-theme='doom'] .quote-card.quote-unavailable { border-style: dashed; border-inline-start-style: dashed; background: var(--doom-empty); }
+[data-theme='doom'] .composer-quote, [data-theme='doom'] .location-manual, [data-theme='doom'] .session-row { background: var(--doom-input); border-color: var(--line); }
+[data-theme='doom'] .composer-quote, [data-theme='doom'] .session-row.is-current { border-color: var(--doom-gold); }
+[data-theme='doom'] .location-result { background: var(--card); border-color: var(--line); }
+[data-theme='doom'] .location-result:hover { background: var(--doom-unread); border-color: var(--accent); }
+[data-theme='doom'] .session-row { box-shadow: inset 0 1px 0 var(--doom-edge); }
+[data-theme='doom'] .session-row.is-current { box-shadow: inset 3px 0 0 var(--doom-gold), inset 0 1px 0 var(--doom-edge); }
+[data-theme='doom'][dir='rtl'] .session-row.is-current { box-shadow: inset -3px 0 0 var(--doom-gold), inset 0 1px 0 var(--doom-edge); }
+[data-theme='doom'] .session-badge.is-current { background: var(--doom-gold); color: var(--bg); border-color: var(--doom-gold); }
+[data-theme='doom'] .session-badge.is-active { color: var(--accent); border-color: var(--accent); }
+[data-theme='doom'] .post-location-chip > .pixel-icon { color: var(--doom-gold); }
+[data-theme='doom'] .location-remove:hover { color: var(--danger); }

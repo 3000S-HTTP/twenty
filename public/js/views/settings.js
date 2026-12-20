@@ -1,6 +1,6 @@
-import { el, icon, clear, avatar, creatorBadge, toast, spinner, confirmDialog } from '../ui.js';
+import { el, icon, clear, avatar, creatorBadge, toast, spinner, confirmDialog, fullDate, timeAgo } from '../ui.js';
 import { state, emit, setUser, navigate } from '../store.js';
-import { t, getLang, setLang } from '../i18n.js';
+import { t, getLang, setLang, formatNumber } from '../i18n.js';
 import { api } from '../api.js';
 import { THEMES, getTheme, setTheme } from '../theme.js';
 import { doomModeControl } from '../doom.js';
@@ -282,6 +282,7 @@ export function renderSettings(mount) {
       linkPreviews: state.user.linkPreviews !== false,
       mentionNotifications: state.user.mentionNotifications !== false,
     };
+    const settingsUserId = state.user?.id;
     let privacyQueue = Promise.resolve();
     const privacyToggle = (key, titleKey, hintKey) => {
       const input = el('input', { type: 'checkbox', class: 'switch-input', id: `settings-${key}` });
@@ -291,7 +292,7 @@ export function renderSettings(mount) {
         input.disabled = true;
         try {
           const save = privacyQueue.then(async () => {
-            if (state.user?.id !== user.id) return;
+            if (state.user?.id !== settingsUserId) return;
             const { user: updated } = await api.setPrivacy({ ...privacy, [key]: next });
             if (state.user?.id === updated.id) setUser(updated);
             privacy[key] = next;
@@ -314,6 +315,52 @@ export function renderSettings(mount) {
         el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
       );
     };
+    /* Presence privacy: two independent switches, persisted on the server.
+       Turning one off only hides that signal; the other keeps working. */
+    const presence = {
+      showOnline: state.user.showOnline !== false,
+      showLastActive: state.user.showLastActive !== false,
+    };
+    let presenceQueue = Promise.resolve();
+    const presenceToggle = (key, titleKey, hintKey) => {
+      const inputId = `settings-${key}`;
+      const input = el('input', { type: 'checkbox', class: 'switch-input', id: inputId });
+      input.checked = presence[key];
+      input.addEventListener('change', async () => {
+        const next = input.checked;
+        input.disabled = true;
+        try {
+          const save = presenceQueue.then(async () => {
+            if (state.user?.id !== settingsUserId) return;
+            const { presence: updated } = await api.setPresence({ [key]: next });
+            presence[key] = key === 'showOnline' ? updated.showOnline !== false : updated.showLastActive !== false;
+            if (state.user?.id === settingsUserId) {
+              setUser({
+                ...state.user,
+                showOnline: updated.showOnline,
+                showLastActive: updated.showLastActive,
+                lastActiveAt: updated.lastActiveAt,
+              });
+            }
+          });
+          presenceQueue = save.catch(() => {});
+          await save;
+          toast(t('settings.presenceSaved'), 'success');
+        } catch (error) {
+          input.checked = !next;
+          toast(error.message, 'error');
+        } finally {
+          input.disabled = false;
+        }
+      });
+      return el('label', { class: 'switch-row', for: inputId },
+        el('span', { class: 'switch-copy' },
+          el('span', { class: 'switch-title', text: t(titleKey) }),
+          el('span', { class: 'hint', text: t(hintKey) }),
+        ),
+        el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+      );
+    };
     body.appendChild(card('lock', 'settings.privacy', [
       el('p', { class: 'hint', text: t('settings.privacyHint') }),
       el('div', { class: 'settings-row' },
@@ -326,7 +373,146 @@ export function renderSettings(mount) {
       privacyToggle('typingIndicators', 'settings.typingIndicators', 'settings.typingIndicatorsHint'),
       privacyToggle('linkPreviews', 'settings.linkPreviews', 'settings.linkPreviewsHint'),
       privacyToggle('mentionNotifications', 'settings.mentionNotifications', 'settings.mentionNotificationsHint'),
+      el('hr', { class: 'settings-divider' }),
+      el('p', { class: 'hint', text: t('settings.presenceHint') }),
+      presenceToggle('showOnline', 'settings.showOnline', 'settings.showOnlineHint'),
+      presenceToggle('showLastActive', 'settings.showLastActive', 'settings.showLastActiveHint'),
     ]));
+
+    /* ---- login activity and sessions ---- */
+    {
+      const sessionsSlot = el('div', { class: 'sessions-list' });
+      const refreshBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('activity', 'sm'), t('sessions.refresh'));
+      const revokeOthersBtn = el('button', { class: 'btn sm sessions-revoke-all', type: 'button', disabled: true },
+        icon('logout', 'sm'), t('sessions.logoutOthers'));
+      let sessions = [];
+      let loadingSessions = false;
+
+      const loadSessions = async () => {
+        if (loadingSessions) return;
+        loadingSessions = true;
+        clear(sessionsSlot);
+        sessionsSlot.appendChild(el('div', { class: 'sessions-loading' }, spinner(), el('span', { text: t('app.loading') })));
+        try {
+          const data = await api.sessions();
+          if (!body.isConnected) return;
+          sessions = Array.isArray(data.sessions) ? data.sessions : [];
+          paintSessions();
+        } catch (error) {
+          if (!body.isConnected) return;
+          sessions = [];
+          clear(sessionsSlot);
+          sessionsSlot.appendChild(el('p', { class: 'form-error', text: error.message || t('sessions.loadError') }));
+          revokeOthersBtn.disabled = true;
+        } finally {
+          loadingSessions = false;
+        }
+      };
+
+      const revokeOne = async (session) => {
+        const ok = await confirmDialog({
+          title: t('sessions.revokeTitle'),
+          message: t('sessions.revokeMessage', { device: session.deviceLabel }),
+          confirmLabel: t('sessions.revoke'),
+          cancelLabel: t('action.cancel'),
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api.revokeSession(session.id);
+          toast(t('sessions.revoked'), 'success');
+          await loadSessions();
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      };
+
+      const paintSessions = () => {
+        clear(sessionsSlot);
+        const others = sessions.filter((session) => !session.current);
+        revokeOthersBtn.disabled = !others.some((session) => session.status !== 'expired');
+        if (!sessions.length) {
+          sessionsSlot.appendChild(el('p', { class: 'muted', text: t('sessions.empty') }));
+          return;
+        }
+        for (const session of sessions) {
+          const row = el('div', {
+            class: `session-row${session.current ? ' is-current' : ''}${session.status === 'expired' ? ' is-expired' : ''}`,
+          });
+          const info = el('div', { class: 'session-info' },
+            el('div', { class: 'session-title-row' },
+              el('strong', { class: 'session-device', dir: 'auto', text: session.deviceLabel || t('sessions.unknownDevice') }),
+              session.current
+                ? el('span', { class: 'session-badge is-current', text: t('sessions.current') })
+                : null,
+              el('span', {
+                class: `session-badge is-${session.status === 'expired' ? 'expired' : 'active'}`,
+                text: t(session.status === 'expired' ? 'sessions.statusExpired' : 'sessions.statusActive'),
+              }),
+            ),
+            el('div', { class: 'session-meta' },
+              el('span', {}, icon('globe', 'sm'), ' ',
+                session.location ? session.location : t('sessions.locationUnavailable')),
+              el('span', {}, icon('activity', 'sm'), ' ',
+                t('sessions.lastActiveValue', { time: timeAgo(session.lastActiveAt) }),
+              ),
+            ),
+            el('div', { class: 'session-meta' },
+              el('span', {}, icon('check', 'sm'), ' ',
+                t('sessions.loginAt', { time: fullDate(session.createdAt) }),
+              ),
+              session.browser || session.os
+                ? el('span', { dir: 'ltr', text: [session.browser, session.os].filter(Boolean).join(' · ') })
+                : null,
+            ),
+          );
+          row.appendChild(info);
+          if (session.current) {
+            row.appendChild(el('span', { class: 'session-current-note muted', text: t('sessions.currentNote') }));
+          } else {
+            const revokeBtn = el('button', {
+              class: 'btn sm btn-ghost session-revoke-btn', type: 'button',
+              'aria-label': t('sessions.revokeAria', { device: session.deviceLabel || t('sessions.unknownDevice') }),
+            }, icon('logout', 'sm'), t('sessions.revoke'));
+            revokeBtn.addEventListener('click', () => revokeOne(session));
+            row.appendChild(revokeBtn);
+          }
+          sessionsSlot.appendChild(row);
+        }
+      };
+
+      refreshBtn.addEventListener('click', loadSessions);
+      revokeOthersBtn.addEventListener('click', async () => {
+        const others = sessions.filter((session) => !session.current && session.status !== 'expired');
+        if (!others.length) return;
+        const ok = await confirmDialog({
+          title: t('sessions.logoutOthersTitle'),
+          message: t('sessions.logoutOthersMessage', { count: formatNumber(others.length) }),
+          confirmLabel: t('sessions.logoutOthersConfirm'),
+          cancelLabel: t('action.cancel'),
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const result = await api.revokeOtherSessions();
+          toast(t('sessions.loggedOutOthers', { count: formatNumber(result.revokedCount || others.length) }), 'success');
+          await loadSessions();
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      });
+
+      body.appendChild(card('activity', 'sessions.title', [
+        el('p', { class: 'hint', text: t('sessions.hint') }),
+        el('div', { class: 'sessions-toolbar' },
+          refreshBtn,
+          el('span', { class: 'spacer' }),
+          revokeOthersBtn,
+        ),
+        sessionsSlot,
+      ]));
+      loadSessions();
+    }
 
     /* ---- notification categories ---- */
     {

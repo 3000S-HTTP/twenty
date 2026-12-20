@@ -63,6 +63,7 @@ function sentence(n) {
         : status === 'rejected' ? 'notif.appealRejected' : 'notif.appealUpdated';
       return t(key, { name, note: note ? t('notif.appealNote', { note }) : '' });
     }
+    case 'login_alert': return t('notif.loginAlert', { body: String(n.body || '') });
     default: return name;
   }
 }
@@ -75,6 +76,7 @@ const MODERATION_OPEN_TYPES = new Set([
 /** True when a notification points somewhere we can open. */
 function targetOf(n) {
   if (n.type === 'appeal_new') return '/creator?tab=appeals';
+  if (n.type === 'login_alert') return '/settings';
   if (MODERATION_OPEN_TYPES.has(n.type)) return '/settings';
   if (n.message && n.message.conversationId) return `/messages/${n.message.conversationId}`;
   if (n.post) return `/p/${n.post.id}`;
@@ -317,6 +319,13 @@ export async function renderNotifications(mount) {
         navigate('/creator?tab=appeals');
       }));
       actions.appendChild(review);
+    } else if (n.type === 'login_alert') {
+      const open = el('button', { class: 'btn sm', type: 'button' }, icon('activity', 'sm'), t('notif.openSessions'));
+      open.addEventListener('click', stop(() => {
+        markRead([n.id]);
+        navigate('/settings');
+      }));
+      actions.appendChild(open);
     } else if (MODERATION_OPEN_TYPES.has(n.type)) {
       const open = el('button', { class: 'btn sm', type: 'button' }, icon('shield', 'sm'), t('notif.openModeration'));
       open.addEventListener('click', stop(() => {
