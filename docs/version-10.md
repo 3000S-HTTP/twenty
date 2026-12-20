@@ -170,36 +170,38 @@ Node server (`http://localhost:3000`) with fresh test accounts, at desktop
 ## Deployment and rollback
 
 The production site is the Cloudflare Pages project `twenty-20` (`main`
-branch). The Custom Status removal was deployed as a static frontend and Pages
-Function update; no D1 migration, schema change, binding change or secret
-change was part of it. Production data was not modified.
+branch). Release 10.0.0 (the five features, Custom Status removal and icon-only
+quote presentation) was deployed as a static frontend and Pages Function update;
+no D1 migration, schema change, binding change or secret change was part of it.
+Production data was not modified.
 
 Deployment: `npx wrangler pages deploy public --project-name twenty-20 --branch
-main --commit-dirty=true` → `https://4384d434.twenty-20.pages.dev` (production
+main --commit-dirty=true` → `https://9b75b773.twenty-20.pages.dev` (production
 alias `https://twenty-20.pages.dev`).
 
 Production checks on both the deployment URL and the production alias:
 
-- `/` and `/api/health` returned 200; the page references `app.css?v=50` and
-  `app.js?v=50`.
+- `/` and `/api/health` returned 200; the page references `app.css?v=51` and
+  `app.js?v=51`.
 - Anonymous `GET` and `PUT /api/me/status` returned 404; `/api/auth/me` returned
   200 without a `status` field.
-- `GET /api/users/Saber` returned 200 with no `status` field and included
-  `presence` and `idCard`; `GET /api/users/Saber/id-card` returned 200 with only
-  public fields, no internal id or email.
-- `/api/me/id-card`, `/api/me/presence`, `/api/me/sessions` and
-  `/api/locations/search` returned 401 without a session.
+- `GET /api/users/Saber` returned 200 with no `status` field; the protected
+  `/api/me/id-card`, `/api/me/presence`, `/api/me/sessions` and
+  `/api/locations/search` endpoints returned 401 without a session.
 - Deployed bundles were inspected: `i18n.js` has the 29 Version 10 keys in each
   of en/fa/fr, with no stale duplicate keys or Custom Status strings;
   `whats-new.js` and `release-history.js` each define five Version 10 sections;
   `app.css`, `doom.css` and the client modules contain no Custom Status code.
+- The deployed quote UI was inspected: `app.css?v=51` contains `.quote-mark`,
+  `.grid-quote-mark` and the Christmas contrast override with no `.quote-label` or
+  `.quote-action-label` rules; `postcard.js` and `v10-ui.js` render the icon-only
+  action and quote mark without visible Quoting/Quoted post text.
 
 Read-only D1 aggregates before and after deployment and verification were
-identical (`changed_db: false` on every query): users 17, posts 68, messages 52,
-conversations 5, `user_statuses` 1 row with unchanged aggregate values,
-`post_quotes` 0, `post_locations` 0, `user_presence_settings` 2,
-`user_id_cards` 3, `session_meta` 0, and unchanged maximum post/message/user
-IDs. No migration was run remotely.
+identical (`changed_db: false` on every query): users 17, posts 70, messages 52,
+conversations 5, `user_statuses` 1 row, `post_quotes` 0, `post_locations` 1,
+`user_presence_settings` 3, `user_id_cards` 5, `session_meta` 0, and unchanged
+maximum IDs (post 107, message 74, user 26). No migration was run remotely.
 
 Rollback for the frontend is a redeploy of the previous known-good build. The
 additive Version 10 tables and the older `user_statuses` table should be left
