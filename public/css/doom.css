@@ -152,9 +152,43 @@
   border-color: var(--line); border-inline-start: 3px solid var(--doom-gold);
 }
 [data-theme='doom'] .song-cover { border-color: var(--doom-silver); }
-[data-theme='doom'] .song-play { background: var(--doom-emerald); color: var(--accent); border-color: var(--accent); }
-[data-theme='doom'] .song-play:hover { background: var(--accent); color: var(--accent-ink); }
-[data-theme='doom'] .song-progress-bar { box-shadow: 0 0 6px #54d9a055; }
+[data-theme='doom'] :is(.song-play, .music-play) {
+  background: var(--doom-emerald); color: var(--accent); border-color: var(--accent);
+}
+[data-theme='doom'] :is(.song-play, .music-play):hover { background: var(--accent); color: var(--accent-ink); }
+[data-theme='doom'] :is(.song-play, .music-play).is-error {
+  background: var(--doom-error); color: var(--danger); border-color: var(--danger);
+}
+[data-theme='doom'] :is(.song-play, .music-play).is-error:hover { background: var(--danger); color: var(--danger-ink); }
+[data-theme='doom'] .song-progress-bar,
+[data-theme='doom'] .music-progress-bar { box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 34%, transparent); }
+[data-theme='doom'] .music-player {
+  background: linear-gradient(115deg, var(--doom-music), var(--card-2) 65%);
+  border-color: var(--line);
+}
+[data-theme='doom'] .music-post .music-player {
+  background: linear-gradient(115deg, var(--doom-music), var(--card) 70%);
+  border-inline-start: 3px solid var(--doom-gold);
+  box-shadow: inset 0 1px 0 var(--doom-edge), 3px 3px 0 var(--shadow);
+}
+[data-theme='doom'] .music-art { border-color: var(--doom-silver); }
+[data-theme='doom'] .music-chip {
+  background: linear-gradient(130deg, var(--doom-music), var(--card-2));
+  border-color: var(--doom-gold);
+}
+[data-theme='doom'] .music-chip:is([data-state='playing'], [data-state='buffering']) {
+  border-color: var(--accent); background: linear-gradient(130deg, var(--doom-unread), var(--card-2));
+}
+[data-theme='doom'] .music-chip-play { background: var(--doom-emerald); color: var(--accent); }
+[data-theme='doom'] .music-chip-play:hover { background: var(--accent); color: var(--accent-ink); }
+[data-theme='doom'] .music-chip-play.is-error { background: var(--doom-error); color: var(--danger); }
+[data-theme='doom'] :is(.song-card, .music-player, .music-chip).is-error { border-color: var(--danger); }
+[data-theme='doom'] :is(.song-status, .music-status) {
+  background: var(--doom-error); color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+}
+[data-theme='doom'] :is(.song-eq, .music-eq) i { background: var(--accent); }
+[data-theme='doom'] .profile-music-label .pixel-icon { color: var(--doom-gold); }
 [data-theme='doom'] .mobile-nav { background: var(--doom-bar); border-top-color: var(--doom-gold); }
 [data-theme='doom'] .bubble-row.mine .msg {
   background: var(--doom-emerald); color: var(--ink); border-color: var(--accent);
@@ -163,6 +197,8 @@
 [data-theme='doom'] .bubble-row.mine .msg :is(a, .mention) { color: var(--accent-2); }
 [data-theme='doom'] .notif-item.unread { background: var(--doom-unread); border-inline-start-color: var(--accent); }
 [data-theme='doom'] :is(.empty-state, .profile-music-empty, .callout) { background-color: var(--doom-empty); border-color: var(--line); }
+[data-theme='doom'] .profile-music-empty { border-color: var(--doom-gold); border-style: dashed; }
+[data-theme='doom'] .profile-music-empty-icon { color: var(--doom-gold); background: var(--doom-input); border-color: var(--doom-gold); }
 [data-theme='doom'] .empty-state > .pixel-icon { color: var(--doom-gold); }
 [data-theme='doom'] .modal-overlay { background: var(--doom-overlay); }
 [data-theme='doom'] :is(.form-error, .toast.error) { background: var(--doom-error); color: var(--danger); border-color: var(--danger); }
@@ -215,7 +251,7 @@
 [data-theme='doom'] .conv-item.active { background-color: var(--doom-unread); }
 [data-theme='doom'] .repost-label { opacity: 1; }
 [data-theme='doom'] .song-cover { box-shadow: inset 0 0 0 2px var(--doom-edge); }
-[data-theme='doom'] .profile-music-head { border-bottom: 1px solid var(--doom-edge); padding-bottom: .35rem; }
+[data-theme='doom'] .profile-music-head { border-bottom: 1px solid var(--doom-gold); padding-bottom: .35rem; }
 [data-theme='doom'] .empty-state {
   background-image: url('../assets/doom/regalia.svg'); background-position: center 12px; background-size: 130px 18px; background-repeat: no-repeat;
 }

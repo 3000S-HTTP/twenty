@@ -15,6 +15,7 @@
 import { el, icon, openModal } from './ui.js';
 import { t, formatNumber } from './i18n.js';
 import { compressAudio, CompressionError } from './media.js';
+import { onRouteCleanup } from './store.js';
 
 export const MAX_CLIP_SECONDS = 45;
 export const MIN_CLIP_SECONDS = 30;
@@ -29,8 +30,390 @@ export function formatClock(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
+/* ------------------------------------------------------------------ */
+/* Shared single-track playback                                        */
+/* ------------------------------------------------------------------ */
+
 /** Only one track plays at a time across the whole app. */
 let currentAudio = null;
+
+/** Pause whichever track is active and release the shared playback slot. */
+export function stopPlayback() {
+  const audio = currentAudio;
+  currentAudio = null;
+  if (!audio) return;
+  try { audio.pause(); } catch { /* ignore */ }
+}
+
+/** Claim the single playback slot: any other track is paused first. */
+function claimPlayback(audio) {
+  if (currentAudio && currentAudio !== audio) {
+    try { currentAudio.pause(); } catch { /* ignore */ }
+  }
+  currentAudio = audio;
+}
+
+function positiveNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** The playable window of a track: `clipEnd` is an absolute source offset. */
+function clipWindow(music) {
+  const startAt = Math.max(0, Number(music && music.clipStart) || 0);
+  const rawEnd = music && music.clipEnd !== null && music.clipEnd !== undefined && music.clipEnd !== ''
+    ? Number(music.clipEnd) : null;
+  const endAt = rawEnd !== null && Number.isFinite(rawEnd) && rawEnd > startAt ? rawEnd : null;
+  return { startAt, endAt };
+}
+
+/** Seconds left in the window before metadata arrives. */
+function storedWindowLength(music, startAt, endAt) {
+  if (endAt !== null) return Math.max(0, endAt - startAt);
+  const stored = positiveNumber(music && music.duration);
+  return stored ? Math.max(0, stored - startAt) : 0;
+}
+
+/**
+ * One lazy <audio> controller shared by the profile song, Music Post players
+ * and image-post chips. It reports real media events only:
+ *   loading   – play requested, waiting for the first frame
+ *   buffering – stalled after playback started (`waiting`)
+ *   playing   – sound is advancing
+ *   paused    – stopped by the listener or by another track claiming playback
+ *   ended     – natural end, or a clip reached its end bound and rewound
+ *   error     – the media could not be loaded or played
+ * A frame loop runs only while sound is playing so the bar moves smoothly and
+ * a clip stops at its exact end; `timeupdate` remains the backstop for hidden
+ * tabs and reduced-motion browsers that skip frames.
+ */
+export function createTrackController({
+  url = '', startAt = 0, endAt = null, duration = 0, preload = 'none',
+  onState, onProgress, onError,
+} = {}) {
+  const start = Math.max(0, Number(startAt) || 0);
+  const rawEnd = endAt === null || endAt === undefined || endAt === '' ? null : Number(endAt);
+  const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : null;
+  const knownDuration = positiveNumber(duration);
+
+  let audio = null;
+  let state = 'idle';
+  let frame = 0;
+  let pendingSeek = null;
+  let pendingRatio = null;
+  let notifiedError = false;
+  let disposed = false;
+
+  const ready = () => !!audio && audio.readyState >= 1 && positiveNumber(audio.duration) > 0;
+
+  const totalSeconds = () => {
+    if (!ready()) return end !== null ? end - start : knownDuration;
+    const mediaDuration = positiveNumber(audio.duration);
+    if (end !== null) return Math.max(0, Math.min(end, mediaDuration) - start);
+    return Math.max(0, mediaDuration - start);
+  };
+
+  const emitProgress = () => {
+    if (!onProgress) return;
+    const total = totalSeconds();
+    if (!ready() || !Number.isFinite(audio.currentTime)) {
+      onProgress({ elapsed: 0, total, ratio: 0, ready: false });
+      return;
+    }
+    const span = Math.max(0.001, total);
+    const elapsed = clampNumber(audio.currentTime - start, 0, span);
+    const ratio = clampNumber(elapsed / span, 0, 1);
+    onProgress({ elapsed, total, ratio, ready: true });
+  };
+
+  const setState = (next) => {
+    if (next === state) return;
+    state = next;
+    if (onState) onState(state);
+  };
+
+  const stopFrame = () => {
+    if (!frame) return;
+    cancelAnimationFrame(frame);
+    frame = 0;
+  };
+
+  const applySeek = (seconds) => {
+    if (!audio) return;
+    if (!ready()) {
+      pendingSeek = seconds;
+      return;
+    }
+    const mediaDuration = positiveNumber(audio.duration);
+    const upper = end !== null ? Math.min(end, mediaDuration) : mediaDuration;
+    const target = clampNumber(seconds, start, Math.max(start, upper));
+    pendingSeek = null;
+    pendingRatio = null;
+    // Seeking to the exact media end is allowed; a paused end shows the full
+    // duration and the next play request rewinds to the window start.
+    try { audio.currentTime = clampNumber(target, 0, mediaDuration); } catch { /* ignore */ }
+    emitProgress();
+  };
+
+  const finish = () => {
+    stopFrame();
+    if (audio) {
+      try { audio.pause(); } catch { /* ignore */ }
+      if (ready()) {
+        try { audio.currentTime = start; } catch { /* ignore */ }
+      }
+    }
+    setState('ended');
+    emitProgress();
+  };
+
+  const frameStep = () => {
+    frame = 0;
+    if (!audio || state !== 'playing') return;
+    if (end !== null && audio.currentTime >= end - 0.015) {
+      finish();
+      return;
+    }
+    emitProgress();
+    frame = requestAnimationFrame(frameStep);
+  };
+
+  const startFrame = () => {
+    if (frame || typeof requestAnimationFrame !== 'function') return;
+    frame = requestAnimationFrame(frameStep);
+  };
+
+  const fail = (error) => {
+    if (state === 'error') return;
+    // A failed background metadata preload (profile song) surfaces as an inline
+    // error + retry control without firing a toast while the page is only being
+    // read. A failure during a real play/seek request notifies the host once.
+    const attempted = state === 'loading' || state === 'buffering' || state === 'playing';
+    stopFrame();
+    setState('error');
+    emitProgress();
+    if (attempted && !notifiedError) {
+      notifiedError = true;
+      if (onError) onError(error);
+    }
+  };
+
+  const ensureAudio = () => {
+    if (audio || disposed || !url) return audio;
+    audio = new Audio();
+    audio.preload = preload;
+    audio.src = url;
+
+    const live = () => !!audio && !disposed;
+
+    audio.addEventListener('loadstart', () => {
+      if (live()) notifiedError = false;
+    });
+    audio.addEventListener('loadedmetadata', () => {
+      if (!live()) return;
+      const mediaDuration = positiveNumber(audio.duration);
+      if (mediaDuration) {
+        if (pendingSeek !== null) {
+          const target = pendingSeek;
+          pendingSeek = null;
+          pendingRatio = null;
+          const upper = end !== null ? Math.min(end, mediaDuration) : mediaDuration;
+          try {
+            audio.currentTime = clampNumber(clampNumber(target, start, Math.max(start, upper)), 0, mediaDuration);
+          } catch { /* ignore */ }
+        } else if (pendingRatio !== null) {
+          const ratio = pendingRatio;
+          pendingRatio = null;
+          const span = Math.max(0, Math.min(end !== null ? end : mediaDuration, mediaDuration) - start);
+          try {
+            audio.currentTime = clampNumber(start + ratio * span, 0, mediaDuration);
+          } catch { /* ignore */ }
+        }
+      }
+      emitProgress();
+    });
+    audio.addEventListener('durationchange', () => {
+      if (live()) emitProgress();
+    });
+    audio.addEventListener('play', () => {
+      if (!live()) return;
+      claimPlayback(audio);
+      if (state === 'idle' || state === 'paused' || state === 'ended' || state === 'error') setState('loading');
+    });
+    audio.addEventListener('playing', () => {
+      if (!live()) return;
+      claimPlayback(audio);
+      setState('playing');
+      startFrame();
+      emitProgress();
+    });
+    audio.addEventListener('waiting', () => {
+      if (!live() || audio.paused) return;
+      if (state === 'playing') setState('buffering');
+    });
+    audio.addEventListener('pause', () => {
+      if (!live()) return;
+      stopFrame();
+      if (state === 'playing' || state === 'buffering' || state === 'loading') setState('paused');
+      emitProgress();
+    });
+    audio.addEventListener('ended', () => {
+      if (!live()) return;
+      stopFrame();
+      if (ready()) {
+        try { audio.currentTime = start; } catch { /* ignore */ }
+      }
+      setState('ended');
+      emitProgress();
+    });
+    audio.addEventListener('timeupdate', () => {
+      if (!live()) return;
+      if (!audio.paused && end !== null && audio.currentTime >= end - 0.015) {
+        finish();
+        return;
+      }
+      emitProgress();
+    });
+    audio.addEventListener('seeked', () => {
+      if (live()) emitProgress();
+    });
+    audio.addEventListener('error', () => {
+      if (live()) fail(audio.error);
+    });
+    return audio;
+  };
+
+  const startPlayback = () => {
+    if (disposed) return;
+    if (!url) {
+      if (state !== 'loading') setState('loading');
+      fail(new Error('missing audio'));
+      return;
+    }
+    const player = ensureAudio();
+    if (!player) return;
+    claimPlayback(player);
+    notifiedError = false;
+
+    const mediaDuration = ready() ? positiveNumber(player.duration) : 0;
+    const upper = end !== null ? (mediaDuration ? Math.min(end, mediaDuration) : end) : (mediaDuration || Infinity);
+    const outside = player.ended || player.currentTime < start - 0.05 || player.currentTime >= upper - 0.05;
+    if (outside) {
+      pendingRatio = null;
+      if (ready()) {
+        pendingSeek = null;
+        try { player.currentTime = clampNumber(start, 0, mediaDuration); } catch { /* ignore */ }
+      } else {
+        pendingSeek = start;
+      }
+    }
+    setState('loading');
+    let result;
+    try { result = player.play(); } catch (error) {
+      fail(error);
+      return;
+    }
+    if (result && typeof result.then === 'function') {
+      result.then(() => {
+        if (disposed) return;
+        if (state === 'loading') {
+          setState('playing');
+          startFrame();
+          emitProgress();
+        }
+      }).catch((error) => {
+        if (error && error.name === 'AbortError') return;
+        if (!disposed) fail(error);
+      });
+    }
+  };
+
+  const pausePlayback = () => {
+    if (!audio) return;
+    stopFrame();
+    try { audio.pause(); } catch { /* ignore */ }
+  };
+
+  const retry = () => {
+    if (!url) return;
+    const player = ensureAudio();
+    if (!player) return;
+    stopFrame();
+    pendingSeek = null;
+    pendingRatio = null;
+    notifiedError = false;
+    try { player.pause(); } catch { /* ignore */ }
+    setState('idle');
+    try { player.load(); } catch { /* ignore */ }
+    emitProgress();
+    startPlayback();
+  };
+
+  const toggle = () => {
+    if (disposed) return;
+    if (state === 'error') {
+      retry();
+      return;
+    }
+    const player = ensureAudio();
+    if (!player) {
+      if (state !== 'error') {
+        if (state !== 'loading') setState('loading');
+        fail(new Error('missing audio'));
+      }
+      return;
+    }
+    if (state === 'loading' || state === 'buffering' || state === 'playing') {
+      if (!player.paused) pausePlayback();
+      else startPlayback();
+      return;
+    }
+    if (player.paused || player.ended) startPlayback();
+    else pausePlayback();
+  };
+
+  const seekRatio = (ratio) => {
+    if (disposed || state === 'error' || !url) return;
+    const clamped = clampNumber(Number(ratio) || 0, 0, 1);
+    if (!audio || !ready()) {
+      const player = ensureAudio();
+      if (!player) return;
+      pendingRatio = clamped;
+      pendingSeek = null;
+      // Fetch just the metadata when the listener scrubs before ever playing.
+      if (player.paused && state !== 'loading' && state !== 'buffering' && player.preload !== 'metadata') {
+        player.preload = 'metadata';
+        try { player.load(); } catch { /* ignore */ }
+      }
+      return;
+    }
+    applySeek(start + clamped * totalSeconds());
+  };
+
+  const prepare = () => {
+    if (disposed || !url) return;
+    ensureAudio();
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    stopFrame();
+    if (!audio) return;
+    const node = audio;
+    audio = null;
+    try { node.pause(); } catch { /* ignore */ }
+    node.removeAttribute('src');
+    try { node.load(); } catch { /* ignore */ }
+    if (currentAudio === node) currentAudio = null;
+  };
+
+  return { prepare, toggle, seekRatio, dispose, pause: pausePlayback, state: () => state };
+}
 
 /** A safe audio mime for MediaRecorder, preferring mp4/m4a then webm/opus. */
 export function pickAudioMime() {
@@ -623,109 +1006,174 @@ export function buildMusicComposer({ ownSong = null, standalone = false, initial
 }
 
 /**
+ * Pointer scrubbing + keyboard seeking for a progress slider. `readProgress`
+ * returns the latest `{ elapsed, total }` in clip-relative seconds. The row is
+ * laid out left-to-right even in RTL UI, so clientX maps straight to a ratio.
+ */
+export function bindSeekControl(track, controller, readProgress) {
+  const seekFromPointer = (event) => {
+    const rect = track.getBoundingClientRect();
+    if (!rect.width) return;
+    controller.seekRatio((event.clientX - rect.left) / rect.width);
+  };
+  let pointerId = null;
+  track.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    pointerId = event.pointerId;
+    try { track.setPointerCapture(pointerId); } catch { /* ignore */ }
+    seekFromPointer(event);
+  });
+  track.addEventListener('pointermove', (event) => {
+    if (pointerId !== null && event.pointerId === pointerId) seekFromPointer(event);
+  });
+  const stopScrub = (event) => {
+    if (pointerId === null) return;
+    if (event && event.pointerId !== undefined && event.pointerId !== pointerId) return;
+    try { if (track.hasPointerCapture(pointerId)) track.releasePointerCapture(pointerId); } catch { /* ignore */ }
+    pointerId = null;
+  };
+  track.addEventListener('pointerup', stopScrub);
+  track.addEventListener('pointercancel', stopScrub);
+  track.addEventListener('lostpointercapture', () => { pointerId = null; });
+  track.addEventListener('click', seekFromPointer);
+  track.addEventListener('keydown', (event) => {
+    const progress = readProgress();
+    const total = progress.total;
+    let ratio = null;
+    const forward = event.key === 'ArrowRight' || event.key === 'ArrowUp';
+    const backward = event.key === 'ArrowLeft' || event.key === 'ArrowDown';
+    if ((forward || backward) && total > 0) {
+      ratio = (progress.elapsed + (forward ? 5 : -5)) / total;
+    } else if (event.key === 'Home') ratio = 0;
+    else if (event.key === 'End' && total > 0) ratio = 1;
+    if (ratio === null) return;
+    event.preventDefault();
+    controller.seekRatio(ratio);
+  });
+}
+
+/**
  * The compact player used on every Music Post and image-post clip. Honors the
  * stored clip window and never autoplays; only one player sounds at a time.
+ * Every time readout is clip-relative: the length of what the listener hears,
+ * even when the clip starts partway through the source file.
  */
 export function musicPlayer(music, { compact = false, onError } = {}) {
-  const startAt = Number(music.clipStart) || 0;
-  const endAt = music.clipEnd === null || music.clipEnd === undefined ? null : Number(music.clipEnd);
-  let audio = null;
+  const data = music || {};
+  const title = data.title || t('music.untitled');
+  const artist = data.artist || '';
+  const album = data.album || '';
+  const metaText = [artist, album].filter(Boolean).join(' · ');
+  const fullName = [title, artist].filter(Boolean).join(' — ');
+  const { startAt, endAt } = clipWindow(data);
+  const knownLength = storedWindowLength(data, startAt, endAt);
+
+  const art = el('div', { class: `music-art${compact ? ' compact' : ''}` },
+    data.cover
+      ? el('img', { src: data.cover, alt: '', loading: 'lazy', decoding: 'async' })
+      : el('span', { class: 'music-art-fallback' }, icon('music')),
+    el('span', { class: 'music-eq', 'aria-hidden': 'true' }, el('i'), el('i'), el('i'), el('i')),
+  );
 
   const bar = el('span', { class: 'music-progress-bar' });
+  const rail = el('span', { class: 'music-rail' }, bar);
   const track = el('span', {
     class: 'music-progress', role: 'slider', tabindex: '0',
     'aria-label': t('music.seek'), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0',
-  }, bar);
-  const elapsed = el('span', { class: 'music-time', text: formatClock(startAt) });
-  const total = el('span', { class: 'music-time', text: music.duration ? formatClock(endAt || (startAt + music.duration)) : '' });
+    'aria-valuetext': '0:00',
+  }, rail);
+  const elapsedEl = el('span', { class: 'music-time music-elapsed', text: '0:00' });
+  const totalEl = el('span', { class: 'music-time music-total', text: knownLength ? formatClock(knownLength) : '' });
+  const live = el('span', { class: 'sr-only', 'aria-live': 'polite' });
+  const status = el('div', { class: 'music-status', hidden: true },
+    icon('volumeOff', 'sm'), el('span', { class: 'music-status-text', text: t('music.playError') }));
 
-  const playBtn = el('button', { class: 'music-play', type: 'button', 'aria-label': t('music.play'), title: t('music.play') }, icon('play'));
+  const infoEl = el('div', { class: 'music-info' },
+    el('div', { class: 'music-heading' },
+      el('span', { class: 'music-title', dir: 'auto', title }, title),
+      (metaText || endAt !== null)
+        ? el('span', { class: 'music-meta' },
+            metaText ? el('span', { class: 'music-meta-text', dir: 'auto', title: [artist, album].filter(Boolean).join(' — ') }, metaText) : null,
+            endAt !== null ? el('span', { class: 'music-tag', text: t('music.clipBadge') }) : null)
+        : null,
+    ),
+  );
 
-  const setPlaying = (playing) => {
-    playBtn.classList.toggle('is-playing', playing);
-    playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
-    const label = t(playing ? 'music.pause' : 'music.play');
-    playBtn.setAttribute('aria-label', label);
+  const playBtn = el('button', {
+    class: 'music-play', type: 'button',
+    'aria-label': `${t('music.play')} — ${fullName}`, title: t('music.play'),
+  }, icon('play'));
+
+  const root = el('div', {
+    class: `music-player${compact ? ' compact' : ''}${data.isPrimary ? ' is-post' : ''}`,
+    role: 'group', 'aria-label': `${t('music.playerLabel')} — ${fullName}`, 'data-state': 'idle',
+  }, art, infoEl, playBtn,
+    el('div', { class: 'music-progress-row', dir: 'ltr' }, elapsedEl, track, totalEl),
+    status, live);
+
+  let progress = { elapsed: 0, total: knownLength, ratio: 0 };
+
+  const paintProgress = (next) => {
+    progress = {
+      elapsed: Number.isFinite(next.elapsed) ? next.elapsed : 0,
+      total: Number.isFinite(next.total) ? next.total : 0,
+      ratio: Number.isFinite(next.ratio) ? next.ratio : 0,
+    };
+    bar.style.width = `${(progress.ratio * 100).toFixed(2)}%`;
+    elapsedEl.textContent = formatClock(progress.elapsed);
+    if (progress.total > 0) totalEl.textContent = formatClock(progress.total);
+    track.setAttribute('aria-valuenow', String(Math.round(progress.ratio * 100)));
+    track.setAttribute('aria-valuetext', progress.total > 0
+      ? `${formatClock(progress.elapsed)} / ${formatClock(progress.total)}`
+      : formatClock(progress.elapsed));
+  };
+
+  const paintState = (state) => {
+    // `active` is the control's action: while loading or buffering the pressed
+    // button would pause the pending/ongoing request. `audible` adds the
+    // equalizer motion only when audio is actually advancing (or stalled while
+    // already playing); CSS keys off `data-state` for that.
+    const active = state === 'loading' || state === 'buffering' || state === 'playing';
+    const busy = state === 'loading' || state === 'buffering';
+    const failed = state === 'error';
+    root.dataset.state = state;
+    root.classList.toggle('is-playing', active);
+    root.classList.toggle('is-busy', busy);
+    root.classList.toggle('is-error', failed);
+    playBtn.classList.toggle('is-playing', active);
+    playBtn.classList.toggle('is-busy', busy);
+    playBtn.classList.toggle('is-error', failed);
+    playBtn.setAttribute('aria-busy', String(busy));
+    const label = failed ? t('music.retry') : (active ? t('music.pause') : t('music.play'));
     playBtn.title = label;
+    playBtn.setAttribute('aria-label', `${label} — ${fullName}`);
+    if (busy) playBtn.replaceChildren(el('span', { class: 'spinner sm', 'aria-hidden': 'true' }));
+    else playBtn.replaceChildren(icon(failed ? 'retry' : active ? 'pause' : 'play'));
+    status.hidden = !failed;
+    live.textContent = failed ? t('music.playError')
+      : state === 'loading' ? t('music.stateLoading')
+      : state === 'buffering' ? t('music.stateBuffering') : '';
   };
 
-  const ensureAudio = () => {
-    if (audio) return audio;
-    audio = new Audio(music.audio);
-    audio.preload = 'none';
-    audio.addEventListener('play', () => {
-      if (currentAudio && currentAudio !== audio) {
-        try { currentAudio.pause(); } catch { /* ignore */ }
-      }
-      currentAudio = audio;
-      setPlaying(true);
-      if (audio.currentTime < startAt) audio.currentTime = startAt;
-    });
-    audio.addEventListener('pause', () => setPlaying(false));
-    audio.addEventListener('ended', () => { setPlaying(false); bar.style.width = '0%'; void paintProgress(); });
-    audio.addEventListener('timeupdate', () => {
-      if (endAt !== null && audio.currentTime >= endAt) { audio.pause(); audio.currentTime = startAt; setPlaying(false); }
-      paintProgress();
-    });
-    audio.addEventListener('error', () => {
-      setPlaying(false);
-      onError ? onError() : undefined;
-    });
-    return audio;
-  };
-
-  const paintProgress = () => {
-    if (!audio || !audio.duration) return;
-    const span = endAt !== null ? Math.max(0.001, endAt - startAt) : Math.max(0.001, audio.duration - startAt);
-    const ratio = Math.min(1, Math.max(0, (audio.currentTime - startAt) / span));
-    bar.style.width = `${ratio * 100}%`;
-    elapsed.textContent = formatClock(Math.max(0, audio.currentTime - startAt));
-    track.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
-  };
-
-  playBtn.addEventListener('click', () => {
-    const player = ensureAudio();
-    if (player.paused) {
-      if (player.currentTime < startAt || (endAt !== null && player.currentTime >= endAt)) {
-        try { player.currentTime = startAt; } catch { /* ignore */ }
-      }
-      player.play().catch(() => { setPlaying(false); onError?.(); });
-    } else {
-      player.pause();
-    }
+  const controller = createTrackController({
+    url: data.audio || '',
+    startAt,
+    endAt,
+    duration: knownLength,
+    preload: 'none',
+    onState: paintState,
+    onProgress: paintProgress,
+    onError: () => { if (onError) onError(); },
   });
+  onRouteCleanup(() => controller.dispose());
 
-  track.addEventListener('click', (event) => {
-    if (!audio || !audio.duration) return;
-    const rect = track.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    const span = endAt !== null ? (endAt - startAt) : (audio.duration - startAt);
-    audio.currentTime = startAt + ratio * span;
-    paintProgress();
-  });
-  track.addEventListener('keydown', (event) => {
-    if (!audio || !audio.duration) return;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      audio.currentTime = Math.min(audio.duration, Math.max(startAt, audio.currentTime + (event.key === 'ArrowRight' ? 5 : -5)));
-      paintProgress();
-    }
-  });
+  paintProgress(progress);
+  paintState('idle');
 
-  const art = el('div', { class: `music-art${compact ? ' compact' : ''}` },
-    music.cover ? el('img', { src: music.cover, alt: '', loading: 'lazy', decoding: 'async' }) : icon('music'));
+  playBtn.addEventListener('click', () => controller.toggle());
+  bindSeekControl(track, controller, () => progress);
 
-  const title = music.title || t('music.untitled');
-  const artist = music.artist || '';
-
-  const info = el('div', { class: 'music-info' },
-    el('span', { class: 'music-title', text: title, title }),
-    artist ? el('span', { class: 'music-artist', text: artist, title: artist }) : null,
-    music.album ? el('span', { class: 'music-album', text: music.album, title: music.album }) : null,
-    el('div', { class: 'music-progress-row' }, elapsed, track, total));
-
-  return el('div', { class: `music-player${compact ? ' compact' : ''}${music.isPrimary ? ' is-post' : ''}` },
-    art, info, playBtn);
+  return root;
 }
 
 /**
@@ -733,70 +1181,63 @@ export function musicPlayer(music, { compact = false, onError } = {}) {
  * It exposes exactly two facts — the track title and the artist — plus a small
  * play/pause control, and shares the app-wide single-track guarantee with the
  * full player. Long titles and artists ellipsize; the complete text stays in
- * the chip's tooltip and the button's accessible name.
+ * the chip's tooltip and the button's accessible name. While the real audio
+ * loads or buffers the button shows the app's pixel loader, and a failed load
+ * turns it into a retry control.
  */
 export function musicHeaderChip(music, { onError } = {}) {
-  const startAt = Number(music.clipStart) || 0;
-  const endAt = music.clipEnd === null || music.clipEnd === undefined ? null : Number(music.clipEnd);
-  let audio = null;
-
-  const title = music.title || t('music.untitled');
-  const artist = music.artist || '';
+  const data = music || {};
+  const title = data.title || t('music.untitled');
+  const artist = data.artist || '';
   const full = [title, artist].filter(Boolean).join(' — ');
+  const { startAt, endAt } = clipWindow(data);
+  const knownLength = storedWindowLength(data, startAt, endAt);
 
   const playBtn = el('button', {
     class: 'music-chip-play', type: 'button',
     'aria-label': `${t('music.play')} — ${full}`, title: t('music.play'),
   }, icon('play', 'sm'));
+  const live = el('span', { class: 'sr-only', 'aria-live': 'polite' });
 
-  const setPlaying = (playing) => {
-    playBtn.replaceChildren(icon(playing ? 'pause' : 'play', 'sm'));
-    const label = t(playing ? 'music.pause' : 'music.play');
-    playBtn.title = label;
-    playBtn.setAttribute('aria-label', `${label} — ${full}`);
-    playBtn.classList.toggle('is-playing', playing);
-  };
-
-  const ensureAudio = () => {
-    if (audio) return audio;
-    audio = new Audio(music.audio);
-    audio.preload = 'none';
-    audio.addEventListener('play', () => {
-      if (currentAudio && currentAudio !== audio) {
-        try { currentAudio.pause(); } catch { /* ignore */ }
-      }
-      currentAudio = audio;
-      setPlaying(true);
-      if (audio.currentTime < startAt) audio.currentTime = startAt;
-    });
-    audio.addEventListener('pause', () => setPlaying(false));
-    audio.addEventListener('ended', () => setPlaying(false));
-    audio.addEventListener('timeupdate', () => {
-      if (endAt !== null && audio.currentTime >= endAt) { audio.pause(); audio.currentTime = startAt; setPlaying(false); }
-    });
-    audio.addEventListener('error', () => {
-      setPlaying(false);
-      onError ? onError() : undefined;
-    });
-    return audio;
-  };
-
-  playBtn.addEventListener('click', () => {
-    const player = ensureAudio();
-    if (player.paused) {
-      if (player.currentTime < startAt || (endAt !== null && player.currentTime >= endAt)) {
-        try { player.currentTime = startAt; } catch { /* ignore */ }
-      }
-      player.play().catch(() => { setPlaying(false); onError?.(); });
-    } else {
-      player.pause();
-    }
-  });
-
-  return el('span', { class: 'music-chip', title: full },
+  const chip = el('span', { class: 'music-chip', title: full, 'data-state': 'idle' },
     playBtn,
     el('span', { class: 'music-chip-text' },
       el('span', { class: 'music-chip-title', dir: 'auto', text: title }),
       artist ? el('span', { class: 'music-chip-sep', 'aria-hidden': 'true', text: '·' }) : null,
-      artist ? el('span', { class: 'music-chip-artist', dir: 'auto', text: artist }) : null));
+      artist ? el('span', { class: 'music-chip-artist', dir: 'auto', text: artist }) : null),
+    live);
+
+  const controller = createTrackController({
+    url: data.audio || '',
+    startAt,
+    endAt,
+    duration: knownLength,
+    preload: 'none',
+    onState: (state) => {
+      const active = state === 'loading' || state === 'buffering' || state === 'playing';
+      const busy = state === 'loading' || state === 'buffering';
+      const failed = state === 'error';
+      chip.dataset.state = state;
+      chip.classList.toggle('is-playing', active);
+      chip.classList.toggle('is-busy', busy);
+      chip.classList.toggle('is-error', failed);
+      playBtn.classList.toggle('is-playing', active);
+      playBtn.classList.toggle('is-busy', busy);
+      playBtn.classList.toggle('is-error', failed);
+      playBtn.setAttribute('aria-busy', String(busy));
+      const label = failed ? t('music.retry') : (active ? t('music.pause') : t('music.play'));
+      playBtn.title = label;
+      playBtn.setAttribute('aria-label', `${label} — ${full}`);
+      if (busy) playBtn.replaceChildren(el('span', { class: 'spinner sm', 'aria-hidden': 'true' }));
+      else playBtn.replaceChildren(icon(failed ? 'retry' : active ? 'pause' : 'play', 'sm'));
+      live.textContent = failed ? t('music.playError')
+        : state === 'loading' ? t('music.stateLoading')
+        : state === 'buffering' ? t('music.stateBuffering') : '';
+    },
+    onError: () => { if (onError) onError(); },
+  });
+  onRouteCleanup(() => controller.dispose());
+
+  playBtn.addEventListener('click', () => controller.toggle());
+  return chip;
 }

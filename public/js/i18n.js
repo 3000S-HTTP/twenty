@@ -451,6 +451,8 @@ const en = {
   'songs.oneOnly': 'A profile holds one song. Adding a new one replaces the current track.',
   'songs.replaceHint': 'Add a new track to replace your current song.',
   'songs.selected': 'Selected: {name}',
+  'songs.profileLabel': 'Profile song',
+  'songs.artistLabel': 'Artist (optional)',
 
   'whatsNew.title': "What's new",
   'whatsNew.lead': '.twenty just got a cozy upgrade:',
@@ -1728,6 +1730,7 @@ const fr = {
   'songs.oneOnly': "Un profil ne contient qu'une chanson. En ajouter une nouvelle remplace la piste actuelle.",
   'songs.replaceHint': 'Ajoutez une nouvelle piste pour remplacer votre chanson actuelle.',
   'songs.selected': 'Sélectionné : {name}',
+  'songs.profileLabel': 'Chanson du profil',
 
   'whatsNew.title': 'Nouveautés',
   'whatsNew.lead': '.twenty vient de recevoir une jolie mise à jour :',
@@ -6093,6 +6096,10 @@ Object.assign(en, {
   'music.publishHint': 'Your music post appears in Home and your profile Posts.',
   'music.posted': 'Music post shared.',
   'music.needTrack': 'Add a track before posting.',
+  'music.retry': 'Retry',
+  'music.clipBadge': 'Clip',
+  'music.stateLoading': 'Loading audio…',
+  'music.stateBuffering': 'Buffering…',
 });
 
 Object.assign(fa, {
@@ -6173,6 +6180,10 @@ Object.assign(fa, {
   'music.publishHint': 'پست موسیقی در خانه و بخش پست‌های پروفایلت نمایش داده می‌شود.',
   'music.posted': 'پست موسیقی به اشتراک گذاشته شد.',
   'music.needTrack': 'پیش از انتشار یک قطعه اضافه کن.',
+  'music.retry': 'تلاش دوباره',
+  'music.clipBadge': 'برش',
+  'music.stateLoading': 'در حال بارگذاری صدا…',
+  'music.stateBuffering': 'در حال دریافت صدا…',
 });
 
 Object.assign(fr, {
@@ -6253,6 +6264,10 @@ Object.assign(fr, {
   'music.publishHint': 'Votre post musical apparaît dans l’accueil et vos Posts de profil.',
   'music.posted': 'Post musical partagé.',
   'music.needTrack': 'Ajoutez une piste avant de publier.',
+  'music.retry': 'Réessayer',
+  'music.clipBadge': 'Extrait',
+  'music.stateLoading': 'Chargement de l’audio…',
+  'music.stateBuffering': 'Mise en mémoire tampon…',
 });
 
 /* ---- Release 10.0.0 translations ------------------------------------ */
@@ -6614,4 +6629,9 @@ Object.assign(fr, {
   'whatsNew.v10.locationTitle': 'Étiquettes de lieu',
   'whatsNew.v10.presenceTitle': 'Confidentialité de la présence',
   'whatsNew.v10.sessionsTitle': 'Activité de connexion et sessions',
+});
+
+/* Music player refresh translations */
+Object.assign(fa, {
+  'songs.profileLabel': 'آهنگ پروفایل',
 });
