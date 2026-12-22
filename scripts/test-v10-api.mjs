@@ -13,7 +13,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { stationPosition, stationTotalDuration } from '../shared/station.js';
+import {
+  stationPosition,
+  stationTotalDuration,
+  MAX_STATION_AUDIO_BYTES,
+  MAX_STATION_VIDEO_BYTES,
+  MAX_STATION_MEDIA_BYTES,
+  STATION_FULL_MESSAGE,
+} from '../shared/station.js';
 import { MAX_POST_VIDEO_BYTES } from '../shared/video.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -107,6 +114,90 @@ writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 
   fresh.close();
   checkDb.close();
   console.log('ok  migration 10.0.0.1: video + Station tables additive, idempotent, mirrored in schema.sql');
+}
+
+/* ------------------------------------------------------------------ */
+/* 10.0.0.2 migration: Station media library + mixed playlist          */
+/* ------------------------------------------------------------------ */
+{
+  const migration = readFileSync(join(ROOT, 'migrations', '20261230_station_media_music.sql'), 'utf8');
+  const checkDb = new DatabaseSync(join(work, 'migration-station-media-check.db'));
+  checkDb.exec('PRAGMA foreign_keys = ON;');
+  checkDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, caption TEXT);
+    CREATE TABLE station_videos (user_id INTEGER NOT NULL, post_id INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, post_id));
+    INSERT INTO users (id, username) VALUES (1, 'creator');
+    INSERT INTO posts (id, caption) VALUES (7, 'legacy video');
+    INSERT INTO station_videos (user_id, post_id, position) VALUES (1, 7, 2);
+  `);
+  checkDb.exec(migration);
+  checkDb.exec(migration);
+  const tables = checkDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  for (const name of ['station_media', 'station_playlist']) {
+    assert.ok(tables.includes(name), `10.0.0.2 migration creates ${name}`);
+  }
+  const indexes = checkDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  for (const name of ['idx_station_media_key', 'idx_station_playlist_post', 'idx_station_playlist_media', 'idx_station_playlist_order']) {
+    assert.ok(indexes.includes(name), `10.0.0.2 migration creates index ${name}`);
+  }
+  const seeded = checkDb.prepare('SELECT kind, source, post_id, media_id, position FROM station_playlist').all();
+  assert.equal(seeded.length, 1, 'existing station_videos selection is backfilled once');
+  assert.equal(seeded[0].source, 'post');
+  assert.equal(seeded[0].kind, 'video');
+  assert.equal(Number(seeded[0].post_id), 7);
+  assert.equal(seeded[0].media_id, null);
+  assert.equal(Number(seeded[0].position), 2);
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM station_videos').get().n, 1, 'legacy station_videos row is preserved');
+  assert.equal(checkDb.prepare('PRAGMA foreign_key_check').all().length, 0);
+  // CHECK constraints and unique indexes reject bad rows.
+  assert.throws(() => checkDb.exec(
+    "INSERT INTO station_media (user_id, kind, media_key, media_mime, created_at) VALUES (1, 'image', 'k1', 'image/png', 0)",
+  ), /CHECK/i, 'station_media.kind CHECK rejects unknown kinds');
+  assert.throws(() => checkDb.exec(
+    "INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position) VALUES (1, 'video', 'post', 7, NULL, 1)",
+  ), /UNIQUE/i, 'unique index rejects duplicate post playlist entries');
+  assert.throws(() => checkDb.exec(
+    "INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position) VALUES (1, 'video', 'post', NULL, NULL, 0)",
+  ), /CHECK/i, 'playlist CHECK requires exactly one target');
+  assert.throws(() => checkDb.exec(
+    "INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position) VALUES (1, 'audio', 'media', NULL, 999, 0)",
+  ), /FOREIGN KEY/i, 'playlist media_id references station_media');
+  checkDb.prepare("INSERT INTO station_media (id, user_id, kind, media_key, media_mime, created_at) VALUES (5, 1, 'audio', 'k2', 'audio/mpeg', 0)").run();
+  assert.throws(() => checkDb.exec(
+    "INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position) VALUES (1, 'audio', 'media', 7, 5, 0)",
+  ), /CHECK/i, 'playlist row cannot reference both a post and a media row');
+  checkDb.prepare("INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position) VALUES (1, 'audio', 'media', NULL, 5, 3)").run();
+  assert.throws(() => checkDb.exec(
+    "INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position) VALUES (1, 'audio', 'media', NULL, 5, 4)",
+  ), /UNIQUE/i, 'unique index rejects duplicate media playlist entries');
+  checkDb.close();
+  // A fresh schema.sql install carries the exact same tables and indexes.
+  const fresh = new DatabaseSync(join(work, 'schema-station-media-check.db'));
+  fresh.exec('PRAGMA foreign_keys = ON;');
+  fresh.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  const freshTables = fresh
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  const freshIndexes = fresh
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  for (const name of ['station_media', 'station_playlist']) {
+    assert.ok(freshTables.includes(name), `schema.sql creates ${name}`);
+  }
+  for (const name of ['idx_station_playlist_post', 'idx_station_playlist_media']) {
+    assert.ok(freshIndexes.includes(name), `schema.sql creates ${name}`);
+  }
+  fresh.close();
+  console.log('ok  migration 10.0.0.2: station_media + station_playlist additive, backfill, CHECK/unique constraints');
 }
 
 /* ------------------------------------------------------------------ */
@@ -245,7 +336,7 @@ class Client {
     const headers = { 'user-agent': this.ua, ...extraHeaders };
     if (this.cookies.size) headers.cookie = this.cookieHeader();
     let payload;
-    if (body instanceof FormData) payload = body;
+    if (body instanceof FormData || body instanceof Blob || body instanceof ArrayBuffer || ArrayBuffer.isView(body)) payload = body;
     else if (body !== undefined) {
       headers['content-type'] = 'application/json';
       payload = JSON.stringify(body);
@@ -300,6 +391,23 @@ const videoForm = ({
   if (video !== undefined && video !== null) {
     form.append('video', new Blob([video], { type }), filename);
   }
+  for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+  return form;
+};
+
+/** Build a multipart Station media upload. Give `video`, `audio`, or `file`
+ *  (+ `kind`); optional poster/cover and text fields. */
+const stationMediaForm = ({
+  video, audio, file, kind, filename = 'clip.mp4', type = 'video/mp4',
+  poster = false, cover = false, fields = {},
+} = {}) => {
+  const form = new FormData();
+  if (video) form.append('video', new Blob([video], { type }), filename);
+  if (audio) form.append('audio', new Blob([audio], { type }), filename);
+  if (file) form.append('file', new Blob([file], { type }), filename);
+  if (kind) form.append('kind', kind);
+  if (poster) form.append('poster', new Blob([POSTER_PNG], { type: 'image/png' }), 'poster.png');
+  if (cover) form.append('cover', new Blob([POSTER_PNG], { type: 'image/png' }), 'cover.png');
   for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
   return form;
 };
@@ -683,24 +791,22 @@ try {
         `video rejection: ${label} (got ${res.status} ${JSON.stringify(res.data)})`,
       );
     };
-    await reject('MOV container renamed .mp4', videoForm({ video: fixture('h264-aac.mov'), filename: 'clip.mp4' }), 400,
-      'MOV videos are not supported. Please upload an MP4 (H.264/AAC) or WEBM video.');
-    await reject('MOV filename', videoForm({ video: fixture('h264-aac.mov'), filename: 'clip.mov', type: 'video/quicktime' }), 400,
-      'MOV videos are not supported. Please upload an MP4 (H.264/AAC) or WEBM video.');
     await reject('Matroska container', videoForm({ video: fixture('vp9-opus.mkv'), filename: 'clip.mkv', type: 'video/x-matroska' }), 400,
-      'Matroska (.mkv) is not supported. Please upload an MP4 (H.264/AAC) or WEBM video.');
+      'Matroska (.mkv) is not supported. Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.');
     await reject('AVI container', videoForm({ video: fixture('h264-aac.avi'), filename: 'clip.avi', type: 'video/x-msvideo' }), 400,
-      'Please upload an MP4 (H.264/AAC) or WEBM video.');
+      'Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.');
     await reject('HEVC video codec', videoForm({ video: fixture('hevc.mp4'), filename: 'hevc.mp4' }), 400,
-      'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.');
+      'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.');
+    await reject('HEVC video codec inside MOV', videoForm({ video: fixture('hevc.mov'), filename: 'hevc.mov', type: 'video/quicktime' }), 400,
+      'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.');
     await reject('AV1 video codec', videoForm({ video: fixture('av1.mp4'), filename: 'av1.mp4' }), 400,
-      'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.');
+      'Unsupported video codec. Please use H.264 in MP4 or MOV, or VP8/VP9 in WEBM.');
     await reject('MPEG-4 Part 2 video codec', videoForm({ video: fixture('mpeg4.mp4'), filename: 'mpeg4.mp4' }), 400,
-      'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.');
+      'Unsupported video codec. Please use H.264 in MP4 or MOV, or VP8/VP9 in WEBM.');
     await reject('MP3 audio inside MP4', videoForm({ video: fixture('h264-mp3.mp4'), filename: 'mp3.mp4' }), 400,
-      'Unsupported audio codec. Please use AAC in MP4 or Opus/Vorbis in WEBM.');
+      'Unsupported audio codec. Please use AAC in MP4 or MOV, or Opus/Vorbis in WEBM.');
     await reject('random bytes', videoForm({ video: Buffer.from('this is definitely not a video container at all'), filename: 'junk.mp4' }), 400,
-      'Please upload an MP4 (H.264/AAC) or WEBM video.');
+      'Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.');
     await reject('empty video file', videoForm({ video: Buffer.alloc(0), filename: 'empty.mp4' }), 400,
       'Please choose a video file.');
     await reject('missing poster image', videoForm({ video: mp4Bytes, poster: false }), 400,
@@ -753,6 +859,27 @@ try {
     }));
     check(createdLive.status === 201 && Math.abs(createdLive.data.post.video.duration - 1.5) < 0.001, 'WebM without container duration uses the browser-reported duration');
     vidLive = { id: createdLive.data.post.id, url: createdLive.data.post.video.url, bytes: liveBytes, mime: 'video/webm' };
+
+    /* -- MOV (QuickTime) with H.264/AAC is accepted by content -- */
+    const movBytes = fixture('h264-aac.mov');
+    const createdMovRenamed = await creator.call('POST', '/api/posts', videoForm({
+      video: movBytes, filename: 'clip.mp4', caption: 'MOV renamed as mp4',
+    }));
+    check(createdMovRenamed.status === 201 && createdMovRenamed.data.post.video.mime === 'video/quicktime' && createdMovRenamed.data.post.video.url.endsWith('.mov'),
+      `MOV bytes renamed .mp4 are accepted by content and stored as QuickTime (got ${createdMovRenamed.status} ${JSON.stringify(createdMovRenamed.data)})`);
+    const movPost = createdMovRenamed.data.post;
+    const movServe = await serve(bob, movPost.video.url);
+    check(movServe.status === 200 && (movServe.headers.get('content-type') || '').startsWith('video/quicktime') && bytesEqual(movServe.body, movBytes),
+      'MOV video is served as video/quicktime with the exact bytes');
+    const movRange = await serve(bob, movPost.video.url, { range: 'bytes=0-31' });
+    check(movRange.status === 206 && bytesEqual(movRange.body, movBytes.subarray(0, 32)), 'MOV video supports byte ranges');
+    const delMov = await creator.call('DELETE', `/api/posts/${movPost.id}`);
+    check(delMov.status === 200 && (await serve(bob, movPost.video.url)).status === 404, 'MOV post can be deleted with its bytes');
+    const createdMov = await creator.call('POST', '/api/posts', videoForm({
+      video: movBytes, filename: 'clip.mov', type: 'video/quicktime', caption: 'MOV upload',
+    }));
+    check(createdMov.status === 201 && createdMov.data.post.video.mime === 'video/quicktime', 'MOV H.264/AAC upload with .mov filename is accepted');
+    await creator.call('DELETE', `/api/posts/${createdMov.data.post.id}`);
 
     /* -- Video payload appears in feed, single post and profile -- */
     const feedRes = await bob.call('GET', '/api/posts');
@@ -1005,9 +1132,362 @@ try {
     await creator.call('DELETE', `/api/posts/${tempVideoId}`);
     const noneView = await bob.call('GET', '/api/station');
     check(noneView.data.enabled === true && noneView.data.videos.length === 0 && noneView.data.totalDuration === 0 && noneView.data.startedAt === startedAt2, 'removing the last selected video leaves an empty enabled Station with the same start time');
+
+    /* ------------- Station media library + mixed playlist (10.0.0.2) ------------- */
+    {
+      const mp3Bytes = fixture('tone.mp3');
+      const m4aBytes = fixture('tone.m4a');
+      const movBytes = fixture('h264-aac.mov');
+
+      /* -- Auth: guest 401, non-creator 403, nothing stored -- */
+      const guestStationUpload = await new Client().call('POST', '/api/creator/station/media',
+        stationMediaForm({ audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg', fields: { title: 'Guest' } }));
+      check(guestStationUpload.status === 401, 'guest cannot upload Station media');
+      const guestStationDelete = await new Client().call('DELETE', '/api/creator/station/media/1');
+      check(guestStationDelete.status === 401, 'guest cannot delete Station media');
+      const bobStationUpload = await bob.call('POST', '/api/creator/station/media',
+        stationMediaForm({ video: movBytes, filename: 'station.mov', type: 'video/quicktime', fields: { title: 'Bob video' } }));
+      check(bobStationUpload.status === 403 && bobStationUpload.data.error === 'Only the creator can add Station media.', 'non-creator Station upload is refused with 403');
+      const viewerStationUpload = await viewer2.call('POST', '/api/creator/station/media',
+        stationMediaForm({ audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg', fields: { title: 'Viewer' } }));
+      check(viewerStationUpload.status === 403, 'every non-creator account is refused Station uploads');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n === 0, 'refused Station uploads store no station_media rows');
+
+      /* -- Upload a MOV video: no post, own URL, served QuickTime -- */
+      const postsBefore = inspect.prepare('SELECT COUNT(*) AS n FROM posts').get().n;
+      const movUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        video: movBytes, filename: 'station.mov', type: 'video/quicktime', poster: true,
+        fields: { title: '#stationonlytag', duration: '2', width: '160', height: '120' },
+      }));
+      check(movUpload.status === 201, `creator can upload a Station MOV video (got ${movUpload.status} ${JSON.stringify(movUpload.data)})`);
+      const mediaMov = movUpload.data.media;
+      check(mediaMov.kind === 'video' && mediaMov.source === 'media' && mediaMov.mime === 'video/quicktime' && mediaMov.size === movBytes.length,
+        'Station MOV stores kind, source, QuickTime mime and exact size');
+      check(mediaMov.url.startsWith('/img/stationvideo_') && mediaMov.url.endsWith('.mov') && mediaMov.poster.startsWith('/img/stationposter_'),
+        'Station video and poster use dedicated prefixes');
+      check(mediaMov.title === '#stationonlytag' && mediaMov.duration > 0 && mediaMov.duration <= 3, 'Station video stores title and duration');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM posts').get().n === postsBefore, 'Station upload creates no post');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_videos').get().n === 0, 'Station upload creates no legacy station_videos row');
+      const stationAfterMov = movUpload.data.station;
+      check(stationAfterMov.media.some((m) => m.id === mediaMov.id && m.inPlaylist === true), 'uploaded Station video is listed in the library and auto-added to the playlist');
+      check(stationAfterMov.items.some((item) => item.key === `media:${mediaMov.id}` && item.kind === 'video' && item.source === 'media'), 'uploaded Station video appears in the mixed playlist');
+      check(stationAfterMov.usedBytes === mediaMov.size + POSTER_PNG.length, 'usedBytes sums media and poster bytes');
+      check(stationAfterMov.maxBytes === MAX_STATION_MEDIA_BYTES && stationAfterMov.remainingBytes === MAX_STATION_MEDIA_BYTES - stationAfterMov.usedBytes,
+        'creator Station payload reports the 100 MB cap and remaining space');
+      const feedAfterStation = await bob.call('GET', '/api/posts');
+      check(!feedAfterStation.data.posts.some((post) => post.caption === '#stationonlytag' || (post.video && post.video.url === mediaMov.url)),
+        'Station video never appears in the feed');
+      const hashtagAfterStation = await bob.call('GET', '/api/posts?hashtag=stationonlytag');
+      check(hashtagAfterStation.status === 200 && hashtagAfterStation.data.posts.length === 0, 'Station video never appears in hashtag feeds');
+      const hashtagPage = await bob.call('GET', '/api/hashtags/stationonlytag');
+      check(hashtagPage.status === 404, 'Station video creates no hashtag');
+      const profileAfterStation = await bob.call('GET', '/api/users/v10creator');
+      check(!(profileAfterStation.data.posts || []).some((post) => post.video && post.video.url === mediaMov.url), 'Station video never appears in the profile posts');
+      const movMediaFull = await serve(bob, mediaMov.url);
+      check(movMediaFull.status === 200 && (movMediaFull.headers.get('content-type') || '').startsWith('video/quicktime') && bytesEqual(movMediaFull.body, movBytes),
+        'Station MOV video is served as video/quicktime with the exact bytes');
+      const movMediaRange = await serve(bob, mediaMov.url, { range: 'bytes=0-31' });
+      check(movMediaRange.status === 206 && bytesEqual(movMediaRange.body, movBytes.subarray(0, 32)), 'Station MOV video supports byte ranges');
+      const movPoster = await serve(bob, mediaMov.poster);
+      check(movPoster.status === 200 && bytesEqual(movPoster.body, POSTER_PNG), 'Station poster is served');
+
+      /* -- Video uploaded to the library only (addToPlaylist=false) -- */
+      const looseUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        video: mp4Bytes, filename: 'loose.mp4', fields: { title: 'Library only', addToPlaylist: 'false' },
+      }));
+      check(looseUpload.status === 201 && looseUpload.data.media.kind === 'video' && looseUpload.data.media.mime === 'video/mp4' && looseUpload.data.media.poster === null,
+        'Station MP4 uploads without a poster');
+      const looseId = looseUpload.data.media.id;
+      check(looseUpload.data.station.media.some((m) => m.id === looseId && m.inPlaylist === false) && !looseUpload.data.station.items.some((item) => item.mediaId === looseId),
+        'addToPlaylist=false keeps the upload in the library but out of the playlist');
+
+      /* -- Audio uploads: cover, fields, generic file+kind, sniffed mimes -- */
+      const mp3Upload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg', cover: true,
+        fields: { title: 'Tone One', artist: 'Saber', duration: '2' },
+      }));
+      check(mp3Upload.status === 201, `creator can upload a Station audio track (got ${mp3Upload.status} ${JSON.stringify(mp3Upload.data)})`);
+      const mediaMp3 = mp3Upload.data.media;
+      check(mediaMp3.kind === 'audio' && mediaMp3.mime === 'audio/mpeg' && mediaMp3.size === mp3Bytes.length && mediaMp3.duration === 2,
+        'Station audio stores kind, mime, size and duration');
+      check(mediaMp3.title === 'Tone One' && mediaMp3.artist === 'Saber' && mediaMp3.url.startsWith('/img/stationaudio_') && mediaMp3.url.endsWith('.mp3') && mediaMp3.poster.startsWith('/img/stationcover_'),
+        'Station audio stores title, artist, audio key and cover key');
+      check(mp3Upload.data.station.items.some((item) => item.key === `media:${mediaMp3.id}` && item.kind === 'audio' && item.title === 'Tone One' && item.artist === 'Saber'),
+        'uploaded audio appears in the mixed playlist with title and artist');
+      const audioFull = await serve(bob, mediaMp3.url);
+      check(audioFull.status === 200 && (audioFull.headers.get('content-type') || '').startsWith('audio/mpeg') && bytesEqual(audioFull.body, mp3Bytes),
+        'Station audio is served as audio/mpeg with the exact bytes');
+      const audioCover = await serve(bob, mediaMp3.poster);
+      check(audioCover.status === 200 && bytesEqual(audioCover.body, POSTER_PNG), 'Station audio cover is served');
+      const m4aUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        file: m4aBytes, kind: 'audio', filename: 'tone.m4a', type: 'audio/mp4',
+        fields: { title: 'Tone Two', addToPlaylist: 'false' },
+      }));
+      check(m4aUpload.status === 201 && m4aUpload.data.media.kind === 'audio' && m4aUpload.data.media.mime === 'audio/mp4' && m4aUpload.data.media.url.endsWith('.m4a') && m4aUpload.data.media.poster === null,
+        'generic file + kind=audio accepts M4A and sniffs audio/mp4');
+      const oggUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        audio: fixture('tone.ogg'), filename: 'tone.ogg', type: 'audio/ogg', fields: { title: 'Tone OGG', addToPlaylist: 'false' },
+      }));
+      check(oggUpload.status === 201 && oggUpload.data.media.mime === 'audio/ogg', 'OGG audio is sniffed as audio/ogg');
+      const wavUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        audio: fixture('tone.wav'), filename: 'tone.wav', type: 'audio/wav', fields: { title: 'Tone WAV', addToPlaylist: 'false' },
+      }));
+      check(wavUpload.status === 201 && wavUpload.data.media.mime === 'audio/wav', 'WAV audio is sniffed as audio/wav');
+      const webmAudioUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        audio: fixture('tone.webm'), filename: 'tone.webm', type: 'audio/webm', fields: { title: 'Tone WEBM', addToPlaylist: 'false' },
+      }));
+      check(webmAudioUpload.status === 201 && webmAudioUpload.data.media.mime === 'audio/webm', 'WEBM audio is sniffed as audio/webm');
+      const aacUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        audio: fixture('tone.aac'), filename: 'tone.aac', type: 'audio/aac', fields: { title: 'Tone AAC', addToPlaylist: 'false' },
+      }));
+      check(aacUpload.status === 201 && aacUpload.data.media.mime === 'audio/aac', 'AAC audio is sniffed as audio/aac');
+
+      /* -- Rejections: limits, types, HEVC MOV, titles -- */
+      const rowsBeforeReject = inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n;
+      const rejectUpload = async (label, form, status, message) => {
+        const res = await creator.call('POST', '/api/creator/station/media', form);
+        check(res.status === status && res.data && res.data.error === message,
+          `Station upload rejection: ${label} (got ${res.status} ${JSON.stringify(res.data)})`);
+      };
+      await rejectUpload('audio without title', stationMediaForm({ audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg' }), 400, 'Give your track a name.');
+      await rejectUpload('audio with non-audio bytes', stationMediaForm({ audio: Buffer.from('this is definitely not audio data'), filename: 'fake.mp3', type: 'audio/mpeg', fields: { title: 'Fake' } }), 400,
+        'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
+      await rejectUpload('audio over 5 MB', stationMediaForm({ audio: Buffer.concat([mp3Bytes, Buffer.alloc(MAX_STATION_AUDIO_BYTES)]), filename: 'big.mp3', type: 'audio/mpeg', fields: { title: 'Big audio' } }), 413,
+        'That audio track is too large. Please pick one under 5 MB.');
+      await rejectUpload('video over 15 MB', stationMediaForm({ video: Buffer.concat([mp4Bytes, Buffer.alloc(MAX_STATION_VIDEO_BYTES)]), filename: 'big.mp4' }), 413,
+        'That video is too large. Please choose a file under 15 MB.');
+      await rejectUpload('HEVC MOV', stationMediaForm({ video: fixture('hevc.mov'), filename: 'hevc.mov', type: 'video/quicktime', fields: { title: 'HEVC' } }), 400,
+        'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.');
+      const bothForm = stationMediaForm({ video: mp4Bytes, filename: 'clip.mp4', fields: { title: 'Both' } });
+      bothForm.append('audio', new Blob([mp3Bytes], { type: 'audio/mpeg' }), 'tone.mp3');
+      await rejectUpload('video and audio together', bothForm, 400, 'Upload one video or one audio track at a time.');
+      await rejectUpload('generic file without kind', stationMediaForm({ file: m4aBytes, filename: 'tone.m4a', type: 'audio/mp4', fields: { title: 'No kind' } }), 400,
+        'Choose whether to upload a video or an audio track.');
+      await rejectUpload('no file at all', stationMediaForm({ fields: { title: 'Empty' } }), 400, 'Please choose a video or audio file.');
+      const jsonUpload = await creator.call('POST', '/api/creator/station/media', { title: 'JSON' });
+      check(jsonUpload.status === 400 && jsonUpload.data.error === 'Expected an upload.', 'Station upload requires multipart form data');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n === rowsBeforeReject, 'rejected Station uploads store no station_media rows');
+
+      /* -- 100 MB Station cap -- */
+      const beforeCap = await creator.call('GET', '/api/creator/station');
+      const fillerBytes = Math.max(0, MAX_STATION_MEDIA_BYTES - beforeCap.data.usedBytes - 100);
+      const filler = inspect.prepare(
+        `INSERT INTO station_media (user_id, kind, media_key, media_mime, media_size, duration, width, height, image_key, image_size, title, artist, created_at)
+         VALUES (?, 'video', 'synthetic-cap-filler.mp4', 'video/mp4', ?, 1, 160, 120, NULL, 0, 'Cap filler', '', ?)`,
+      ).run(creatorUser.id, fillerBytes, Date.now());
+      const fillerId = Number(filler.lastInsertRowid);
+      const capView = await creator.call('GET', '/api/creator/station');
+      check(capView.data.usedBytes === MAX_STATION_MEDIA_BYTES - 100 && capView.data.remainingBytes === 100, 'usedBytes and remainingBytes reflect the 100 MB cap');
+      const capReject = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg', fields: { title: 'Over cap' },
+      }));
+      check(capReject.status === 413 && capReject.data.error === STATION_FULL_MESSAGE, 'upload above the 100 MB Station cap is refused with a clear message');
+      check(inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Over cap'").get().n === 0, 'cap-refused upload stores no station_media row');
+      inspect.prepare('DELETE FROM station_media WHERE id = ?').run(fillerId);
+
+      /* -- Mixed ordered playlist: posts + Station uploads -- */
+      const mixed = await creator.call('PUT', '/api/creator/station', {
+        items: [
+          `media:${mediaMp3.id}`,
+          { source: 'post', id: vidMp4.id },
+          { mediaId: mediaMov.id },
+          `post:${vidWebm.id}`,
+        ],
+      });
+      check(mixed.status === 200, `creator can save a mixed playlist (got ${mixed.status} ${JSON.stringify(mixed.data)})`);
+      check(JSON.stringify(mixed.data.items.map((item) => item.key)) === JSON.stringify([
+        `media:${mediaMp3.id}`, `post:${vidMp4.id}`, `media:${mediaMov.id}`, `post:${vidWebm.id}`,
+      ]), 'mixed playlist keeps the requested order across audio, post video and Station video');
+      check(JSON.stringify(mixed.data.items.map((item) => item.kind)) === JSON.stringify(['audio', 'video', 'video', 'video']), 'mixed playlist reports each item kind');
+      check(JSON.stringify(mixed.data.selectedPostIds) === JSON.stringify([vidMp4.id, vidWebm.id])
+        && JSON.stringify(mixed.data.selectedMediaIds) === JSON.stringify([mediaMp3.id, mediaMov.id]),
+        'selectedPostIds and selectedMediaIds split the mixed playlist');
+      check(mixed.data.startedAt === startedAt2, 'saving a mixed playlist does not reset startedAt');
+      const mirrorRows = inspect.prepare('SELECT post_id, position FROM station_videos WHERE user_id = ? ORDER BY position ASC').all(creatorUser.id);
+      check(mirrorRows.length === 2 && Number(mirrorRows[0].post_id) === vidMp4.id && Number(mirrorRows[0].position) === 1
+        && Number(mirrorRows[1].post_id) === vidWebm.id && Number(mirrorRows[1].position) === 3,
+        'legacy station_videos mirrors only post entries with playlist positions');
+      const playlistRows = inspect.prepare('SELECT source, post_id, media_id, position FROM station_playlist WHERE user_id = ? ORDER BY position ASC').all(creatorUser.id);
+      check(playlistRows.length === 4 && playlistRows.every((row, i) => Number(row.position) === i), 'station_playlist stores four ordered rows');
+      const mixedView = await bob.call('GET', '/api/station');
+      check(JSON.stringify(mixedView.data.items.map((item) => item.key)) === JSON.stringify(mixed.data.items.map((item) => item.key)), 'viewer receives the same mixed playlist order');
+      check(JSON.stringify(mixedView.data.videos.map((video) => video.id)) === JSON.stringify([vidMp4.id, vidWebm.id]), 'legacy videos list keeps post videos only');
+      const expectedTotal = 2 + 2.008 + mediaMov.duration + 2;
+      check(Math.abs(mixedView.data.totalDuration - expectedTotal) < 0.05, 'totalDuration sums post and Station media durations');
+      const firstAudio = mixedView.data.items[0];
+      check(firstAudio.source === 'media' && firstAudio.kind === 'audio' && firstAudio.mediaId === mediaMp3.id && firstAudio.title === 'Tone One'
+        && firstAudio.artist === 'Saber' && firstAudio.caption === 'Tone One' && firstAudio.url === mediaMp3.url && firstAudio.poster === mediaMp3.poster
+        && firstAudio.position === 0 && firstAudio.duration === 2, 'viewer audio item carries title, artist, url, cover and duration');
+      const postVideoItem = mixedView.data.items[1];
+      check(postVideoItem.source === 'post' && postVideoItem.kind === 'video' && postVideoItem.postId === vidMp4.id && postVideoItem.id === vidMp4.id
+        && postVideoItem.key === `post:${vidMp4.id}` && postVideoItem.url === vidMp4.url && postVideoItem.poster === vidMp4.poster && postVideoItem.position === 1,
+        'viewer post item carries legacy video url, poster and caption');
+
+      /* -- Invalid mixed playlist refs are rejected without changes -- */
+      const badItemsList = await creator.call('PUT', '/api/creator/station', { items: 'nope' });
+      check(badItemsList.status === 400 && badItemsList.data.error === 'Station items must be a list.', 'items must be a list');
+      const badMediaRef = await creator.call('PUT', '/api/creator/station', { items: [{ source: 'media', id: 999999 }] });
+      check(badMediaRef.status === 400 && badMediaRef.data.error === 'That item is not available for the Station.', 'unknown Station media id is rejected');
+      const badRefText = await creator.call('PUT', '/api/creator/station', { items: ['media:not-a-number'] });
+      check(badRefText.status === 400 && badRefText.data.error === 'That item is not available for the Station.', 'malformed item reference is rejected');
+      const textOnlyPost2 = await creator.call('POST', '/api/posts', { caption: 'Not a Station video' });
+      const textOnlyPost2Id = textOnlyPost2.data.post.id;
+      const badPostRef = await creator.call('PUT', '/api/creator/station', { items: [{ source: 'post', id: textOnlyPost2Id }] });
+      check(badPostRef.status === 400 && badPostRef.data.error === 'That video is not available for the Station.', 'post without video is rejected in a mixed playlist');
+      await creator.call('DELETE', `/api/posts/${textOnlyPost2Id}`);
+      const afterBadRefs = await creator.call('GET', '/api/creator/station');
+      check(JSON.stringify(afterBadRefs.data.items.map((item) => item.key)) === JSON.stringify(mixed.data.items.map((item) => item.key)), 'failed mixed playlist updates change nothing');
+
+      /* -- Duplicates, playlist alias and removal keep both tables in sync -- */
+      const dedupeMixed = await creator.call('PUT', '/api/creator/station', {
+        playlist: [`media:${mediaMp3.id}`, `media:${mediaMp3.id}`, `post:${vidMp4.id}`, `post:${vidMp4.id}`],
+      });
+      check(dedupeMixed.status === 200 && dedupeMixed.data.items.length === 2
+        && JSON.stringify(dedupeMixed.data.selectedMediaIds) === JSON.stringify([mediaMp3.id])
+        && JSON.stringify(dedupeMixed.data.selectedPostIds) === JSON.stringify([vidMp4.id]),
+        'playlist alias accepts mixed refs and ignores duplicates');
+      const removePost = await creator.call('PUT', '/api/creator/station', {
+        items: [`media:${mediaMp3.id}`, `media:${mediaMov.id}`, `post:${vidWebm.id}`],
+      });
+      check(removePost.status === 200 && removePost.data.selectedPostIds.length === 1 && removePost.data.selectedPostIds[0] === vidWebm.id,
+        'removing a post item from the playlist updates selectedPostIds');
+      const mirrorAfterRemove = inspect.prepare('SELECT post_id FROM station_videos WHERE user_id = ?').all(creatorUser.id).map((row) => Number(row.post_id));
+      check(mirrorAfterRemove.length === 1 && mirrorAfterRemove[0] === vidWebm.id, 'removing a post from the playlist also removes its station_videos mirror');
+      const migrationText = readFileSync(join(ROOT, 'migrations', '20261230_station_media_music.sql'), 'utf8');
+      const backfillSql = migrationText.slice(migrationText.indexOf('INSERT OR IGNORE INTO station_playlist')).trim();
+      inspect.exec(backfillSql);
+      const restored = inspect.prepare("SELECT COUNT(*) AS n FROM station_playlist WHERE user_id = ? AND source = 'post' AND post_id = ?").get(creatorUser.id, vidMp4.id).n;
+      check(restored === 0, 're-running the legacy backfill cannot restore a removed post item');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_playlist WHERE user_id = ?').get(creatorUser.id).n === 3, 're-running the backfill adds no duplicate rows');
+      const restoreMixed = await creator.call('PUT', '/api/creator/station', {
+        items: [`media:${mediaMp3.id}`, `media:${mediaMov.id}`, `post:${vidMp4.id}`, `post:${vidWebm.id}`],
+      });
+      check(restoreMixed.status === 200 && restoreMixed.data.items.length === 4, 'mixed playlist can be restored after backfill check');
+
+      /* -- Deleting Station media removes rows and files -- */
+      const unknownDelete = await creator.call('DELETE', '/api/creator/station/media/999999');
+      check(unknownDelete.status === 404 && unknownDelete.data.error === 'That Station media is gone.', 'deleting unknown Station media returns 404');
+      const bobDelete = await bob.call('DELETE', `/api/creator/station/media/${looseId}`);
+      check(bobDelete.status === 403 && bobDelete.data.error === 'Only the creator can manage Station media.', 'non-creator cannot delete Station media');
+      inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run(b.id);
+      let foreignDelete;
+      try {
+        foreignDelete = await bob.call('DELETE', `/api/creator/station/media/${looseId}`);
+      } finally {
+        inspect.prepare('UPDATE users SET is_creator = 0 WHERE id = ?').run(b.id);
+      }
+      check(foreignDelete.status === 403 && foreignDelete.data.error === 'That is not your Station media.', 'another creator account cannot delete someone else\'s Station media');
+      const beforeDelLoose = await creator.call('GET', '/api/creator/station');
+      const looseUrl = looseUpload.data.media.url;
+      const delLoose = await creator.call('DELETE', `/api/creator/station/media/${looseId}`);
+      check(delLoose.status === 200 && delLoose.data.ok === true && delLoose.data.deleted === looseId, 'creator can delete library-only Station media');
+      check(!delLoose.data.station.media.some((m) => m.id === looseId)
+        && delLoose.data.station.usedBytes === beforeDelLoose.data.usedBytes - looseUpload.data.media.size, 'deleting library-only Station media frees its bytes');
+      check((await serve(bob, looseUrl)).status === 404, 'deleting Station media removes its file');
+      const beforeDelMp3 = await creator.call('GET', '/api/creator/station');
+      const delMp3 = await creator.call('DELETE', `/api/creator/station/media/${mediaMp3.id}`);
+      check(delMp3.status === 200 && !delMp3.data.station.media.some((m) => m.id === mediaMp3.id), 'deleting Station audio removes it from the library');
+      check(!delMp3.data.station.items.some((item) => item.mediaId === mediaMp3.id) && !delMp3.data.station.selectedMediaIds.includes(mediaMp3.id),
+        'deleting Station audio removes its playlist entry');
+      check(delMp3.data.station.usedBytes === beforeDelMp3.data.usedBytes - (mp3Bytes.length + POSTER_PNG.length), 'deleting Station audio frees its media and cover bytes');
+      check(inspect.prepare("SELECT COUNT(*) AS n FROM station_playlist WHERE source = 'media' AND media_id = ?").get(mediaMp3.id).n === 0, 'playlist row for deleted Station audio is gone');
+      check((await serve(bob, mediaMp3.url)).status === 404 && (await serve(bob, mediaMp3.poster)).status === 404, 'deleting Station audio removes its audio and cover files');
+      const delAgain = await creator.call('DELETE', `/api/creator/station/media/${mediaMp3.id}`);
+      check(delAgain.status === 404, 'deleting Station audio twice returns 404');
+
+      /* -- Deleting a post removes its playlist row and legacy mirror -- */
+      const tempPostRes = await creator.call('POST', '/api/posts', videoForm({ video: mp4Bytes, filename: 'temp-station.mp4', caption: 'Temporary Station post' }));
+      const tempPostId = tempPostRes.data.post.id;
+      const addTempPost = await creator.call('PUT', '/api/creator/station', {
+        items: [`post:${tempPostId}`, `media:${mediaMov.id}`, `post:${vidMp4.id}`],
+      });
+      check(addTempPost.status === 200 && addTempPost.data.selectedPostIds.includes(tempPostId), 'new video post can join the mixed playlist');
+      const delTempPost = await creator.call('DELETE', `/api/posts/${tempPostId}`);
+      check(delTempPost.status === 200, 'deleting a Station-selected video post still works');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_playlist WHERE post_id = ?').get(tempPostId).n === 0, 'deleting a post removes its station_playlist row');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_videos WHERE post_id = ?').get(tempPostId).n === 0, 'deleting a post removes its station_videos mirror');
+      const afterPostDelete = await creator.call('GET', '/api/creator/station');
+      check(JSON.stringify(afterPostDelete.data.items.map((item) => item.key)) === JSON.stringify([`media:${mediaMov.id}`, `post:${vidMp4.id}`]),
+        'remaining mixed playlist keeps order after a post deletion');
+      check(JSON.stringify(afterPostDelete.data.selectedPostIds) === JSON.stringify([vidMp4.id]), 'selectedPostIds updates after post deletion');
+
+      /* -- Orphan cleanup never removes files still used by Station media -- */
+      const mediaKeyMov = inspect.prepare('SELECT media_key, image_key FROM station_media WHERE id = ?').get(mediaMov.id);
+      const cleanupConversation = await bob.call('POST', '/api/conversations', { username: 'v10creator' });
+      check(cleanupConversation.status === 200, 'conversation for cleanup probe opens');
+      const convId = cleanupConversation.data.conversation.id;
+      const uploadProbe = await bob.raw('POST', '/api/uploads', POSTER_PNG, {
+        'x-file-kind': 'image', 'x-file-name': 'probe.png', 'content-type': 'image/png',
+      });
+      const uploadProbeData = await uploadProbe.json();
+      check(uploadProbe.status === 201 && !!uploadProbeData.key, 'probe attachment uploads');
+      const probeMsg = await bob.call('POST', `/api/conversations/${convId}/messages`, {
+        body: 'cleanup probe',
+        attachment: { key: uploadProbeData.key, kind: 'image', name: 'probe.png', size: POSTER_PNG.length },
+      });
+      check((probeMsg.status === 201 || probeMsg.status === 200) && probeMsg.data && probeMsg.data.message, `cleanup probe message sends (got ${probeMsg.status} ${JSON.stringify(probeMsg.data)})`);
+      const probeMsgId = probeMsg.data.message.id;
+      inspect.prepare('UPDATE message_attachments SET key = ?, thumb = ? WHERE message_id = ?').run(mediaKeyMov.media_key, mediaKeyMov.image_key, probeMsgId);
+      const delProbeMsg = await bob.call('DELETE', `/api/messages/${probeMsgId}`);
+      check(delProbeMsg.status === 200, 'cleanup probe message deletes');
+      const stillMov = await serve(bob, mediaMov.url);
+      const stillPoster = await serve(bob, mediaMov.poster);
+      check(stillMov.status === 200 && bytesEqual(stillMov.body, movBytes) && stillPoster.status === 200 && bytesEqual(stillPoster.body, POSTER_PNG),
+        'uploadReferenced cleanup keeps Station media and poster files');
+
+      const cleanupConv2 = await bob.call('POST', '/api/conversations', { username: 'v10creator' });
+      const conv2Id = cleanupConv2.data.conversation.id;
+      const uploadProbe2 = await bob.raw('POST', '/api/uploads', POSTER_PNG, {
+        'x-file-kind': 'image', 'x-file-name': 'probe2.png', 'content-type': 'image/png',
+      });
+      const uploadProbe2Data = await uploadProbe2.json();
+      const probeMsg2 = await bob.call('POST', `/api/conversations/${conv2Id}/messages`, {
+        body: 'cleanup probe 2',
+        attachment: { key: uploadProbe2Data.key, kind: 'image', name: 'probe2.png', size: POSTER_PNG.length },
+      });
+      check((probeMsg2.status === 201 || probeMsg2.status === 200) && probeMsg2.data && probeMsg2.data.message, `second cleanup probe message sends (got ${probeMsg2.status})`);
+      const probeMsg2Id = probeMsg2.data.message.id;
+      inspect.prepare('UPDATE message_attachments SET key = ?, thumb = ? WHERE message_id = ?').run(mediaKeyMov.media_key, mediaKeyMov.image_key, probeMsg2Id);
+      const delProbeConv = await bob.call('DELETE', `/api/conversations/${conv2Id}`);
+      check(delProbeConv.status === 200, 'cleanup probe conversation deletes');
+      const stillMov2 = await serve(bob, mediaMov.url);
+      const stillPoster2 = await serve(bob, mediaMov.poster);
+      check(stillMov2.status === 200 && bytesEqual(stillMov2.body, movBytes) && stillPoster2.status === 200 && bytesEqual(stillPoster2.body, POSTER_PNG),
+        'purge/filter cleanup keeps Station media and poster files');
+
+      /* -- Export includes Station media, cover and playlist -- */
+      const stationExport = await creator.call('POST', '/api/me/exports', {});
+      check(stationExport.status === 201 && stationExport.data.export.status === 'ready', 'creator can request an export with Station media');
+      const stationZipRes = await creator.raw('GET', `/api/me/exports/${stationExport.data.export.id}/download`);
+      const stationZip = Buffer.from(await stationZipRes.arrayBuffer());
+      check(stationZipRes.status === 200 && stationZip.includes(Buffer.from('station.json')), 'export archive includes station.json');
+      check(stationZip.includes(Buffer.from(`media/${mediaKeyMov.media_key}`)) && stationZip.includes(Buffer.from(`media/${mediaKeyMov.image_key}`)),
+        'export archive includes Station media and poster files');
+      const m4aKey = m4aUpload.data.media.url.split('/').pop();
+      check(stationZip.includes(Buffer.from(`media/${m4aKey}`)), 'export archive includes every Station audio file');
+
+      /* -- Deleting an account removes its Station media rows and files -- */
+      inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run(v2.id);
+      let viewerStationTrack;
+      try {
+        viewerStationTrack = await viewer2.call('POST', '/api/creator/station/media', stationMediaForm({
+          audio: fixture('tone.ogg'), filename: 'tone.ogg', type: 'audio/ogg', fields: { title: 'Viewer track', addToPlaylist: 'false' },
+        }));
+      } finally {
+        inspect.prepare('UPDATE users SET is_creator = 0 WHERE id = ?').run(v2.id);
+      }
+      check(viewerStationTrack.status === 201 && viewerStationTrack.data.media.kind === 'audio', 'temporary creator account can upload Station audio');
+      const viewerMedia = viewerStationTrack.data.media;
+      const viewerDelete = await viewer2.call('DELETE', '/api/me', { password: 'correct-horse-battery', username: 'v10viewer' });
+      check(viewerDelete.status === 200 && viewerDelete.data.deleted === true, 'account with Station media can be deleted');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_media WHERE user_id = ?').get(v2.id).n === 0
+        && inspect.prepare('SELECT COUNT(*) AS n FROM station_playlist WHERE user_id = ?').get(v2.id).n === 0, 'account deletion removes its Station media and playlist rows');
+      check((await serve(bob, viewerMedia.url)).status === 404, 'account deletion removes its Station media bytes');
+    }
   }
   console.log('ok  video posts: creator-only, codec/size validation, serving + ranges, chunked storage, export, quotes, moderation');
   console.log('ok  station: auth, order/selection, clock reset rules, visibility, mutes, deletes, single/empty');
+  console.log('ok  station media: MOV/audio uploads separate from posts, limits + 100 MB cap, mixed playlist, mirrors, cleanup, export');
 
   /* ------------------- Existing profile update intact --------------- */
   {

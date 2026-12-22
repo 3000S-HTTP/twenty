@@ -204,6 +204,12 @@ export const api = {
   station: () => request('GET', '/api/station'),
   creatorStation: () => request('GET', '/api/creator/station'),
   updateCreatorStation: (data) => request('PUT', '/api/creator/station', data),
+  uploadStationMedia: (form, onProgress, options = {}) => (
+    typeof onProgress === 'function'
+      ? uploadWithProgress('/api/creator/station/media', form, onProgress, { method: 'POST', signal: options.signal })
+      : request('POST', '/api/creator/station/media', form)
+  ),
+  deleteStationMedia: (id) => request('DELETE', `/api/creator/station/media/${Number(id)}`),
   creatorAnnouncements: () => request('GET', '/api/creator/announcements'),
   createAnnouncement: (data) => request('POST', '/api/creator/announcements', data),
   updateAnnouncement: (id, data) => request('PATCH', `/api/creator/announcements/${Number(id)}`, data),

@@ -9,6 +9,29 @@
  */
 import { el, icon } from './ui.js';
 import { t } from './i18n.js';
+import { stopPlayback } from './music.js';
+
+/** Quick client-side sniff for HEVC video so unsupported files get a clear
+ *  message before the browser probe fails. The server still verifies every
+ *  uploaded byte (H.264 video + AAC or no audio for MP4/MOV). */
+export async function fileLooksLikeHevc(file) {
+  try {
+    const limit = 16 * 1024 * 1024;
+    const slice = file.size > limit ? file.slice(0, limit) : file;
+    const bytes = new Uint8Array(await slice.arrayBuffer());
+    const needles = ['hvc1', 'hev1', 'hvcC', 'hevC'].map((text) => [...text].map((ch) => ch.charCodeAt(0)));
+    for (let i = 0; i <= bytes.length - 4; i += 1) {
+      for (const needle of needles) {
+        if (bytes[i] === needle[0] && bytes[i + 1] === needle[1] && bytes[i + 2] === needle[2] && bytes[i + 3] === needle[3]) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 /** Format seconds as m:ss (or h:mm:ss for long clips). */
 export function formatVideoClock(value) {
@@ -45,6 +68,23 @@ function pauseOthers(current) {
       try { node.pause(); } catch { /* ignore */ }
     }
   }
+}
+
+/** Only one sound source in the app: when the Station or the music player
+ *  claims sound, every unmuted post video goes quiet (its own button updates
+ *  through the volumechange listener). */
+if (typeof window !== 'undefined') {
+  window.addEventListener('twenty:sound-claimed', (event) => {
+    const source = event && event.detail && event.detail.source;
+    if (source === 'post-video') return;
+    prunePlayers();
+    for (const entry of mountedPlayers) {
+      const node = entry.videoEl;
+      if (node && !node.muted) {
+        try { node.muted = true; node.volume = 1; } catch { /* ignore */ }
+      }
+    }
+  });
 }
 
 /**
@@ -237,6 +277,13 @@ export function postVideoPlayer(video, {
   soundBtn.addEventListener('click', (event) => {
     event.stopPropagation();
     const nextMuted = !videoEl.muted;
+    if (!nextMuted) {
+      // Claiming sound silences the Station, profile music and other clips.
+      stopPlayback();
+      try {
+        window.dispatchEvent(new CustomEvent('twenty:sound-claimed', { detail: { source: 'post-video' } }));
+      } catch { /* ignore */ }
+    }
     videoEl.muted = nextMuted;
     if (!nextMuted) {
       try { videoEl.volume = 1; } catch { /* ignore */ }

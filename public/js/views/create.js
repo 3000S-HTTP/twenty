@@ -15,7 +15,7 @@ import { articleToolbar } from '../article.js';
 import { weatherSelectOptions, weatherLabel } from '../weather.js';
 import { buildMusicComposer } from '../music.js';
 import { quoteCard, quoteSnapshotFromPost, postHasVideo, locationField } from '../v10-ui.js';
-import { formatVideoClock } from '../post-video.js';
+import { formatVideoClock, fileLooksLikeHevc } from '../post-video.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -446,7 +446,7 @@ export async function renderCreate(mount, { query } = {}) {
   let videoError = '';
 
   const videoInput = el('input', {
-    type: 'file', accept: 'video/mp4,video/webm,.mp4,.webm', class: 'sr-only',
+    type: 'file', accept: 'video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.qt', class: 'sr-only',
     'aria-label': t('video.chooseAria'),
   });
   const videoCaption = el('textarea', {
@@ -556,11 +556,6 @@ export async function renderCreate(mount, { query } = {}) {
     const name = String(file.name || 'video');
     const ext = name.toLowerCase().includes('.') ? name.toLowerCase().split('.').pop() : '';
     const type = String(file.type || '').toLowerCase();
-    if (ext === 'mov' || ext === 'qt' || type === 'video/quicktime') {
-      videoError = t('video.errMov');
-      paint();
-      return;
-    }
     if (!file.size) {
       videoError = t('video.errEmpty');
       paint();
@@ -573,8 +568,16 @@ export async function renderCreate(mount, { query } = {}) {
     }
     const mp4 = ext === 'mp4' || type === 'video/mp4';
     const webm = ext === 'webm' || type === 'video/webm';
-    if (!mp4 && !webm) {
+    const mov = ext === 'mov' || ext === 'qt' || type === 'video/quicktime';
+    if (!mp4 && !webm && !mov) {
       videoError = t('video.errType');
+      paint();
+      return;
+    }
+    // HEVC (.mov/.mp4) can't play in most browsers; tell the creator clearly
+    // before the browser probe fails. The server verifies the bytes as well.
+    if (await fileLooksLikeHevc(file)) {
+      videoError = t('video.errHevc');
       paint();
       return;
     }
@@ -605,8 +608,10 @@ export async function renderCreate(mount, { query } = {}) {
 
   function buildVideoForm() {
     const form = new FormData();
-    const isWebm = videoItem.file.type === 'video/webm' || videoItem.name.toLowerCase().endsWith('.webm');
-    form.append('video', videoItem.file, isWebm ? 'video.webm' : 'video.mp4');
+    const lower = videoItem.name.toLowerCase();
+    const isWebm = videoItem.file.type === 'video/webm' || lower.endsWith('.webm');
+    const isMov = videoItem.file.type === 'video/quicktime' || lower.endsWith('.mov') || lower.endsWith('.qt');
+    form.append('video', videoItem.file, isWebm ? 'video.webm' : isMov ? 'video.mov' : 'video.mp4');
     form.append('image', videoItem.posterBlob, 'poster.jpg');
     form.append('caption', videoCaption.value);
     form.append('previewDisabled', String(previewDisabled));

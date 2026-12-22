@@ -7,6 +7,60 @@
  * ordered video durations. No per-viewer playback state is stored.
  */
 
+/**
+ * Station media limits and mixed-playlist helpers shared by both backends.
+ * Uploaded Station videos keep the 15 MB Video Post ceiling, audio tracks keep
+ * the 5 MB song ceiling, and the creator's Station library as a whole is capped
+ * at 100 MB (media bytes + poster/cover bytes).
+ */
+export const MAX_STATION_VIDEO_BYTES = 15 * 1024 * 1024;
+export const MAX_STATION_AUDIO_BYTES = 5_000_000;
+export const MAX_STATION_MEDIA_BYTES = 100 * 1024 * 1024;
+export const STATION_FULL_MESSAGE = 'The Station is full. It can hold up to 100 MB of media; remove something first.';
+
+/** Parse one mixed-playlist reference into `{ source: 'post'|'media', id }`.
+ *  Accepts a post id (number or digit string), `post:12`, `media:5`, or an
+ *  object like `{ source, id }`, `{ postId }`, `{ mediaId }` or `{ kind, id }`.
+ *  Returns null for anything malformed. */
+export function parseStationItemRef(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return { source: 'post', id: value };
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    const match = /^(post|media):(\d+)$/i.exec(text);
+    if (match) {
+      const id = Number(match[2]);
+      return Number.isInteger(id) && id > 0 ? { source: match[1].toLowerCase(), id } : null;
+    }
+    if (/^\d+$/.test(text)) {
+      const id = Number(text);
+      return Number.isInteger(id) && id > 0 ? { source: 'post', id } : null;
+    }
+    return null;
+  }
+  if (value && typeof value === 'object') {
+    let source = typeof value.source === 'string' ? value.source.toLowerCase() : '';
+    if (!source) {
+      if (value.postId !== undefined) source = 'post';
+      else if (value.mediaId !== undefined) source = 'media';
+      else if (value.kind === 'post' || value.kind === 'media') source = value.kind;
+    }
+    const rawId = source === 'media'
+      ? (value.mediaId !== undefined ? value.mediaId : value.id)
+      : (value.postId !== undefined ? value.postId : value.id);
+    const id = Number(rawId);
+    if ((source !== 'post' && source !== 'media') || !Number.isInteger(id) || id <= 0) return null;
+    return { source, id };
+  }
+  return null;
+}
+
+/** Stable key for one playlist entry. */
+export function stationItemKey(source, id) {
+  return `${source}:${Number(id)}`;
+}
+
 /** Sum the positive, finite durations (seconds) of a video list. */
 export function stationTotalDuration(durations) {
   let total = 0;

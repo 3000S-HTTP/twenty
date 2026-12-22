@@ -4,7 +4,10 @@ import { buildZip, collectExport } from '../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../shared/postdna.js';
 import { inspectPostVideo, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../shared/video.js';
-import { stationPosition, stationTotalDuration } from '../shared/station.js';
+import {
+  stationPosition, stationTotalDuration, parseStationItemRef, stationItemKey,
+  MAX_STATION_VIDEO_BYTES, MAX_STATION_AUDIO_BYTES, MAX_STATION_MEDIA_BYTES, STATION_FULL_MESSAGE,
+} from '../shared/station.js';
 import {
   CREATOR_ROLE,
   USER_ROLE,
@@ -127,7 +130,7 @@ const RESTRICTED_HANDLERS = new Set([
   'pinMessage', 'unpinMessage', 'setTyping', 'markRead',
   'createReport', 'saveMessage', 'createFavorite', 'updateFavorite',
   'setFavoriteItemCover', 'setFavoriteCover', 'votePoll', 'closePoll',
-  'updateCreatorStation',
+  'updateCreatorStation', 'uploadStationMedia', 'deleteStationMedia',
 ]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
@@ -1506,17 +1509,27 @@ function saveAudio(file, prefix, maxBytes) {
   return filename;
 }
 
-/** Persist a validated creator Video Post file. Node keeps uploads as plain
- *  files under data/uploads, just like images and audio. */
-function savePostVideoFile(file, info) {
+/** Persist a validated creator Video Post or Station video file. Node keeps
+ *  uploads as plain files under data/uploads, just like images and audio. */
+function savePostVideoFile(file, info, prefix = 'postvideo') {
   // Video WebM uses the .webmv suffix on the dev server, matching the existing
   // video-attachment convention, so /img serves it as video/webm rather than
   // audio/webm. Cloudflare stores the MIME type in the uploads row instead.
   const ext = info.ext === 'webm' ? 'webmv' : info.ext;
-  const filename = `postvideo_${randomToken(8)}.${ext}`;
+  const filename = `${prefix}_${randomToken(8)}.${ext}`;
   writeFileSync(join(UPLOAD_DIR, filename), file.data);
   return filename;
 }
+
+/** Audio MIME types by sniffed extension, used for Station audio rows. */
+const STATION_AUDIO_MIME = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  webm: 'audio/webm',
+  aac: 'audio/aac',
+};
 
 function removeUpload(filename) {
   if (!filename) return;
@@ -1565,6 +1578,7 @@ function ownedMediaKey(userId, key) {
     ['SELECT 1 FROM posts WHERE image = ? AND user_id = ? LIMIT 1', [key, userId]],
     ['SELECT 1 FROM message_attachments WHERE key = ? AND message_id IN (SELECT id FROM messages WHERE sender_id = ?) LIMIT 1', [key, userId]],
     ['SELECT 1 FROM songs WHERE (audio = ? OR cover = ?) AND user_id = ? LIMIT 1', [key, key, userId]],
+    ['SELECT 1 FROM station_media WHERE (media_key = ? OR image_key = ?) AND user_id = ? LIMIT 1', [key, key, userId]],
     ['SELECT 1 FROM users WHERE avatar = ? AND id = ? LIMIT 1', [key, userId]],
   ];
   for (const [sql, args] of checks) {
@@ -1670,6 +1684,25 @@ function mediaHealth(_req, res, { user }) {
       });
     }
   }
+  try {
+    for (const row of db.prepare(
+      'SELECT id, kind, title, media_key, media_mime, image_key, created_at FROM station_media WHERE user_id = ? ORDER BY id DESC LIMIT 500',
+    ).all(user.id)) {
+      push({
+        id: `station:${row.id}:media`, scope: 'station-media', kind: row.kind === 'audio' ? 'audio' : 'video',
+        key: row.media_key, mime: row.media_mime || undefined, refId: Number(row.id),
+        label: row.title || '', createdAt: row.created_at,
+      });
+      if (row.image_key) {
+        push({
+          id: `station:${row.id}:image`, scope: 'station-image', kind: 'image', key: row.image_key,
+          refId: Number(row.id), label: row.title || '', createdAt: row.created_at,
+        });
+      }
+    }
+  } catch {
+    // Pre-migration database: no Station media table yet.
+  }
   const summary = { total: items.length, ok: 0, missing: 0, invalid: 0 };
   for (const item of items) summary[item.status] += 1;
   json(res, 200, { checkedAt: now(), summary, items });
@@ -1720,6 +1753,17 @@ function storageBreakdown(_req, res, { user }) {
   ).all(user.id)) {
     add(row.audio, 'media');
     add(row.cover, 'images');
+  }
+
+  try {
+    for (const row of db.prepare(
+      'SELECT media_key, image_key, media_size, image_size FROM station_media WHERE user_id = ?',
+    ).all(user.id)) {
+      add(row.media_key, 'media', row.media_size);
+      add(row.image_key, 'images', row.image_size);
+    }
+  } catch {
+    // Pre-migration database: no Station media table yet.
   }
 
   const total = { count: 0, size: 0 };
@@ -3423,6 +3467,14 @@ function collectUserUploadKeys(userId) {
     add(row.audio);
     add(row.cover);
   }
+  try {
+    for (const row of db.prepare('SELECT media_key, image_key FROM station_media WHERE user_id = ?').all(userId)) {
+      add(row.media_key);
+      add(row.image_key);
+    }
+  } catch {
+    // Table may not exist until the additive migration runs; nothing to collect.
+  }
   for (const row of db.prepare('SELECT image_key FROM favorite_category_covers WHERE user_id = ?').all(userId)) {
     add(row.image_key);
   }
@@ -3583,6 +3635,8 @@ function removeUserAccount(user) {
     db.prepare('DELETE FROM favorite_category_covers WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM favorite_item_covers WHERE favorite_id IN (SELECT id FROM profile_favorites WHERE user_id = ?)').run(user.id);
     db.prepare('DELETE FROM profile_favorites WHERE user_id = ?').run(user.id);
+    db.prepare('DELETE FROM station_playlist WHERE user_id = ?').run(user.id);
+    db.prepare('DELETE FROM station_media WHERE user_id = ?').run(user.id);
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     db.exec('COMMIT');
   } catch (error) {
@@ -5528,6 +5582,7 @@ function deletePost(req, res, { user, params }) {
   db.prepare('DELETE FROM post_quotes WHERE post_id = ?').run(id);
   db.prepare('DELETE FROM post_locations WHERE post_id = ?').run(id);
   db.prepare('DELETE FROM station_videos WHERE post_id = ?').run(id);
+  db.prepare("DELETE FROM station_playlist WHERE source = 'post' AND post_id = ?").run(id);
   db.prepare('DELETE FROM posts WHERE id = ?').run(id);
   pruneHashtags();
   clearHomePin(id);
@@ -7850,6 +7905,7 @@ function uploadReferenced(key) {
     ['SELECT 1 FROM post_music WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 FROM post_videos WHERE key = ? LIMIT 1', [key]],
     ['SELECT 1 FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
+    ['SELECT 1 FROM station_media WHERE media_key = ? OR image_key = ? LIMIT 1', [key, key]],
     ['SELECT 1 FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
@@ -7991,6 +8047,141 @@ function stationSettingsFor(userId) {
   return db.prepare('SELECT * FROM station_settings WHERE user_id = ?').get(userId) || null;
 }
 
+/** One uploaded Station video or audio track (never a post). */
+function stationMediaView(row) {
+  const duration = Number(row.duration);
+  return {
+    id: Number(row.id),
+    kind: row.kind === 'audio' ? 'audio' : 'video',
+    source: 'media',
+    title: row.title || '',
+    artist: row.artist || '',
+    url: mediaUrl(row.media_key),
+    poster: row.image_key ? mediaUrl(row.image_key) : null,
+    image: row.image_key ? mediaUrl(row.image_key) : null,
+    duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    width: Number(row.width) || null,
+    height: Number(row.height) || null,
+    mime: row.media_mime || (row.kind === 'audio' ? 'audio/mpeg' : 'video/mp4'),
+    size: Number(row.media_size) || 0,
+    createdAt: row.created_at,
+  };
+}
+
+/** One mixed-playlist item wrapping a creator video post. */
+function stationPostItemView(row, position) {
+  const video = stationVideoView(row);
+  return {
+    key: `post:${video.id}`,
+    source: 'post',
+    kind: 'video',
+    id: Number(video.id),
+    postId: Number(video.id),
+    title: row.caption || '',
+    artist: '',
+    caption: row.caption || '',
+    url: video.url,
+    poster: video.poster,
+    image: video.poster,
+    duration: video.duration,
+    width: video.width,
+    height: video.height,
+    mime: video.mime,
+    size: video.size,
+    createdAt: video.createdAt,
+    position,
+  };
+}
+
+/** One mixed-playlist item wrapping an uploaded Station media row. */
+function stationMediaItemView(row, position) {
+  const media = stationMediaView(row);
+  return {
+    ...media,
+    key: `media:${media.id}`,
+    mediaId: media.id,
+    caption: media.title,
+    position,
+  };
+}
+
+/** Ordered mixed playlist joined with both possible targets. Rows whose target
+ *  was deleted are filtered out by the caller. */
+const STATION_PLAYLIST_SQL = `
+  SELECT sp.source AS playlist_source, sp.position AS playlist_position,
+         p.id AS post_row_id, p.user_id AS post_user_id, p.caption, p.image, p.width, p.height,
+         p.created_at AS post_created_at, p.hidden_from_profile,
+         EXISTS (SELECT 1 FROM post_removals prm WHERE prm.post_id = p.id AND prm.restored_at IS NULL) AS post_removed,
+         pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+         pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height,
+         sm.id AS media_row_id, sm.kind AS media_kind, sm.media_key, sm.media_mime, sm.media_size,
+         sm.duration AS media_duration, sm.width AS media_width, sm.height AS media_height,
+         sm.image_key, sm.title AS media_title, sm.artist AS media_artist, sm.created_at AS media_created_at
+    FROM station_playlist sp
+    LEFT JOIN posts p ON sp.source = 'post' AND p.id = sp.post_id
+    LEFT JOIN post_videos pv ON pv.post_id = p.id
+    LEFT JOIN station_media sm ON sp.source = 'media' AND sm.id = sp.media_id
+   WHERE sp.user_id = ?
+   ORDER BY sp.position ASC, sp.id ASC`;
+
+function stationItemsFromRows(rows, ownerId, forViewer) {
+  const items = [];
+  for (const row of rows) {
+    if (row.playlist_source === 'post') {
+      if (!row.post_row_id || !row.video_key) continue;
+      if (Number(row.post_user_id) !== Number(ownerId)) continue;
+      if (Number(row.post_removed || 0)) continue;
+      if (forViewer && Number(row.hidden_from_profile || 0)) continue;
+      items.push(stationPostItemView({
+        id: row.post_row_id,
+        caption: row.caption,
+        image: row.image,
+        width: row.width,
+        height: row.height,
+        created_at: row.post_created_at,
+        video_key: row.video_key,
+        video_mime: row.video_mime,
+        video_size: row.video_size,
+        video_duration: row.video_duration,
+        video_width: row.video_width,
+        video_height: row.video_height,
+      }, items.length));
+    } else if (row.playlist_source === 'media') {
+      if (!row.media_row_id || !row.media_key) continue;
+      items.push(stationMediaItemView({
+        id: row.media_row_id,
+        kind: row.media_kind,
+        title: row.media_title,
+        artist: row.media_artist,
+        media_key: row.media_key,
+        media_mime: row.media_mime,
+        media_size: row.media_size,
+        duration: row.media_duration,
+        width: row.media_width,
+        height: row.media_height,
+        image_key: row.image_key,
+        created_at: row.media_created_at,
+      }, items.length));
+    }
+  }
+  return items;
+}
+
+function stationPlaylistRows(userId) {
+  return db.prepare(STATION_PLAYLIST_SQL).all(userId);
+}
+
+function stationUsedBytes(userId) {
+  const row = db
+    .prepare('SELECT COALESCE(SUM(media_size + image_size), 0) AS used FROM station_media WHERE user_id = ?')
+    .get(userId);
+  return Number(row && row.used) || 0;
+}
+
+function creatorStationMediaRows(userId) {
+  return db.prepare('SELECT * FROM station_media WHERE user_id = ? ORDER BY id DESC').all(userId);
+}
+
 function stationVideoView(row) {
   const duration = Number(row.video_duration);
   return {
@@ -8022,34 +8213,41 @@ function creatorStationVideos(userId) {
     .all(userId);
 }
 
-/** Ordered Station selection for one creator, filtered for the viewer. */
-function stationVideosFor(owner, viewerId) {
+/** Ordered mixed Station playlist for one creator, filtered for the viewer. */
+function stationItemsForViewer(owner, viewerId) {
   if (!owner || owner.deleted_at || owner.deactivated_at) return [];
   if (viewerId && mutedEither(viewerId, owner.id)) return [];
-  return db
-    .prepare(
-      `SELECT p.id, p.caption, p.image, p.width, p.height, p.created_at,
-              pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
-              pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height
-         FROM station_videos sv
-         JOIN posts p ON p.id = sv.post_id
-         JOIN post_videos pv ON pv.post_id = p.id
-        WHERE sv.user_id = ? AND p.user_id = ? AND p.hidden_from_profile = 0
-          AND ${livePostClause('p')}
-        ORDER BY sv.position ASC, p.id ASC`,
-    )
-    .all(owner.id, owner.id);
+  return stationItemsFromRows(stationPlaylistRows(owner.id), owner.id, true);
+}
+
+/** Legacy `videos` array shape kept for older clients: post videos only. */
+function legacyStationVideos(items) {
+  return items
+    .filter((item) => item.source === 'post')
+    .map((item) => ({
+      id: item.id,
+      url: item.url,
+      poster: item.poster,
+      caption: item.caption,
+      duration: item.duration,
+      width: item.width,
+      height: item.height,
+      mime: item.mime,
+      size: item.size,
+      createdAt: item.createdAt,
+    }));
 }
 
 function stationPayloadForViewer(viewer) {
   const owner = creatorAccount();
   const stamp = now();
   if (!owner) {
-    return { serverTime: stamp, startedAt: null, enabled: false, owner: null, videos: [], totalDuration: 0 };
+    return { serverTime: stamp, startedAt: null, enabled: false, owner: null, videos: [], items: [], totalDuration: 0 };
   }
   const settings = stationSettingsFor(owner.id);
-  const videos = stationVideosFor(owner, viewer.id).map(stationVideoView);
-  const totalDuration = stationTotalDuration(videos.map((video) => video.duration));
+  const items = stationItemsForViewer(owner, viewer.id);
+  const videos = legacyStationVideos(items);
+  const totalDuration = stationTotalDuration(items.map((item) => item.duration));
   return {
     serverTime: stamp,
     startedAt: settings && settings.started_at !== null && settings.started_at !== undefined
@@ -8062,6 +8260,7 @@ function stationPayloadForViewer(viewer) {
       isCreator: true,
     },
     videos,
+    items,
     totalDuration,
   };
 }
@@ -8072,23 +8271,21 @@ function getStation(_req, res, { user }) {
 
 function creatorStationPayload(user) {
   const settings = stationSettingsFor(user.id);
-  const selectedRows = db
-    .prepare(
-      `SELECT sv.post_id
-         FROM station_videos sv
-         JOIN posts p ON p.id = sv.post_id
-         JOIN post_videos pv ON pv.post_id = p.id
-        WHERE sv.user_id = ? AND p.user_id = ? AND ${livePostClause('p')}
-        ORDER BY sv.position ASC, p.id ASC`,
-    )
-    .all(user.id, user.id);
-  const selectedPostIds = selectedRows.map((row) => Number(row.post_id));
-  const selectedSet = new Set(selectedPostIds);
+  const items = stationItemsFromRows(stationPlaylistRows(user.id), user.id, false);
+  const selectedPostIds = items.filter((item) => item.source === 'post').map((item) => item.id);
+  const selectedMediaIds = items.filter((item) => item.source === 'media').map((item) => item.id);
+  const selectedPostSet = new Set(selectedPostIds);
+  const selectedMediaSet = new Set(selectedMediaIds);
   const videos = creatorStationVideos(user.id).map((row) => ({
     ...stationVideoView(row),
     hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
-    selected: selectedSet.has(Number(row.id)),
+    selected: selectedPostSet.has(Number(row.id)),
   }));
+  const media = creatorStationMediaRows(user.id).map((row) => ({
+    ...stationMediaView(row),
+    inPlaylist: selectedMediaSet.has(Number(row.id)),
+  }));
+  const usedBytes = stationUsedBytes(user.id);
   return {
     serverTime: now(),
     enabled: !!(settings && Number(settings.enabled)),
@@ -8096,7 +8293,14 @@ function creatorStationPayload(user) {
       ? Number(settings.started_at) : null,
     updatedAt: settings ? Number(settings.updated_at) || 0 : 0,
     videos,
+    media,
+    items,
+    playlist: items,
     selectedPostIds,
+    selectedMediaIds,
+    usedBytes,
+    maxBytes: MAX_STATION_MEDIA_BYTES,
+    remainingBytes: Math.max(0, MAX_STATION_MEDIA_BYTES - usedBytes),
   };
 }
 
@@ -8112,13 +8316,48 @@ async function updateCreatorStation(req, res, { user }) {
   if (enabledProvided && typeof body.enabled !== 'boolean') {
     throw new HttpError(400, 'Station enabled must be true or false.');
   }
+  const rawItems = body.items !== undefined ? body.items : body.playlist;
+  const itemsProvided = rawItems !== undefined;
   const rawPostIds = body.postIds !== undefined ? body.postIds : body.videos;
-  const postIdsProvided = rawPostIds !== undefined;
-  let postIds = null;
-  if (postIdsProvided) {
+  const postIdsProvided = !itemsProvided && rawPostIds !== undefined;
+  const seen = new Set();
+  let entries = null;
+
+  if (itemsProvided) {
+    if (!Array.isArray(rawItems)) throw new HttpError(400, 'Station items must be a list.');
+    entries = [];
+    for (const value of rawItems) {
+      const ref = parseStationItemRef(value);
+      if (!ref) throw new HttpError(400, 'That item is not available for the Station.');
+      const key = stationItemKey(ref.source, ref.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (ref.source === 'post') {
+        const row = db
+          .prepare(
+            `SELECT p.id FROM posts p
+               JOIN post_videos pv ON pv.post_id = p.id
+               JOIN users u ON u.id = p.user_id
+              WHERE p.id = ? AND p.user_id = ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+                AND ${livePostClause('p')}`,
+          )
+          .get(ref.id, user.id);
+        if (!row) throw new HttpError(400, 'That video is not available for the Station.');
+        entries.push({ kind: 'video', source: 'post', postId: ref.id, mediaId: null });
+      } else {
+        const row = db
+          .prepare('SELECT id, kind FROM station_media WHERE id = ? AND user_id = ?')
+          .get(ref.id, user.id);
+        if (!row) throw new HttpError(400, 'That item is not available for the Station.');
+        entries.push({
+          kind: row.kind === 'audio' ? 'audio' : 'video',
+          source: 'media', postId: null, mediaId: ref.id,
+        });
+      }
+    }
+  } else if (postIdsProvided) {
     if (!Array.isArray(rawPostIds)) throw new HttpError(400, 'Station videos must be a list.');
-    postIds = [];
-    const seen = new Set();
+    entries = [];
     for (const value of rawPostIds) {
       const id = Number(value);
       if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'That video is not available for the Station.');
@@ -8134,7 +8373,7 @@ async function updateCreatorStation(req, res, { user }) {
         )
         .get(id, user.id);
       if (!row) throw new HttpError(400, 'That video is not available for the Station.');
-      postIds.push(id);
+      entries.push({ kind: 'video', source: 'post', postId: id, mediaId: null });
     }
   }
 
@@ -8157,10 +8396,22 @@ async function updateCreatorStation(req, res, { user }) {
          started_at = excluded.started_at,
          updated_at = excluded.updated_at`,
     ).run(user.id, nextEnabled ? 1 : 0, nextStartedAt, stamp);
-    if (postIdsProvided) {
+    if (entries) {
+      db.prepare('DELETE FROM station_playlist WHERE user_id = ?').run(user.id);
+      const insertItem = db.prepare(
+        `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      entries.forEach((entry, position) => {
+        insertItem.run(user.id, entry.kind, entry.source, entry.postId, entry.mediaId, position, stamp);
+      });
+      // Legacy mirror: station_videos always matches the post entries of the
+      // playlist, so removing an item here also stops the backfill restoring it.
       db.prepare('DELETE FROM station_videos WHERE user_id = ?').run(user.id);
-      const insert = db.prepare('INSERT INTO station_videos (user_id, post_id, position) VALUES (?, ?, ?)');
-      postIds.forEach((postId, position) => insert.run(user.id, postId, position));
+      const insertLegacy = db.prepare('INSERT INTO station_videos (user_id, post_id, position) VALUES (?, ?, ?)');
+      entries.forEach((entry, position) => {
+        if (entry.source === 'post') insertLegacy.run(user.id, entry.postId, position);
+      });
     }
     db.exec('COMMIT');
   } catch (error) {
@@ -8168,6 +8419,147 @@ async function updateCreatorStation(req, res, { user }) {
     throw error;
   }
   json(res, 200, creatorStationPayload(user));
+}
+
+/* ---- Station media library: uploads and deletes ---------------------- */
+
+async function uploadStationMedia(req, res, { user }) {
+  requireCreator(user, 'Only the creator can add Station media.');
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
+  const raw = await readBody(req, 30 * 1024 * 1024);
+  const { fields, files } = parseMultipart(raw, contentType);
+  const fileOf = (name) => files.find((f) => f.name === name && f.data && f.data.length) || null;
+
+  const videoFile = fileOf('video');
+  const audioFile = fileOf('audio');
+  const genericFile = fileOf('file') || fileOf('media');
+  if (videoFile && audioFile) throw new HttpError(400, 'Upload one video or one audio track at a time.');
+  let kind = videoFile ? 'video' : audioFile ? 'audio' : '';
+  if (!kind && genericFile) {
+    const wanted = String(fields.kind || '').toLowerCase();
+    if (wanted !== 'video' && wanted !== 'audio') {
+      throw new HttpError(400, 'Choose whether to upload a video or an audio track.');
+    }
+    kind = wanted;
+  }
+  const file = videoFile || audioFile || genericFile;
+  if (!kind || !file) throw new HttpError(400, 'Please choose a video or audio file.');
+
+  const title = clampText(fields.title, 80);
+  const artist = clampText(fields.artist, 60);
+  let info = null;
+  let mime = '';
+  let duration = 0;
+  let width = null;
+  let height = null;
+
+  if (kind === 'video') {
+    if (file.data.length > MAX_STATION_VIDEO_BYTES) {
+      throw new HttpError(413, 'That video is too large. Please choose a file under 15 MB.');
+    }
+    info = inspectPostVideo(file.data, { name: file.filename, mime: file.contentType });
+    if (!info.ok) throw new HttpError(info.code === 'TOO_LARGE' ? 413 : 400, info.message);
+    const meta = resolvePostVideoMeta(info, {
+      duration: fields.duration, width: fields.width, height: fields.height,
+    });
+    duration = meta.duration || 0;
+    width = meta.width || null;
+    height = meta.height || null;
+    mime = info.mime;
+  } else {
+    if (!title) throw new HttpError(400, 'Give your track a name.');
+    if (file.data.length > MAX_STATION_AUDIO_BYTES) {
+      throw new HttpError(413, 'That audio track is too large. Please pick one under 5 MB.');
+    }
+    const ext = detectAudio(file.data);
+    if (!ext) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
+    const seconds = Number(fields.duration);
+    duration = Number.isFinite(seconds) && seconds > 0 && seconds <= 86400
+      ? Math.round(seconds * 1000) / 1000 : 0;
+    mime = STATION_AUDIO_MIME[ext] || 'audio/mpeg';
+  }
+
+  const posterFile = fileOf('poster') || fileOf('cover') || fileOf('image');
+  let posterBytes = 0;
+  if (posterFile) {
+    if (posterFile.data.length > MAX_IMAGE_BYTES) throw new HttpError(413, 'That image is too large.');
+    if (!detectImage(posterFile.data)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+    posterBytes = posterFile.data.length;
+  }
+  if (stationUsedBytes(user.id) + file.data.length + posterBytes > MAX_STATION_MEDIA_BYTES) {
+    throw new HttpError(413, STATION_FULL_MESSAGE);
+  }
+
+  let mediaKey = null;
+  let imageKey = null;
+  try {
+    mediaKey = kind === 'video'
+      ? savePostVideoFile(file, info, 'stationvideo')
+      : saveAudio(file, 'stationaudio', MAX_STATION_AUDIO_BYTES);
+    if (posterFile) {
+      imageKey = saveUpload(posterFile, kind === 'audio' ? 'stationcover' : 'stationposter', MAX_IMAGE_BYTES);
+    }
+  } catch (error) {
+    if (mediaKey) removeUpload(mediaKey);
+    if (imageKey) removeUpload(imageKey);
+    throw error;
+  }
+
+  const stamp = now();
+  let mediaId = 0;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const result = db
+      .prepare(
+        `INSERT INTO station_media
+           (user_id, kind, media_key, media_mime, media_size, duration, width, height,
+            image_key, image_size, title, artist, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(user.id, kind, mediaKey, mime, file.data.length, duration, width, height,
+        imageKey, posterBytes, title, artist, stamp);
+    mediaId = Number(result.lastInsertRowid);
+    if (String(fields.addToPlaylist ?? 'true') !== 'false') {
+      const last = db
+        .prepare('SELECT COALESCE(MAX(position), -1) AS pos FROM station_playlist WHERE user_id = ?')
+        .get(user.id);
+      db.prepare(
+        `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+         VALUES (?, ?, 'media', NULL, ?, ?, ?)`,
+      ).run(user.id, kind, mediaId, Number(last && last.pos) + 1, stamp);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    removeUpload(mediaKey);
+    if (imageKey) removeUpload(imageKey);
+    throw error;
+  }
+
+  const row = db.prepare('SELECT * FROM station_media WHERE id = ?').get(mediaId);
+  json(res, 201, { media: stationMediaView(row), station: creatorStationPayload(user) });
+}
+
+function deleteStationMedia(req, res, { user, params }) {
+  requireCreator(user, 'Only the creator can manage Station media.');
+  const id = toStringId(params.id);
+  const row = id ? db.prepare('SELECT * FROM station_media WHERE id = ?').get(id) : null;
+  if (!row) throw new HttpError(404, 'That Station media is gone.');
+  if (Number(row.user_id) !== Number(user.id)) throw new HttpError(403, 'That is not your Station media.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare("DELETE FROM station_playlist WHERE user_id = ? AND source = 'media' AND media_id = ?")
+      .run(user.id, id);
+    db.prepare('DELETE FROM station_media WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw error;
+  }
+  removeUpload(row.media_key);
+  removeUpload(row.image_key);
+  json(res, 200, { ok: true, deleted: id, station: creatorStationPayload(user) });
 }
 
 /* ------------------------------------------------------------------ */
@@ -8320,6 +8712,8 @@ const routes = [
   ['GET', /^\/api\/station$/, true, getStation],
   ['GET', /^\/api\/creator\/station$/, true, getCreatorStation],
   ['PUT', /^\/api\/creator\/station$/, true, updateCreatorStation],
+  ['POST', /^\/api\/creator\/station\/media$/, true, uploadStationMedia],
+  ['DELETE', /^\/api\/creator\/station\/media\/(\d+)$/, true, deleteStationMedia],
   ['GET', /^\/api\/creator\/dashboard$/, true, creatorDashboard],
   ['GET', /^\/api\/creator\/content$/, true, creatorContent],
   ['GET', /^\/api\/creator\/announcements$/, true, listCreatorAnnouncements],
@@ -8332,6 +8726,7 @@ const routes = [
 const PARAM_KEYS = {
   getProfile: ['username'],
   getIdCard: ['username'],
+  deleteStationMedia: ['id'],
   revokeSession: ['sessionId'],
   addFriend: ['username'],
   removeFriend: ['username'],

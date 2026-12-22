@@ -1067,6 +1067,63 @@ CREATE TABLE IF NOT EXISTS station_videos (
   PRIMARY KEY (user_id, post_id)
 );
 CREATE INDEX IF NOT EXISTS idx_station_videos_order ON station_videos(user_id, position);
+
+-- Version 10.0.0.2 additive tables: Station media library (videos and audio
+-- uploaded inside the Station, never posts) and the mixed ordered playlist.
+CREATE TABLE IF NOT EXISTS station_media (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('video', 'audio')),
+  media_key   TEXT NOT NULL,
+  media_mime  TEXT NOT NULL,
+  media_size  INTEGER NOT NULL DEFAULT 0,
+  duration    REAL NOT NULL DEFAULT 0,
+  width       INTEGER,
+  height      INTEGER,
+  image_key   TEXT,
+  image_size  INTEGER NOT NULL DEFAULT 0,
+  title       TEXT NOT NULL DEFAULT '',
+  artist      TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_station_media_user ON station_media(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_station_media_key ON station_media(media_key);
+CREATE INDEX IF NOT EXISTS idx_station_media_image ON station_media(image_key);
+
+CREATE TABLE IF NOT EXISTS station_playlist (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('video', 'audio')),
+  source     TEXT NOT NULL CHECK (source IN ('post', 'media')),
+  post_id    INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+  media_id   INTEGER REFERENCES station_media(id) ON DELETE CASCADE,
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT 0,
+  CHECK (
+    (source = 'post' AND post_id IS NOT NULL AND media_id IS NULL)
+    OR (source = 'media' AND media_id IS NOT NULL AND post_id IS NULL)
+  )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_station_playlist_post
+  ON station_playlist(user_id, post_id) WHERE source = 'post';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_station_playlist_media
+  ON station_playlist(user_id, media_id) WHERE source = 'media';
+CREATE INDEX IF NOT EXISTS idx_station_playlist_order ON station_playlist(user_id, position);
+CREATE INDEX IF NOT EXISTS idx_station_playlist_post_ref ON station_playlist(post_id);
+CREATE INDEX IF NOT EXISTS idx_station_playlist_media_ref ON station_playlist(media_id);
+`);
+
+// Keep legacy station_videos selections visible to the mixed playlist after an
+// upgrade. Idempotent: removed playlist entries also leave station_videos (see
+// updateCreatorStation), so a restart never restores an item the creator removed.
+db.exec(`
+INSERT OR IGNORE INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+SELECT sv.user_id, 'video', 'post', sv.post_id, NULL, sv.position, 0
+  FROM station_videos sv
+ WHERE NOT EXISTS (
+   SELECT 1 FROM station_playlist sp
+    WHERE sp.user_id = sv.user_id AND sp.source = 'post' AND sp.post_id = sv.post_id
+ );
 `);
 
 seedDatabase(db);

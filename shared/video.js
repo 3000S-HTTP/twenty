@@ -1,15 +1,16 @@
 /**
- * Strict byte-level validation for creator Video Posts.
+ * Strict byte-level validation for creator Video Posts and Station videos.
  *
- * Only two containers are accepted:
+ * Only three containers are accepted:
  *  - MP4 / ISO-BMFF with an H.264 (avc1/avc3) video track and, when present,
  *    an AAC (mp4a + MPEG-4 Audio) audio track.
+ *  - QuickTime MOV with the same H.264 video track and AAC audio (or no audio).
  *  - WebM (EBML DocType "webm") with VP8/VP9 video and, when present,
  *    Opus/Vorbis audio.
  *
- * QuickTime MOV, Matroska, HEVC/AV1/VP9-in-MP4/MP3-in-MP4 and every other
- * container or codec are rejected with a specific, human-readable error.
- * Nothing here trusts a filename, a browser MIME type or client metadata.
+ * Matroska, HEVC/AV1/VP9-in-MP4/MP3-in-MP4 and every other container or codec
+ * are rejected with a specific, human-readable error. Nothing here trusts a
+ * filename, a browser MIME type or client metadata.
  */
 
 export const MAX_POST_VIDEO_BYTES = 15 * 1024 * 1024;
@@ -17,11 +18,11 @@ export const MAX_POST_VIDEO_BYTES = 15 * 1024 * 1024;
 const MESSAGES = {
   EMPTY: 'Please choose a video file.',
   TOO_LARGE: 'That video is too large. Please choose a file under 15 MB.',
-  MOV: 'MOV videos are not supported. Please upload an MP4 (H.264/AAC) or WEBM video.',
-  CONTAINER: 'Please upload an MP4 (H.264/AAC) or WEBM video.',
-  VIDEO_CODEC: 'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.',
-  AUDIO_CODEC: 'Unsupported audio codec. Please use AAC in MP4 or Opus/Vorbis in WEBM.',
-  INVALID: 'That video file could not be read. Please choose an MP4 (H.264/AAC) or WEBM video.',
+  HEVC: 'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.',
+  CONTAINER: 'Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.',
+  VIDEO_CODEC: 'Unsupported video codec. Please use H.264 in MP4 or MOV, or VP8/VP9 in WEBM.',
+  AUDIO_CODEC: 'Unsupported audio codec. Please use AAC in MP4 or MOV, or Opus/Vorbis in WEBM.',
+  INVALID: 'That video file could not be read. Please choose an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.',
 };
 
 function fail(code, extra = {}) {
@@ -157,6 +158,10 @@ function parseStsd(handler, bytes, view, stsd) {
     let width = null;
     let height = null;
     for (const entry of entries) {
+      if (entry.type === 'hvc1' || entry.type === 'hev1' || entry.type === 'hvc2' || entry.type === 'hev2') {
+        // HEVC/H.265 (the iPhone MOV default): many browsers cannot play it.
+        return { error: 'HEVC' };
+      }
       if (entry.type === 'avc1' || entry.type === 'avc3') {
         if (entry.end - entry.start < 86) return { error: 'INVALID' };
         const children = readBoxes(bytes, view, entry.start + 86, entry.end);
@@ -165,7 +170,7 @@ function parseStsd(handler, bytes, view, stsd) {
         width = u16(view, entry.start + 32) || null;
         height = u16(view, entry.start + 34) || null;
       } else {
-        // hvc1/hev1 (HEVC), av01 (AV1), vp09 (VP9-in-MP4), mp4v, etc.
+        // av01 (AV1), vp09 (VP9-in-MP4), mp4v, etc.
         return { error: 'VIDEO_CODEC' };
       }
     }
@@ -183,7 +188,15 @@ function parseStsd(handler, bytes, view, stsd) {
       else if (version === 2) childStart += 36;
       if (childStart > entry.end) return { error: 'INVALID' };
       const children = readBoxes(bytes, view, childStart, entry.end);
-      const esds = findBox(children, 'esds');
+      let esds = findBox(children, 'esds');
+      if (!esds) {
+        // Some QuickTime encoders wrap the esds descriptor in a `wave` atom.
+        const wave = findBox(children, 'wave');
+        if (wave) {
+          const waveChildren = readBoxes(bytes, view, wave.dataStart, wave.end);
+          esds = findBox(waveChildren, 'esds');
+        }
+      }
       if (!esds) return { error: 'AUDIO_CODEC' };
       const objectType = esdsObjectType(bytes, view, esds.dataStart, esds.end);
       // 0x40 = MPEG-4 Audio (AAC-LC etc.), 0x66/0x67/0x68 = AAC profiles.
@@ -217,19 +230,29 @@ function mediaDuration(bytes, view, box, kind) {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
-function inspectMp4(bytes, view) {
+function inspectIsoBmff(bytes, view) {
   const top = readBoxes(bytes, view, 0, bytes.length);
   if (!top) return fail('INVALID');
   const ftyp = findBox(top, 'ftyp');
-  if (!ftyp) return fail('CONTAINER');
-  const brands = [];
-  if (ftyp.end - ftyp.dataStart >= 8) {
-    brands.push(ascii(bytes, ftyp.dataStart, 4));
-    for (let pos = ftyp.dataStart + 8; pos + 4 <= ftyp.end; pos += 4) {
-      brands.push(ascii(bytes, pos, 4));
+  let quicktime = false;
+  if (ftyp) {
+    const brands = [];
+    if (ftyp.end - ftyp.dataStart >= 8) {
+      brands.push(ascii(bytes, ftyp.dataStart, 4));
+      for (let pos = ftyp.dataStart + 8; pos + 4 <= ftyp.end; pos += 4) {
+        brands.push(ascii(bytes, pos, 4));
+      }
     }
+    // QuickTime declares the `qt  ` brand in the major or compatible list.
+    if (brands.some((brand) => brand === 'qt  ')) quicktime = true;
+  } else {
+    // Classic QuickTime files often start with wide/free/mdat/moov before ftyp.
+    const first = top[0];
+    if (!first || !['wide', 'free', 'skip', 'mdat', 'moov', 'pnot'].includes(first.type)) {
+      return fail('CONTAINER');
+    }
+    quicktime = true;
   }
-  if (brands.some((brand) => brand === 'qt  ')) return fail('MOV');
   const moov = findBox(top, 'moov');
   if (!moov) return fail('INVALID');
   const moovChildren = readBoxes(bytes, view, moov.dataStart, moov.end);
@@ -266,6 +289,7 @@ function inspectMp4(bytes, view) {
     const parsed = parseStsd(handler, bytes, view, stsd);
     if (handler === 'vide') {
       videoTracks += 1;
+      if (parsed.error === 'HEVC') return fail('HEVC');
       if (parsed.error === 'VIDEO_CODEC') return fail('VIDEO_CODEC');
       if (parsed.error) return fail('INVALID');
       videoCodec = parsed.codec || videoCodec;
@@ -287,9 +311,9 @@ function inspectMp4(bytes, view) {
   if (audioSeen && audioCodec !== 'aac') return fail('AUDIO_CODEC');
   return {
     ok: true,
-    container: 'mp4',
-    mime: 'video/mp4',
-    ext: 'mp4',
+    container: quicktime ? 'mov' : 'mp4',
+    mime: quicktime ? 'video/quicktime' : 'video/mp4',
+    ext: quicktime ? 'mov' : 'mp4',
     videoCodec,
     audioCodec: audioSeen ? audioCodec : null,
     duration,
@@ -394,7 +418,7 @@ function inspectWebm(bytes, view) {
   const docTypeEl = headerChildren.find((el) => el.id === 0x4282);
   const docType = docTypeEl ? ebmlString(bytes, docTypeEl).toLowerCase() : '';
   if (docType === 'matroska') {
-    return fail('CONTAINER', { message: 'Matroska (.mkv) is not supported. Please upload an MP4 (H.264/AAC) or WEBM video.' });
+    return fail('CONTAINER', { message: 'Matroska (.mkv) is not supported. Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.' });
   }
   if (docType !== 'webm') return fail('CONTAINER');
   if (!segment) return fail('INVALID');
@@ -496,9 +520,6 @@ export function inspectPostVideo(input, meta = {}) {
   else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   else return fail('EMPTY');
 
-  const name = String(meta.name || '').toLowerCase();
-  const mime = String(meta.mime || '').toLowerCase();
-  if (name.endsWith('.mov') || mime === 'video/quicktime' || mime === 'video/mov') return fail('MOV');
   if (!bytes.byteLength) return fail('EMPTY');
   if (bytes.byteLength > MAX_POST_VIDEO_BYTES) return fail('TOO_LARGE');
 
@@ -511,12 +532,10 @@ export function inspectPostVideo(input, meta = {}) {
   // ISO-BMFF / QuickTime: walk the first top-level boxes to locate ftyp/moov.
   if (bytes.byteLength >= 8) {
     const firstType = ascii(bytes, 4, 4);
-    if (firstType === 'ftyp') return inspectMp4(bytes, view);
+    if (firstType === 'ftyp') return inspectIsoBmff(bytes, view);
     // QuickTime files sometimes start with wide/free/mdat/moov before ftyp.
     if (['wide', 'free', 'skip', 'mdat', 'moov', 'pnot'].includes(firstType)) {
-      const top = readBoxes(bytes, view, 0, bytes.length);
-      if (top && findBox(top, 'ftyp')) return inspectMp4(bytes, view);
-      return fail('MOV');
+      return inspectIsoBmff(bytes, view);
     }
   }
   return fail('CONTAINER');

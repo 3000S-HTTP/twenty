@@ -11,7 +11,10 @@ import { buildZip, collectExport } from '../../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../../shared/postdna.js';
 import { inspectPostVideo, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
-import { stationPosition, stationTotalDuration } from '../../shared/station.js';
+import {
+  stationPosition, stationTotalDuration, parseStationItemRef, stationItemKey,
+  MAX_STATION_VIDEO_BYTES, MAX_STATION_AUDIO_BYTES, MAX_STATION_MEDIA_BYTES, STATION_FULL_MESSAGE,
+} from '../../shared/station.js';
 import {
   ONLINE_WINDOW_MS,
   ACTIVITY_TOUCH_MS,
@@ -114,7 +117,7 @@ const RESTRICTED_HANDLERS = new Set([
   'sendMessage', 'editMessage', 'deleteMessage', 'deleteMessages', 'reactToMessage',
   'pinMessage', 'unpinMessage', 'setTyping', 'markRead', 'createReport', 'saveMessage',
   'createFavorite', 'updateFavorite', 'setFavoriteItemCover', 'setFavoriteCover',
-  'votePoll', 'closePoll', 'updateCreatorStation',
+  'votePoll', 'closePoll', 'updateCreatorStation', 'uploadStationMedia', 'deleteStationMedia',
 ]);
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEVICE_TTL = 365 * 24 * 60 * 60 * 1000; // one year
@@ -1681,9 +1684,9 @@ async function saveAudio(env, file, prefix, maxBytes) {
   return key;
 }
 
-async function savePostVideoBuffer(env, buffer, info) {
-  const key = `postvideo_${randomToken(8)}.${info.ext}`;
-  const type = info.mime;
+/** Store an arbitrary binary upload in D1: one row for small files, or a
+ *  metadata row plus ordered parts (one atomic batch) for larger ones. */
+async function saveBinaryUpload(env, key, type, buffer) {
   const createdAt = Date.now();
   // A short clip fits in one uploads row.
   if (buffer.byteLength <= AUDIO_PART_BYTES) {
@@ -1694,7 +1697,7 @@ async function savePostVideoBuffer(env, buffer, info) {
       .run();
     return key;
   }
-  // Larger videos: metadata row (empty payload) plus ordered parts, written in
+  // Larger files: metadata row (empty payload) plus ordered parts, written in
   // one D1 batch so a failed upload leaves nothing behind. The /img function
   // and owner export both join upload_parts back together.
   const statements = [
@@ -1710,6 +1713,11 @@ async function savePostVideoBuffer(env, buffer, info) {
   }
   await env.DB.batch(statements);
   return key;
+}
+
+async function savePostVideoBuffer(env, buffer, info, prefix = 'postvideo') {
+  const key = `${prefix}_${randomToken(8)}.${info.ext}`;
+  return saveBinaryUpload(env, key, info.mime, buffer);
 }
 
 async function removeUpload(env, key) {
@@ -1759,6 +1767,7 @@ async function ownedMediaKey(env, userId, key) {
     ['SELECT 1 AS x FROM posts WHERE image = ? AND user_id = ? LIMIT 1', [key, userId]],
     ['SELECT 1 AS x FROM message_attachments WHERE key = ? AND message_id IN (SELECT id FROM messages WHERE sender_id = ?) LIMIT 1', [key, userId]],
     ['SELECT 1 AS x FROM songs WHERE (audio = ? OR cover = ?) AND user_id = ? LIMIT 1', [key, key, userId]],
+    ['SELECT 1 AS x FROM station_media WHERE (media_key = ? OR image_key = ?) AND user_id = ? LIMIT 1', [key, key, userId]],
     ['SELECT 1 AS x FROM users WHERE avatar = ? AND id = ? LIMIT 1', [key, userId]],
   ];
   for (const [sql, args] of checks) {
@@ -1859,6 +1868,26 @@ async function mediaHealth(_request, env, { user }) {
       });
     }
   }
+  try {
+    const stationRows = await env.DB.prepare(
+      'SELECT id, kind, title, media_key, media_mime, image_key, created_at FROM station_media WHERE user_id = ? ORDER BY id DESC LIMIT 500',
+    ).bind(user.id).all();
+    for (const row of stationRows.results || []) {
+      pushSkeleton({
+        id: `station:${row.id}:media`, scope: 'station-media', kind: row.kind === 'audio' ? 'audio' : 'video',
+        key: row.media_key, mime: row.media_mime || undefined, refId: Number(row.id),
+        label: row.title || '', createdAt: row.created_at, size: 0,
+      });
+      if (row.image_key) {
+        pushSkeleton({
+          id: `station:${row.id}:image`, scope: 'station-image', kind: 'image', key: row.image_key,
+          refId: Number(row.id), label: row.title || '', createdAt: row.created_at, size: 0,
+        });
+      }
+    }
+  } catch {
+    // Pre-migration database: no Station media table yet.
+  }
   // One batched lookup for the live keys, then mark each item.
   const live = new Map();
   const keyList = [...keys].filter((key) => MEDIA_KEY_RE.test(String(key)));
@@ -1914,6 +1943,17 @@ async function storageBreakdown(_request, env, { user }) {
   for (const row of songRows.results || []) {
     note(row.audio, 'media');
     note(row.cover, 'images');
+  }
+  try {
+    const stationRows = await env.DB.prepare(
+      'SELECT media_key, image_key, media_size, image_size FROM station_media WHERE user_id = ?',
+    ).bind(user.id).all();
+    for (const row of stationRows.results || []) {
+      note(row.media_key, 'media', row.media_size);
+      note(row.image_key, 'images', row.image_size);
+    }
+  } catch {
+    // Pre-migration database: no Station media table yet.
   }
   const live = new Map();
   const keyList = entries.map((entry) => entry.key).filter((key) => MEDIA_KEY_RE.test(key));
@@ -3608,6 +3648,12 @@ async function collectUserUploadKeys(env, userId) {
   const songs = await env.DB.prepare('SELECT audio, cover FROM songs WHERE user_id = ?').bind(userId).all();
   for (const row of songs.results || []) { add(row.audio); add(row.cover); }
   try {
+    const stationRows = await env.DB.prepare('SELECT media_key, image_key FROM station_media WHERE user_id = ?').bind(userId).all();
+    for (const row of stationRows.results || []) { add(row.media_key); add(row.image_key); }
+  } catch {
+    // Table may not exist until the additive migration runs; nothing to collect.
+  }
+  try {
     const covers = await env.DB.prepare('SELECT image_key FROM favorite_category_covers WHERE user_id = ?').bind(userId).all();
     for (const row of covers.results || []) add(row.image_key);
   } catch {
@@ -3687,7 +3733,7 @@ async function removeUserAccount(env, user) {
   // One atomic batch: archive survivors, drop the conversations, clear dangling
   // notifications, and delete the account row. D1 runs a batch in a single
   // transaction and rolls the whole thing back if any statement fails.
-  await env.DB.batch([
+  const statements = [
     env.DB.prepare(
       `INSERT OR IGNORE INTO saved_conversations
          (id, owner_id, removed_id, created_at, last_message_at, saved_at)
@@ -3756,7 +3802,22 @@ async function removeUserAccount(env, user) {
     env.DB.prepare('DELETE FROM favorite_item_covers WHERE favorite_id IN (SELECT id FROM profile_favorites WHERE user_id = ?)').bind(user.id),
     env.DB.prepare('DELETE FROM profile_favorites WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
-  ]);
+  ];
+  // Station tables are added by the additive 10.0.0.2 migration. Try the full
+  // atomic delete first; on a pre-migration database retry without them (the
+  // failed batch rolled back, so nothing was removed yet).
+  const usersDelete = statements[statements.length - 1];
+  const beforeUsers = statements.slice(0, -1);
+  const stationDeletes = [
+    env.DB.prepare('DELETE FROM station_playlist WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM station_media WHERE user_id = ?').bind(user.id),
+  ];
+  try {
+    await env.DB.batch([...beforeUsers, ...stationDeletes, usersDelete]);
+  } catch (error) {
+    if (!/no such table:\s*station_(playlist|media)/i.test(String(error && error.message))) throw error;
+    await env.DB.batch(statements);
+  }
 
   // The account is gone; remove its owned bytes that nothing references now.
   await purgeUploads(env, uploadKeys);
@@ -5783,6 +5844,7 @@ async function deletePost(_request, env, { user, params }) {
   await env.DB.prepare('DELETE FROM post_quotes WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM post_locations WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM station_videos WHERE post_id = ?').bind(id).run();
+  await env.DB.prepare("DELETE FROM station_playlist WHERE source = 'post' AND post_id = ?").bind(id).run();
   await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
   await pruneHashtags(env);
   await clearHomePin(env, id);
@@ -8039,6 +8101,7 @@ async function uploadReferenced(env, key) {
     ['SELECT 1 AS x FROM post_music WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM post_videos WHERE key = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
+    ['SELECT 1 AS x FROM station_media WHERE media_key = ? OR image_key = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
@@ -8085,6 +8148,8 @@ async function filterUnreferencedUploads(env, keys) {
       `SELECT key AS k FROM post_videos WHERE key IN (${marks})`,
       `SELECT audio AS k FROM songs WHERE audio IN (${marks})`,
       `SELECT cover AS k FROM songs WHERE cover IN (${marks})`,
+      `SELECT media_key AS k FROM station_media WHERE media_key IN (${marks})`,
+      `SELECT image_key AS k FROM station_media WHERE image_key IN (${marks})`,
       `SELECT avatar AS k FROM users WHERE avatar IN (${marks})`,
     ];
     for (const sql of queries) {
@@ -8288,6 +8353,155 @@ async function stationSettingsFor(env, userId) {
   }
 }
 
+/** One uploaded Station video or audio track (never a post). */
+function stationMediaView(row) {
+  const duration = Number(row.duration);
+  return {
+    id: Number(row.id),
+    kind: row.kind === 'audio' ? 'audio' : 'video',
+    source: 'media',
+    title: row.title || '',
+    artist: row.artist || '',
+    url: mediaUrl(row.media_key),
+    poster: row.image_key ? mediaUrl(row.image_key) : null,
+    image: row.image_key ? mediaUrl(row.image_key) : null,
+    duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    width: Number(row.width) || null,
+    height: Number(row.height) || null,
+    mime: row.media_mime || (row.kind === 'audio' ? 'audio/mpeg' : 'video/mp4'),
+    size: Number(row.media_size) || 0,
+    createdAt: row.created_at,
+  };
+}
+
+/** One mixed-playlist item wrapping a creator video post. */
+function stationPostItemView(row, position) {
+  const video = stationVideoView(row);
+  return {
+    key: `post:${video.id}`,
+    source: 'post',
+    kind: 'video',
+    id: Number(video.id),
+    postId: Number(video.id),
+    title: row.caption || '',
+    artist: '',
+    caption: row.caption || '',
+    url: video.url,
+    poster: video.poster,
+    image: video.poster,
+    duration: video.duration,
+    width: video.width,
+    height: video.height,
+    mime: video.mime,
+    size: video.size,
+    createdAt: video.createdAt,
+    position,
+  };
+}
+
+/** One mixed-playlist item wrapping an uploaded Station media row. */
+function stationMediaItemView(row, position) {
+  const media = stationMediaView(row);
+  return {
+    ...media,
+    key: `media:${media.id}`,
+    mediaId: media.id,
+    caption: media.title,
+    position,
+  };
+}
+
+const STATION_PLAYLIST_SQL = `
+  SELECT sp.source AS playlist_source, sp.position AS playlist_position,
+         p.id AS post_row_id, p.user_id AS post_user_id, p.caption, p.image, p.width, p.height,
+         p.created_at AS post_created_at, p.hidden_from_profile,
+         EXISTS (SELECT 1 FROM post_removals prm WHERE prm.post_id = p.id AND prm.restored_at IS NULL) AS post_removed,
+         pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+         pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height,
+         sm.id AS media_row_id, sm.kind AS media_kind, sm.media_key, sm.media_mime, sm.media_size,
+         sm.duration AS media_duration, sm.width AS media_width, sm.height AS media_height,
+         sm.image_key, sm.title AS media_title, sm.artist AS media_artist, sm.created_at AS media_created_at
+    FROM station_playlist sp
+    LEFT JOIN posts p ON sp.source = 'post' AND p.id = sp.post_id
+    LEFT JOIN post_videos pv ON pv.post_id = p.id
+    LEFT JOIN station_media sm ON sp.source = 'media' AND sm.id = sp.media_id
+   WHERE sp.user_id = ?
+   ORDER BY sp.position ASC, sp.id ASC`;
+
+/** Returns null when the additive playlist table has not been migrated yet. */
+async function stationPlaylistRows(env, userId) {
+  try {
+    const result = await env.DB.prepare(STATION_PLAYLIST_SQL).bind(userId).all();
+    return result.results || [];
+  } catch {
+    return null;
+  }
+}
+
+function stationItemsFromRows(rows, ownerId, forViewer) {
+  const items = [];
+  for (const row of rows) {
+    if (row.playlist_source === 'post') {
+      if (!row.post_row_id || !row.video_key) continue;
+      if (Number(row.post_user_id) !== Number(ownerId)) continue;
+      if (Number(row.post_removed || 0)) continue;
+      if (forViewer && Number(row.hidden_from_profile || 0)) continue;
+      items.push(stationPostItemView({
+        id: row.post_row_id,
+        caption: row.caption,
+        image: row.image,
+        width: row.width,
+        height: row.height,
+        created_at: row.post_created_at,
+        video_key: row.video_key,
+        video_mime: row.video_mime,
+        video_size: row.video_size,
+        video_duration: row.video_duration,
+        video_width: row.video_width,
+        video_height: row.video_height,
+      }, items.length));
+    } else if (row.playlist_source === 'media') {
+      if (!row.media_row_id || !row.media_key) continue;
+      items.push(stationMediaItemView({
+        id: row.media_row_id,
+        kind: row.media_kind,
+        title: row.media_title,
+        artist: row.media_artist,
+        media_key: row.media_key,
+        media_mime: row.media_mime,
+        media_size: row.media_size,
+        duration: row.media_duration,
+        width: row.media_width,
+        height: row.media_height,
+        image_key: row.image_key,
+        created_at: row.media_created_at,
+      }, items.length));
+    }
+  }
+  return items;
+}
+
+async function stationUsedBytes(env, userId) {
+  try {
+    const row = await env.DB.prepare(
+      'SELECT COALESCE(SUM(media_size + image_size), 0) AS used FROM station_media WHERE user_id = ?',
+    ).bind(userId).first();
+    return Number(row && row.used) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function creatorStationMediaRows(env, userId) {
+  try {
+    const result = await env.DB.prepare('SELECT * FROM station_media WHERE user_id = ? ORDER BY id DESC')
+      .bind(userId).all();
+    return result.results || [];
+  } catch {
+    return [];
+  }
+}
+
 function stationVideoView(row) {
   const duration = Number(row.video_duration);
   return {
@@ -8317,10 +8531,8 @@ async function creatorStationVideos(env, userId) {
   return result.results || [];
 }
 
-/** Ordered Station selection for one creator, filtered for the viewer. */
-async function stationVideosFor(env, owner, viewerId) {
-  if (!owner || owner.deleted_at || owner.deactivated_at) return [];
-  if (viewerId && (await mutedEither(env, viewerId, owner.id))) return [];
+/** Pre-migration fallback: ordered station_videos selection as post items. */
+async function legacyStationItemsFor(env, owner, viewerId) {
   const result = await env.DB.prepare(
     `SELECT p.id, p.caption, p.image, p.width, p.height, p.created_at,
             pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
@@ -8332,18 +8544,46 @@ async function stationVideosFor(env, owner, viewerId) {
         AND ${livePostClause('p')}
       ORDER BY sv.position ASC, p.id ASC`,
   ).bind(owner.id, owner.id).all();
-  return result.results || [];
+  return (result.results || []).map((row, position) => stationPostItemView(row, position));
+}
+
+/** Ordered mixed Station playlist for one creator, filtered for the viewer. */
+async function stationItemsForViewer(env, owner, viewerId) {
+  if (!owner || owner.deleted_at || owner.deactivated_at) return [];
+  if (viewerId && (await mutedEither(env, viewerId, owner.id))) return [];
+  const rows = await stationPlaylistRows(env, owner.id);
+  if (rows === null) return legacyStationItemsFor(env, owner, viewerId);
+  return stationItemsFromRows(rows, owner.id, true);
+}
+
+/** Legacy `videos` array shape kept for older clients: post videos only. */
+function legacyStationVideos(items) {
+  return items
+    .filter((item) => item.source === 'post')
+    .map((item) => ({
+      id: item.id,
+      url: item.url,
+      poster: item.poster,
+      caption: item.caption,
+      duration: item.duration,
+      width: item.width,
+      height: item.height,
+      mime: item.mime,
+      size: item.size,
+      createdAt: item.createdAt,
+    }));
 }
 
 async function stationPayloadForViewer(env, viewer) {
   const owner = await creatorAccount(env);
   const stamp = Date.now();
   if (!owner) {
-    return { serverTime: stamp, startedAt: null, enabled: false, owner: null, videos: [], totalDuration: 0 };
+    return { serverTime: stamp, startedAt: null, enabled: false, owner: null, videos: [], items: [], totalDuration: 0 };
   }
   const settings = await stationSettingsFor(env, owner.id);
-  const videos = (await stationVideosFor(env, owner, viewer.id)).map(stationVideoView);
-  const totalDuration = stationTotalDuration(videos.map((video) => video.duration));
+  const items = await stationItemsForViewer(env, owner, viewer.id);
+  const videos = legacyStationVideos(items);
+  const totalDuration = stationTotalDuration(items.map((item) => item.duration));
   return {
     serverTime: stamp,
     startedAt: settings && settings.started_at !== null && settings.started_at !== undefined
@@ -8356,6 +8596,7 @@ async function stationPayloadForViewer(env, viewer) {
       isCreator: true,
     },
     videos,
+    items,
     totalDuration,
   };
 }
@@ -8366,26 +8607,52 @@ async function getStation(_request, env, { user }) {
 
 async function creatorStationPayload(env, user) {
   const settings = await stationSettingsFor(env, user.id);
-  let selectedPostIds = [];
-  try {
-    const selectedRows = await env.DB.prepare(
-      `SELECT sv.post_id
-         FROM station_videos sv
-         JOIN posts p ON p.id = sv.post_id
-         JOIN post_videos pv ON pv.post_id = p.id
-        WHERE sv.user_id = ? AND p.user_id = ? AND ${livePostClause('p')}
-        ORDER BY sv.position ASC, p.id ASC`,
-    ).bind(user.id, user.id).all();
-    selectedPostIds = (selectedRows.results || []).map((row) => Number(row.post_id));
-  } catch {
-    selectedPostIds = [];
+  const rows = await stationPlaylistRows(env, user.id);
+  let items;
+  if (rows === null) {
+    // Pre-migration database: only the legacy station_videos selection exists.
+    let legacyIds = [];
+    try {
+      const selectedRows = await env.DB.prepare(
+        `SELECT sv.post_id
+           FROM station_videos sv
+           JOIN posts p ON p.id = sv.post_id
+           JOIN post_videos pv ON pv.post_id = p.id
+          WHERE sv.user_id = ? AND p.user_id = ? AND ${livePostClause('p')}
+          ORDER BY sv.position ASC, p.id ASC`,
+      ).bind(user.id, user.id).all();
+      legacyIds = (selectedRows.results || []).map((row) => Number(row.post_id));
+    } catch {
+      legacyIds = [];
+    }
+    items = [];
+    for (const id of legacyIds) {
+      const row = await env.DB.prepare(
+        `SELECT p.id, p.caption, p.image, p.width, p.height, p.created_at,
+                pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+                pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height
+           FROM posts p JOIN post_videos pv ON pv.post_id = p.id
+          WHERE p.id = ? AND p.user_id = ? AND ${livePostClause('p')}`,
+      ).bind(id, user.id).first();
+      if (row) items.push(stationPostItemView(row, items.length));
+    }
+  } else {
+    items = stationItemsFromRows(rows, user.id, false);
   }
-  const selectedSet = new Set(selectedPostIds);
+  const selectedPostIds = items.filter((item) => item.source === 'post').map((item) => item.id);
+  const selectedMediaIds = items.filter((item) => item.source === 'media').map((item) => item.id);
+  const selectedPostSet = new Set(selectedPostIds);
+  const selectedMediaSet = new Set(selectedMediaIds);
   const videos = (await creatorStationVideos(env, user.id)).map((row) => ({
     ...stationVideoView(row),
     hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
-    selected: selectedSet.has(Number(row.id)),
+    selected: selectedPostSet.has(Number(row.id)),
   }));
+  const media = (await creatorStationMediaRows(env, user.id)).map((row) => ({
+    ...stationMediaView(row),
+    inPlaylist: selectedMediaSet.has(Number(row.id)),
+  }));
+  const usedBytes = await stationUsedBytes(env, user.id);
   return {
     serverTime: Date.now(),
     enabled: !!(settings && Number(settings.enabled)),
@@ -8393,7 +8660,14 @@ async function creatorStationPayload(env, user) {
       ? Number(settings.started_at) : null,
     updatedAt: settings ? Number(settings.updated_at) || 0 : 0,
     videos,
+    media,
+    items,
+    playlist: items,
     selectedPostIds,
+    selectedMediaIds,
+    usedBytes,
+    maxBytes: MAX_STATION_MEDIA_BYTES,
+    remainingBytes: Math.max(0, MAX_STATION_MEDIA_BYTES - usedBytes),
   };
 }
 
@@ -8409,13 +8683,50 @@ async function updateCreatorStation(request, env, { user }) {
   if (enabledProvided && typeof body.enabled !== 'boolean') {
     throw new HttpError(400, 'Station enabled must be true or false.');
   }
+  const rawItems = body.items !== undefined ? body.items : body.playlist;
+  const itemsProvided = rawItems !== undefined;
   const rawPostIds = body.postIds !== undefined ? body.postIds : body.videos;
-  const postIdsProvided = rawPostIds !== undefined;
-  let postIds = null;
-  if (postIdsProvided) {
+  const postIdsProvided = !itemsProvided && rawPostIds !== undefined;
+  const seen = new Set();
+  let entries = null;
+
+  if (itemsProvided) {
+    if (!Array.isArray(rawItems)) throw new HttpError(400, 'Station items must be a list.');
+    entries = [];
+    for (const value of rawItems) {
+      const ref = parseStationItemRef(value);
+      if (!ref) throw new HttpError(400, 'That item is not available for the Station.');
+      const key = stationItemKey(ref.source, ref.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (ref.source === 'post') {
+        const row = await env.DB.prepare(
+          `SELECT p.id FROM posts p
+             JOIN post_videos pv ON pv.post_id = p.id
+             JOIN users u ON u.id = p.user_id
+            WHERE p.id = ? AND p.user_id = ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+              AND ${livePostClause('p')}`,
+        ).bind(ref.id, user.id).first();
+        if (!row) throw new HttpError(400, 'That video is not available for the Station.');
+        entries.push({ kind: 'video', source: 'post', postId: ref.id, mediaId: null });
+      } else {
+        let row = null;
+        try {
+          row = await env.DB.prepare('SELECT id, kind FROM station_media WHERE id = ? AND user_id = ?')
+            .bind(ref.id, user.id).first();
+        } catch {
+          row = null;
+        }
+        if (!row) throw new HttpError(400, 'That item is not available for the Station.');
+        entries.push({
+          kind: row.kind === 'audio' ? 'audio' : 'video',
+          source: 'media', postId: null, mediaId: ref.id,
+        });
+      }
+    }
+  } else if (postIdsProvided) {
     if (!Array.isArray(rawPostIds)) throw new HttpError(400, 'Station videos must be a list.');
-    postIds = [];
-    const seen = new Set();
+    entries = [];
     for (const value of rawPostIds) {
       const id = Number(value);
       if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'That video is not available for the Station.');
@@ -8429,7 +8740,7 @@ async function updateCreatorStation(request, env, { user }) {
             AND ${livePostClause('p')}`,
       ).bind(id, user.id).first();
       if (!row) throw new HttpError(400, 'That video is not available for the Station.');
-      postIds.push(id);
+      entries.push({ kind: 'video', source: 'post', postId: id, mediaId: null });
     }
   }
 
@@ -8442,7 +8753,6 @@ async function updateCreatorStation(request, env, { user }) {
     if (!current || !Number(current.enabled) || nextStartedAt === null) nextStartedAt = stamp;
   }
 
-  // One D1 batch is atomic: settings and the ordered selection change together.
   const statements = [
     env.DB.prepare(
       `INSERT INTO station_settings (user_id, enabled, started_at, updated_at)
@@ -8453,17 +8763,189 @@ async function updateCreatorStation(request, env, { user }) {
          updated_at = excluded.updated_at`,
     ).bind(user.id, nextEnabled ? 1 : 0, nextStartedAt, stamp),
   ];
-  if (postIdsProvided) {
-    statements.push(env.DB.prepare('DELETE FROM station_videos WHERE user_id = ?').bind(user.id));
-    postIds.forEach((postId, position) => {
-      statements.push(
-        env.DB.prepare('INSERT INTO station_videos (user_id, post_id, position) VALUES (?, ?, ?)')
-          .bind(user.id, postId, position),
+  const playlistStatements = [];
+  const legacyStatements = [];
+  if (entries) {
+    playlistStatements.push(env.DB.prepare('DELETE FROM station_playlist WHERE user_id = ?').bind(user.id));
+    entries.forEach((entry, position) => {
+      playlistStatements.push(
+        env.DB.prepare(
+          `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(user.id, entry.kind, entry.source, entry.postId, entry.mediaId, position, stamp),
       );
     });
+    // Legacy mirror: station_videos always matches the post entries of the
+    // playlist, so removing an item here also stops the backfill restoring it.
+    legacyStatements.push(env.DB.prepare('DELETE FROM station_videos WHERE user_id = ?').bind(user.id));
+    entries.forEach((entry, position) => {
+      if (entry.source === 'post') {
+        legacyStatements.push(
+          env.DB.prepare('INSERT INTO station_videos (user_id, post_id, position) VALUES (?, ?, ?)')
+            .bind(user.id, entry.postId, position),
+        );
+      }
+    });
   }
-  await env.DB.batch(statements);
+  // One D1 batch is atomic: settings, playlist and the legacy mirror change
+  // together. On a pre-migration database the playlist statements fail and a
+  // legacy-only update is retried so existing Station controls keep working.
+  try {
+    await env.DB.batch([...statements, ...playlistStatements, ...legacyStatements]);
+  } catch (error) {
+    if (itemsProvided || playlistStatements.length === 0) throw error;
+    await env.DB.batch([...statements, ...legacyStatements]);
+  }
   return json(200, await creatorStationPayload(env, user));
+}
+
+/* ---- Station media library: uploads and deletes ---------------------- */
+
+async function uploadStationMedia(request, env, { user }) {
+  requireCreator(user, 'Only the creator can add Station media.');
+  const contentType = request.headers.get('content-type') || '';
+  if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
+  const form = await request.formData();
+  const fileOf = (name) => {
+    const value = form.get(name);
+    return value && typeof value !== 'string' && value.size > 0 ? value : null;
+  };
+  const videoFile = fileOf('video');
+  const audioFile = fileOf('audio');
+  const genericFile = fileOf('file') || fileOf('media');
+  if (videoFile && audioFile) throw new HttpError(400, 'Upload one video or one audio track at a time.');
+  let kind = videoFile ? 'video' : audioFile ? 'audio' : '';
+  if (!kind && genericFile) {
+    const wanted = String(form.get('kind') || '').toLowerCase();
+    if (wanted !== 'video' && wanted !== 'audio') {
+      throw new HttpError(400, 'Choose whether to upload a video or an audio track.');
+    }
+    kind = wanted;
+  }
+  const file = videoFile || audioFile || genericFile;
+  if (!kind || !file) throw new HttpError(400, 'Please choose a video or audio file.');
+
+  const title = clampText(form.get('title'), 80);
+  const artist = clampText(form.get('artist'), 60);
+  const buffer = new Uint8Array(await file.arrayBuffer());
+  let info = null;
+  let mime = '';
+  let audioExt = '';
+  let duration = 0;
+  let width = null;
+  let height = null;
+
+  if (kind === 'video') {
+    if (buffer.byteLength > MAX_STATION_VIDEO_BYTES) {
+      throw new HttpError(413, 'That video is too large. Please choose a file under 15 MB.');
+    }
+    info = inspectPostVideo(buffer, { name: file.name, mime: file.type });
+    if (!info.ok) throw new HttpError(info.code === 'TOO_LARGE' ? 413 : 400, info.message);
+    const meta = resolvePostVideoMeta(info, {
+      duration: form.get('duration'), width: form.get('width'), height: form.get('height'),
+    });
+    duration = meta.duration || 0;
+    width = meta.width || null;
+    height = meta.height || null;
+    mime = info.mime;
+  } else {
+    if (!title) throw new HttpError(400, 'Give your track a name.');
+    if (buffer.byteLength > MAX_STATION_AUDIO_BYTES) {
+      throw new HttpError(413, 'That audio track is too large. Please pick one under 5 MB.');
+    }
+    audioExt = detectAudio(buffer);
+    if (!audioExt) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
+    const seconds = Number(form.get('duration'));
+    duration = Number.isFinite(seconds) && seconds > 0 && seconds <= 86400
+      ? Math.round(seconds * 1000) / 1000 : 0;
+    mime = MIME_BY_AUDIO_EXT[audioExt] || 'audio/mpeg';
+  }
+
+  const posterFile = fileOf('poster') || fileOf('cover') || fileOf('image');
+  let posterBytes = 0;
+  if (posterFile) {
+    if (posterFile.size > MAX_IMAGE_BYTES) throw new HttpError(413, 'That image is too large.');
+    const posterHead = new Uint8Array(await posterFile.slice(0, 16).arrayBuffer());
+    if (!detectImage(posterHead)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+    posterBytes = posterFile.size;
+  }
+  if ((await stationUsedBytes(env, user.id)) + buffer.byteLength + posterBytes > MAX_STATION_MEDIA_BYTES) {
+    throw new HttpError(413, STATION_FULL_MESSAGE);
+  }
+
+  let mediaKey = null;
+  let imageKey = null;
+  try {
+    if (kind === 'video') {
+      mediaKey = await savePostVideoBuffer(env, buffer, info, 'stationvideo');
+    } else {
+      mediaKey = await saveBinaryUpload(
+        env, `stationaudio_${randomToken(8)}.${audioExt}`, MIME_BY_AUDIO_EXT[audioExt], buffer,
+      );
+    }
+    if (posterFile) {
+      imageKey = await saveUpload(env, posterFile, kind === 'audio' ? 'stationcover' : 'stationposter', MAX_IMAGE_BYTES);
+    }
+  } catch (error) {
+    if (mediaKey) await removeUpload(env, mediaKey);
+    if (imageKey) await removeUpload(env, imageKey);
+    throw error;
+  }
+
+  const stamp = Date.now();
+  let mediaId = 0;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO station_media
+         (user_id, kind, media_key, media_mime, media_size, duration, width, height,
+          image_key, image_size, title, artist, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(user.id, kind, mediaKey, mime, buffer.byteLength, duration, width, height,
+      imageKey, posterBytes, title, artist, stamp).run();
+    const inserted = await env.DB.prepare('SELECT id FROM station_media WHERE media_key = ? AND user_id = ?')
+      .bind(mediaKey, user.id).first();
+    mediaId = inserted ? Number(inserted.id) : 0;
+    if (mediaId && String(form.get('addToPlaylist') ?? 'true') !== 'false') {
+      const last = await env.DB.prepare('SELECT COALESCE(MAX(position), -1) AS pos FROM station_playlist WHERE user_id = ?')
+        .bind(user.id).first();
+      await env.DB.prepare(
+        `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+         VALUES (?, ?, 'media', NULL, ?, ?, ?)`,
+      ).bind(user.id, kind, mediaId, Number(last && last.pos) + 1, stamp).run();
+    }
+  } catch (error) {
+    if (mediaId) {
+      try {
+        await env.DB.prepare("DELETE FROM station_playlist WHERE user_id = ? AND source = 'media' AND media_id = ?")
+          .bind(user.id, mediaId).run();
+      } catch { /* table may not exist */ }
+      try {
+        await env.DB.prepare('DELETE FROM station_media WHERE id = ?').bind(mediaId).run();
+      } catch { /* ignore */ }
+    }
+    await removeUpload(env, mediaKey);
+    if (imageKey) await removeUpload(env, imageKey);
+    throw error;
+  }
+
+  const row = await env.DB.prepare('SELECT * FROM station_media WHERE id = ?').bind(mediaId).first();
+  return json(201, { media: stationMediaView(row), station: await creatorStationPayload(env, user) });
+}
+
+async function deleteStationMedia(_request, env, { user, params }) {
+  requireCreator(user, 'Only the creator can manage Station media.');
+  const id = toStringId(params.id);
+  const row = id ? await env.DB.prepare('SELECT * FROM station_media WHERE id = ?').bind(id).first() : null;
+  if (!row) throw new HttpError(404, 'That Station media is gone.');
+  if (Number(row.user_id) !== Number(user.id)) throw new HttpError(403, 'That is not your Station media.');
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM station_playlist WHERE user_id = ? AND source = 'media' AND media_id = ?")
+      .bind(user.id, id),
+    env.DB.prepare('DELETE FROM station_media WHERE id = ?').bind(id),
+  ]);
+  await removeUpload(env, row.media_key);
+  await removeUpload(env, row.image_key);
+  return json(200, { ok: true, deleted: id, station: await creatorStationPayload(env, user) });
 }
 
 /* ------------------------------------------------------------------ */
@@ -8616,6 +9098,8 @@ const routes = [
   ['GET', /^\/api\/station$/, true, getStation],
   ['GET', /^\/api\/creator\/station$/, true, getCreatorStation],
   ['PUT', /^\/api\/creator\/station$/, true, updateCreatorStation],
+  ['POST', /^\/api\/creator\/station\/media$/, true, uploadStationMedia],
+  ['DELETE', /^\/api\/creator\/station\/media\/(\d+)$/, true, deleteStationMedia],
   ['GET', /^\/api\/creator\/dashboard$/, true, creatorDashboard],
   ['GET', /^\/api\/creator\/content$/, true, creatorContent],
   ['GET', /^\/api\/creator\/announcements$/, true, listCreatorAnnouncements],
@@ -8628,6 +9112,7 @@ const routes = [
 const PARAM_KEYS = {
   getProfile: ['username'],
   getIdCard: ['username'],
+  deleteStationMedia: ['id'],
   revokeSession: ['sessionId'],
   addFriend: ['username'],
   removeFriend: ['username'],

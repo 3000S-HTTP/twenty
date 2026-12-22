@@ -51,6 +51,9 @@ function claimPlayback(audio) {
     try { currentAudio.pause(); } catch { /* ignore */ }
   }
   currentAudio = audio;
+  try {
+    window.dispatchEvent(new CustomEvent('twenty:sound-claimed', { detail: { source: 'music' } }));
+  } catch { /* ignore */ }
 }
 
 function positiveNumber(value) {

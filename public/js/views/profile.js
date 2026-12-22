@@ -500,14 +500,16 @@ function musicCard(user, songs, reload, trackMusic) {
   const current = songs.slice(0, 1);
   if (!current.length && !user.isMe) return null;
 
-  const section = el('section', { class: 'profile-music', 'aria-label': t('songs.profileLabel') });
-  const head = el('div', { class: 'profile-music-head' },
-    el('h2', { class: 'profile-music-label' }, icon('music', 'sm'), el('span', { text: t('songs.profileLabel') })),
+  const section = el('section', { class: 'profile-music pm', 'aria-label': t('songs.profileLabel') });
+  const head = el('div', { class: 'pm-head' },
+    el('span', { class: 'pm-head-label' },
+      el('span', { class: 'pm-note', 'aria-hidden': 'true', text: '♫' }),
+      el('span', { text: t('songs.profileLabel') }),
+    ),
   );
 
   if (!current.length) {
     // Only the owner reaches this branch (a visitor never sees an empty section).
-    head.appendChild(el('span', { class: 'spacer' }));
     const empty = el('div', { class: 'profile-music-empty' },
       el('span', { class: 'profile-music-empty-icon' }, icon('music', 'sm')),
       el('span', { class: 'profile-music-empty-text', text: t('songs.emptyOwn') }),
@@ -522,9 +524,9 @@ function musicCard(user, songs, reload, trackMusic) {
 
   if (user.isMe) {
     const del = el('button', {
-      class: 'icon-btn plain profile-music-delete', type: 'button',
+      class: 'pm-head-btn pm-delete', type: 'button',
       'aria-label': t('songs.delete'), title: t('songs.delete'),
-    }, icon('trash'));
+    }, icon('trash', 'sm'));
     del.addEventListener('click', async () => {
       const ok = await confirmDialog({
         title: t('songs.deleteTitle'),
@@ -543,14 +545,11 @@ function musicCard(user, songs, reload, trackMusic) {
       }
     });
     head.append(
-      el('span', { class: 'spacer' }),
-      el('div', { class: 'profile-music-actions' },
-        el('button', {
-          class: 'btn sm btn-ghost profile-music-replace', type: 'button',
-          onClick: () => openSongUpload(reload, true),
-        }, icon('upload', 'sm'), t('songs.replace')),
-        del,
-      ),
+      el('button', {
+        class: 'pm-head-btn pm-replace', type: 'button',
+        onClick: () => openSongUpload(reload, true),
+      }, t('songs.replace')),
+      del,
     );
   }
 
@@ -558,62 +557,89 @@ function musicCard(user, songs, reload, trackMusic) {
   return section;
 }
 
+const PIXEL_PLAY = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h2v1h2v1h2v1h2v1h1v2h-1v1H8v1H6v1H4v1H2z"/></svg>';
+const PIXEL_PAUSE = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>';
+const PIXEL_REPEAT = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M8 0h1v1h1v1h1v1h-1v1H9v1H8V4H3v3H1V3h1V2h6zM11 5v4h-1v1H4v2H3v-1H2v-1H1V8h1V7h1V6h1v2h5V5z"/></svg>';
+const PIXEL_COVER = '<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1a1b3c" d="M0 0h16v16H0z"/><path fill="#f4c877" d="M10 2h3v1h1v3h-1v1h-3V6H9V3h1z"/><path fill="#4a3f6b" d="M0 11h2v-1h2V9h2v1h2v1h2V9h2V8h2v1h2v7H0z"/><path fill="#f0875f" d="M0 13h16v1H0z"/><path fill="#eceefb" d="M2 2h1v1H2zM6 4h1v1H6zM4 7h1v1H4z"/></svg>';
+
 function songCard(song, user, trackMusic) {
   const title = song.title || t('music.untitled');
   const artist = song.artist || `@${user.username}`;
   const fullName = [title, artist].filter(Boolean).join(' — ');
   const knownDuration = Number(song.duration) > 0 ? Number(song.duration) : 0;
 
-  const playBtn = el('button', {
-    class: 'song-play', type: 'button',
-    'aria-label': `${t('songs.play')} — ${fullName}`, title: t('songs.play'),
-  }, icon('play'));
+  const label = el('div', { class: 'pm-label' });
+  if (song.cover) {
+    label.appendChild(el('img', { src: song.cover, alt: '', loading: 'lazy', decoding: 'async' }));
+  } else {
+    label.appendChild(el('span', { class: 'pm-label-fallback', html: PIXEL_COVER }));
+  }
 
-  const bar = el('span', { class: 'song-progress-bar' });
-  const rail = el('span', { class: 'song-rail' }, bar);
-  const track = el('span', {
-    class: 'song-progress', role: 'slider', tabindex: '0',
-    'aria-label': t('songs.seek'), 'aria-valuemin': '0', 'aria-valuemax': '100',
-    'aria-valuenow': '0', 'aria-valuetext': '0:00',
-  }, rail);
-  const elapsed = el('span', { class: 'song-time song-elapsed', text: '0:00' });
-  const total = el('span', { class: 'song-time song-total', text: knownDuration ? formatClock(knownDuration) : '' });
-
-  const equalizer = el('span', { class: 'song-eq', 'aria-hidden': 'true' },
-    el('i'), el('i'), el('i'), el('i'));
-  const live = el('span', { class: 'sr-only', 'aria-live': 'polite' });
-  const status = el('div', { class: 'song-status', hidden: true },
-    icon('volumeOff', 'sm'),
-    el('span', { class: 'song-status-text', text: t('songs.playError') }));
-
-  const cover = el('div', { class: 'song-cover' },
-    song.cover
-      ? el('img', { src: song.cover, alt: '', loading: 'lazy', decoding: 'async' })
-      : icon('music'));
-
-  const info = el('div', { class: 'song-info' },
-    el('div', { class: 'song-title-row' },
-      el('span', { class: 'song-title', title },
-        el('bdi', { class: 'song-text', dir: 'auto', text: title })),
-      equalizer,
-    ),
-    el('span', { class: 'song-artist', title: artist },
-      el('bdi', { class: 'song-text', dir: 'auto', text: artist })),
-    status,
+  const turn = el('div', { class: 'pm-turn', 'aria-hidden': 'true' },
+    el('div', { class: 'pm-disc' }, label),
+    el('div', { class: 'pm-shine' }),
+    el('span', {
+      class: 'pm-arm',
+      html: '<svg viewBox="0 0 96 96" aria-hidden="true"><g class="needle"><path d="M84 12V40L71 58" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-linejoin="round"/><path d="M71 54l6 4-6 9-6-4z" fill="var(--pm-trim)" stroke="var(--ink)" stroke-width="1.5"/></g><circle cx="84" cy="12" r="6" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/><circle cx="84" cy="12" r="2" fill="var(--pm-trim)"/></svg>',
+    }),
   );
 
-  const card = el('div', {
-    class: 'song-card', role: 'group', 'aria-label': `${t('songs.profileLabel')} — ${fullName}`,
+  const equalizer = el('span', { class: 'pm-eq', 'aria-hidden': 'true' });
+  for (let i = 0; i < 7; i += 1) {
+    equalizer.appendChild(el('i', { style: { animationDelay: `${-(i * 0.17).toFixed(2)}s` } }));
+  }
+
+  const playBtn = el('button', {
+    class: 'pm-btn pm-play', type: 'button',
+    'aria-label': `${t('songs.play')} — ${fullName}`, title: t('songs.play'),
+    html: PIXEL_PLAY,
+  });
+  const repeatBtn = el('button', {
+    class: 'pm-btn pm-repeat', type: 'button',
+    'aria-label': t('songs.repeat'), title: t('songs.repeat'), 'aria-pressed': 'false',
+    html: PIXEL_REPEAT,
+  });
+
+  const info = el('div', { class: 'pm-info' },
+    el('h2', { class: 'pm-title', title }, el('bdi', { dir: 'auto', text: title })),
+    el('div', { class: 'pm-sub' },
+      el('span', { class: 'pm-artist', title }, el('bdi', { dir: 'auto', text: artist })),
+      equalizer,
+    ),
+    el('div', { class: 'pm-ctrl' }, playBtn, repeatBtn),
+  );
+
+  const top = el('div', { class: 'pm-top' }, turn, info);
+
+  const fill = el('span', { class: 'pm-fill' });
+  const thumb = el('span', { class: 'pm-thumb', 'aria-hidden': 'true' });
+  const track = el('div', {
+    class: 'pm-track', role: 'slider', tabindex: '0',
+    'aria-label': t('songs.seek'), 'aria-valuemin': '0', 'aria-valuemax': '100',
+    'aria-valuenow': '0', 'aria-valuetext': '0:00',
+  }, el('span', { class: 'pm-rail' }, fill), thumb);
+  const elapsed = el('span', { class: 'pm-now', text: '0:00' });
+  const total = el('span', { class: 'pm-total', text: knownDuration ? formatClock(knownDuration) : '0:00' });
+
+  const statusText = el('span', { class: 'pm-status-text', text: t('songs.playError') });
+  const retryBtn = el('button', { class: 'pm-retry', type: 'button' }, icon('retry', 'sm'), t('music.retry'));
+  const status = el('div', { class: 'pm-status', hidden: true, role: 'status' },
+    icon('volumeOff', 'sm'), statusText, retryBtn);
+  const live = el('span', { class: 'sr-only', 'aria-live': 'polite' });
+
+  const deck = el('div', {
+    class: 'pm-deck', role: 'group', 'aria-label': `${t('songs.profileLabel')} — ${fullName}`,
     'data-state': 'idle',
   },
-    cover,
-    info,
-    playBtn,
-    el('div', { class: 'song-progress-row', dir: 'ltr' }, elapsed, track, total),
+    top,
+    el('div', { class: 'pm-seek', dir: 'ltr' }, elapsed, track, total),
+    status,
     live,
   );
 
   let progress = { elapsed: 0, total: knownDuration, ratio: 0 };
+  let repeat = false;
+  let controller = null;
 
   const paintProgress = (next) => {
     progress = {
@@ -621,7 +647,9 @@ function songCard(song, user, trackMusic) {
       total: Number.isFinite(next.total) ? next.total : 0,
       ratio: Number.isFinite(next.ratio) ? next.ratio : 0,
     };
-    bar.style.width = `${(progress.ratio * 100).toFixed(2)}%`;
+    const percent = `${(progress.ratio * 100).toFixed(2)}%`;
+    fill.style.width = percent;
+    track.style.setProperty('--p', percent);
     elapsed.textContent = formatClock(progress.elapsed);
     if (progress.total > 0) total.textContent = formatClock(progress.total);
     track.setAttribute('aria-valuenow', String(Math.round(progress.ratio * 100)));
@@ -634,27 +662,31 @@ function songCard(song, user, trackMusic) {
     const active = state === 'loading' || state === 'buffering' || state === 'playing';
     const busy = state === 'loading' || state === 'buffering';
     const failed = state === 'error';
-    card.dataset.state = state;
-    card.classList.toggle('is-playing', active);
-    card.classList.toggle('is-busy', busy);
-    card.classList.toggle('is-error', failed);
-    playBtn.classList.toggle('is-playing', active);
+    deck.dataset.state = state;
+    deck.classList.toggle('is-playing', active);
+    deck.classList.toggle('is-busy', busy);
+    deck.classList.toggle('is-error', failed);
     playBtn.classList.toggle('is-busy', busy);
     playBtn.classList.toggle('is-error', failed);
     playBtn.setAttribute('aria-busy', String(busy));
-    equalizer.classList.toggle('is-playing', state === 'playing' || state === 'buffering');
-    const label = failed ? t('music.retry') : (active ? t('songs.pause') : t('songs.play'));
-    playBtn.title = label;
-    playBtn.setAttribute('aria-label', `${label} — ${fullName}`);
-    if (busy) playBtn.replaceChildren(el('span', { class: 'spinner sm', 'aria-hidden': 'true' }));
-    else playBtn.replaceChildren(icon(failed ? 'retry' : active ? 'pause' : 'play'));
+    const labelText = failed ? t('music.retry') : (active ? t('songs.pause') : t('songs.play'));
+    playBtn.title = labelText;
+    playBtn.setAttribute('aria-label', `${labelText} — ${fullName}`);
+    if (busy) playBtn.innerHTML = '<span class="spinner sm" aria-hidden="true"></span>';
+    else if (failed) playBtn.innerHTML = icon('retry', 'sm');
+    else playBtn.innerHTML = active ? PIXEL_PAUSE : PIXEL_PLAY;
     status.hidden = !failed;
     live.textContent = failed ? t('songs.playError')
       : state === 'loading' ? t('music.stateLoading')
       : state === 'buffering' ? t('music.stateBuffering') : '';
   };
 
-  const controller = createTrackController({
+  const handleState = (state) => {
+    paintState(state);
+    if (state === 'ended' && repeat && controller) controller.toggle();
+  };
+
+  controller = createTrackController({
     url: song.audio || '',
     startAt: 0,
     endAt: null,
@@ -662,7 +694,7 @@ function songCard(song, user, trackMusic) {
     // One metadata read on the owner's profile gives the real total before the
     // first tap; the network cost is a single small probe and it never autoplays.
     preload: 'metadata',
-    onState: paintState,
+    onState: handleState,
     onProgress: paintProgress,
     onError: () => toast(t('songs.playError'), 'error'),
   });
@@ -673,9 +705,15 @@ function songCard(song, user, trackMusic) {
   controller.prepare();
 
   playBtn.addEventListener('click', () => controller.toggle());
+  retryBtn.addEventListener('click', () => controller.toggle());
+  repeatBtn.addEventListener('click', () => {
+    repeat = !repeat;
+    repeatBtn.setAttribute('aria-pressed', String(repeat));
+    if (repeat && deck.dataset.state === 'ended') controller.toggle();
+  });
   bindSeekControl(track, controller, () => progress);
 
-  return card;
+  return deck;
 }
 
 function openSongUpload(reload, replacing = false) {

@@ -1,9 +1,10 @@
 import { el, icon, spinner, emptyState, toast, openModal, confirmDialog, avatar, clear, fullDate } from '../ui.js';
 import { api } from '../api.js';
-import { navigate, bindRoute, state } from '../store.js';
+import { navigate, bindRoute, state, onRouteCleanup } from '../store.js';
 import { postCard, repostCard } from '../postcard.js';
 import { t } from '../i18n.js';
 import { segmentedNav } from '../components.js';
+import { stationSection } from '../station.js';
 
 const PAGE_SIZE = 8;
 
@@ -73,12 +74,24 @@ export async function renderFeed(mount) {
   const annMount = el('div', { class: 'ann-banner-list', 'aria-live': 'polite' });
   wrap.appendChild(annMount);
 
+  // The creator's Station appears above the feed for signed-in viewers while it
+  // is on and has something to play; station.js hides it otherwise.
+  const stationMount = el('div', { class: 'home-station' });
+
   const list = el('div');
   const footer = el('div', { style: { marginTop: '.4rem' } });
   const moreBtn = el('button', { class: 'btn btn-block', type: 'button' }, t('action.loadMore'));
   footer.appendChild(moreBtn);
-  wrap.append(list, footer);
+  wrap.append(stationMount, list, footer);
   mount.appendChild(wrap);
+
+  if (state.user) {
+    const station = stationSection({ context: 'home' });
+    if (station) {
+      onRouteCleanup(station.dispose);
+      stationMount.appendChild(station.node);
+    }
+  }
 
   const ANNOUNCEMENT_DISMISSED_KEY = 'twenty_announcements_dismissed';
   function readDismissedAnnouncements() {

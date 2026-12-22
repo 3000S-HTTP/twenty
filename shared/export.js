@@ -313,6 +313,24 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     postVideos = [];
   }
   const postVideosByPost = new Map(postVideos.map((row) => [Number(row.post_id), row]));
+  // Creator Station: uploaded Station media (never posts) and the mixed
+  // playlist. These tables arrive with an additive migration, so a schema that
+  // predates them simply exports an empty Station.
+  let stationSettings = null;
+  let stationMedia = [];
+  let stationPlaylist = [];
+  try {
+    stationSettings = await q('SELECT * FROM station_settings WHERE user_id = ?', [userId]);
+    stationMedia = await q('SELECT * FROM station_media WHERE user_id = ? ORDER BY id ASC', [userId]);
+    stationPlaylist = await q(
+      'SELECT * FROM station_playlist WHERE user_id = ? ORDER BY position ASC, id ASC',
+      [userId],
+    );
+  } catch {
+    stationSettings = null;
+    stationMedia = [];
+    stationPlaylist = [];
+  }
   const comments = await paged(q, 'SELECT * FROM comments WHERE user_id = ?', [userId], 'id');
   const postLikes = await paged(q, 'SELECT * FROM likes WHERE user_id = ?', [userId], 'post_id');
   const commentLikes = await paged(q, 'SELECT * FROM comment_likes WHERE user_id = ?', [userId], 'comment_id');
@@ -517,6 +535,12 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     const file = await addMedia(row.key, row.mime, `post-${post.id}-video`);
     videoFiles.set(Number(post.id), file);
   }
+  const stationFiles = new Map();
+  for (const row of stationMedia) {
+    const file = await addMedia(row.media_key, row.media_mime, `station-${row.id}-${row.kind}`);
+    const image = row.image_key ? await addMedia(row.image_key, null, `station-${row.id}-image`) : null;
+    stationFiles.set(Number(row.id), { file, image });
+  }
   const avatarFile = user.avatar ? await addMedia(user.avatar, null, 'avatar') : null;
 
   const attachmentFiles = new Map();
@@ -649,6 +673,7 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
         '  saved.json            items you saved',
         '  notifications.json    notifications addressed to you',
         '  polls.json            polls you created and your votes',
+        '  station.json          your Station playlist and uploaded Station media',
         '  settings.json         your privacy and feed preferences',
         '  activity.json         your viewing history and release notes seen',
         '  media/                your own uploaded photos, videos, avatars and attachments',
@@ -784,6 +809,43 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
       ),
     },
     {
+      name: 'station.json',
+      data: JSON.stringify(
+        {
+          enabled: !!(stationSettings && stationSettings[0] && Number(stationSettings[0].enabled)),
+          startedAt: stationSettings && stationSettings[0] && stationSettings[0].started_at !== null
+            ? stationSettings[0].started_at : null,
+          media: stationMedia.map((row) => {
+            const files = stationFiles.get(Number(row.id)) || { file: null, image: null };
+            return {
+              id: row.id,
+              kind: row.kind,
+              title: row.title || '',
+              artist: row.artist || '',
+              mime: row.media_mime,
+              size: row.media_size,
+              duration: row.duration,
+              width: row.width ?? null,
+              height: row.height ?? null,
+              createdAt: row.created_at,
+              file: files.file,
+              imageFile: files.image,
+            };
+          }),
+          playlist: stationPlaylist.map((row) => ({
+            kind: row.kind,
+            source: row.source,
+            postId: row.post_id ?? null,
+            mediaId: row.media_id ?? null,
+            position: row.position,
+            createdAt: row.created_at,
+          })),
+        },
+        null,
+        2,
+      ),
+    },
+    {
       name: 'activity.json',
       data: JSON.stringify(
         {
@@ -833,6 +895,8 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
       posts: posts.length,
       postMedia: postMedia.length,
       postVideos: postVideos.length,
+      stationMedia: stationMedia.length,
+      stationPlaylist: stationPlaylist.length,
       comments: comments.length,
       postLikes: postLikes.length,
       commentReactions: commentLikes.length,
