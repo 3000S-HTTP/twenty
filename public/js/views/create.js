@@ -15,6 +15,7 @@ import { articleToolbar } from '../article.js';
 import { weatherSelectOptions, weatherLabel } from '../weather.js';
 import { buildMusicComposer } from '../music.js';
 import { quoteCard, quoteSnapshotFromPost, postHasVideo, locationField } from '../v10-ui.js';
+import { formatVideoClock } from '../post-video.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -56,16 +57,20 @@ export async function renderCreate(mount, { query } = {}) {
      Home and Notifications filters. The selected kind expands to show its label;
      every other kind stays icon-only. Choosing a kind repaints the stage. */
   let mode = hasQuoteParam ? 'note' : 'photo';
+  const modeItems = [
+    { id: 'photo', label: t('create.photo'), icon: 'image' },
+    { id: 'note', label: t('create.note'), icon: 'pencil' },
+    { id: 'music', label: t('create.music'), icon: 'music' },
+    { id: 'article', label: t('create.article'), icon: 'article' },
+    { id: 'poll', label: t('create.poll'), icon: 'poll' },
+  ];
+  // Video Posts are creator-only. The server enforces the same rule from the
+  // stored is_creator flag; this only keeps the tab out of other composers.
+  if (state.user?.isCreator) modeItems.push({ id: 'video', label: t('create.video'), icon: 'video' });
   const modeNav = segmentedNav({
     ariaLabel: t('create.title'),
     selected: mode,
-    items: [
-      { id: 'photo', label: t('create.photo'), icon: 'image' },
-      { id: 'note', label: t('create.note'), icon: 'pencil' },
-      { id: 'music', label: t('create.music'), icon: 'music' },
-      { id: 'article', label: t('create.article'), icon: 'article' },
-      { id: 'poll', label: t('create.poll'), icon: 'poll' },
-    ],
+    items: modeItems,
     onSelect: (id) => { mode = id; paint(); },
   });
 
@@ -87,6 +92,7 @@ export async function renderCreate(mount, { query } = {}) {
     uploadController?.abort();
     selected.forEach(revoke);
     selected = [];
+    clearVideoItem();
   });
   /** Real aggregate progress only; no per-file byte guessing and no pause. */
   const uploadQueue = createUploadManager({
@@ -431,6 +437,300 @@ export async function renderCreate(mount, { query } = {}) {
     return payload;
   }
 
+  /* ---- creator video mode ---- */
+  const MAX_POST_VIDEO_BYTES = 15 * 1024 * 1024;
+  /** @type {null | {file: File, url: string, posterUrl: string|null, posterBlob: Blob|null, name: string, size: number, duration: number, width: number|null, height: number|null}} */
+  let videoItem = null;
+  let videoLoading = false;
+  let videoBusy = false;
+  let videoError = '';
+
+  const videoInput = el('input', {
+    type: 'file', accept: 'video/mp4,video/webm,.mp4,.webm', class: 'sr-only',
+    'aria-label': t('video.chooseAria'),
+  });
+  const videoCaption = el('textarea', {
+    class: 'content-input', dir: 'auto', maxlength: '500',
+    placeholder: t('video.captionPlaceholder'), 'aria-label': t('video.caption'),
+  });
+  const videoCaptionSuggest = hashtagSuggest(videoCaption);
+  const videoErrorBox = el('div');
+  const videoShareBtn = el('button', { class: 'btn btn-primary lg', type: 'button' }, icon('send', 'sm'), t('video.publish'));
+  const videoCancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+
+  const videoDrop = el('div', {
+    class: 'dropzone video-dropzone', role: 'button', tabindex: '0', 'aria-label': t('video.chooseAria'),
+  },
+    icon('video'),
+    el('strong', { text: t('video.choose') }),
+    el('small', { text: t('video.chooseHint') }),
+  );
+  const openVideoPicker = () => { if (!videoBusy && !videoLoading) videoInput.click(); };
+  videoDrop.addEventListener('click', openVideoPicker);
+  videoDrop.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openVideoPicker(); }
+  });
+  ['dragenter', 'dragover'].forEach((type) =>
+    videoDrop.addEventListener(type, (event) => { event.preventDefault(); videoDrop.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach((type) =>
+    videoDrop.addEventListener(type, (event) => { event.preventDefault(); videoDrop.classList.remove('drag'); }));
+  videoDrop.addEventListener('drop', (event) => {
+    const file = event.dataTransfer?.files && event.dataTransfer.files[0];
+    if (file) handleVideoFile(file);
+  });
+  videoInput.addEventListener('change', () => {
+    const file = videoInput.files && videoInput.files[0];
+    videoInput.value = '';
+    if (file) handleVideoFile(file);
+  });
+
+  function clearVideoItem() {
+    if (!videoItem) return;
+    try { URL.revokeObjectURL(videoItem.url); } catch { /* ignore */ }
+    if (videoItem.posterUrl) {
+      try { URL.revokeObjectURL(videoItem.posterUrl); } catch { /* ignore */ }
+    }
+    videoItem = null;
+  }
+
+  /** Read duration/dimensions and grab one poster frame, entirely in the browser. */
+  function probeVideoFile(url) {
+    return new Promise((resolve, reject) => {
+      const probe = document.createElement('video');
+      probe.preload = 'auto';
+      probe.muted = true;
+      probe.playsInline = true;
+      probe.setAttribute('playsinline', '');
+      probe.setAttribute('webkit-playsinline', '');
+      probe.src = url;
+      let settled = false;
+      let captureTimer = null;
+      let capture = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (captureTimer) clearTimeout(captureTimer);
+        try { probe.removeAttribute('src'); probe.load(); } catch { /* ignore */ }
+        fn(value);
+      };
+      const fail = () => finish(reject, new Error('decode'));
+      const timer = setTimeout(fail, 25000);
+      probe.addEventListener('error', fail, { once: true });
+      probe.addEventListener('loadedmetadata', () => {
+        const duration = Number(probe.duration);
+        if (!Number.isFinite(duration) || duration <= 0 || duration > 86400) { fail(); return; }
+        const width = Number(probe.videoWidth) || null;
+        const height = Number(probe.videoHeight) || null;
+        capture = () => {
+          try {
+            const baseW = width || 1280;
+            const baseH = height || 720;
+            const scale = Math.min(1, 1280 / Math.max(baseW, baseH));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(2, Math.round(baseW * scale));
+            canvas.height = Math.max(2, Math.round(baseH * scale));
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob((blob) => {
+              if (!blob) { fail(); return; }
+              finish(resolve, { duration, width, height, posterBlob: blob });
+            }, 'image/jpeg', 0.86);
+          } catch {
+            fail();
+          }
+        };
+        const target = Math.min(Math.max(duration * 0.1, 0.05), Math.max(0, duration - 0.02), 1.5);
+        probe.addEventListener('seeked', capture, { once: true });
+        // Some browsers never fire seeked for a tiny/zero target; capture anyway.
+        captureTimer = setTimeout(() => { if (capture && !settled) capture(); }, 1200);
+        try { probe.currentTime = target; } catch { capture(); }
+      }, { once: true });
+    });
+  }
+
+  async function handleVideoFile(file) {
+    if (!file || videoLoading || videoBusy) return;
+    videoError = '';
+    clearVideoItem();
+    const name = String(file.name || 'video');
+    const ext = name.toLowerCase().includes('.') ? name.toLowerCase().split('.').pop() : '';
+    const type = String(file.type || '').toLowerCase();
+    if (ext === 'mov' || ext === 'qt' || type === 'video/quicktime') {
+      videoError = t('video.errMov');
+      paint();
+      return;
+    }
+    if (!file.size) {
+      videoError = t('video.errEmpty');
+      paint();
+      return;
+    }
+    if (file.size > MAX_POST_VIDEO_BYTES) {
+      videoError = t('video.errTooLarge');
+      paint();
+      return;
+    }
+    const mp4 = ext === 'mp4' || type === 'video/mp4';
+    const webm = ext === 'webm' || type === 'video/webm';
+    if (!mp4 && !webm) {
+      videoError = t('video.errType');
+      paint();
+      return;
+    }
+    videoLoading = true;
+    paint();
+    const url = URL.createObjectURL(file);
+    try {
+      const info = await probeVideoFile(url);
+      if (disposed) {
+        URL.revokeObjectURL(url);
+        if (info.posterBlob) { /* released with the blob */ }
+        return;
+      }
+      videoItem = {
+        file, url, name, size: file.size,
+        duration: info.duration, width: info.width, height: info.height,
+        posterBlob: info.posterBlob,
+        posterUrl: URL.createObjectURL(info.posterBlob),
+      };
+    } catch {
+      URL.revokeObjectURL(url);
+      videoError = t('video.errDecode');
+    } finally {
+      videoLoading = false;
+      if (!disposed) paint();
+    }
+  }
+
+  function buildVideoForm() {
+    const form = new FormData();
+    const isWebm = videoItem.file.type === 'video/webm' || videoItem.name.toLowerCase().endsWith('.webm');
+    form.append('video', videoItem.file, isWebm ? 'video.webm' : 'video.mp4');
+    form.append('image', videoItem.posterBlob, 'poster.jpg');
+    form.append('caption', videoCaption.value);
+    form.append('previewDisabled', String(previewDisabled));
+    form.append('videoDuration', String(videoItem.duration));
+    if (videoItem.width) form.append('videoWidth', String(videoItem.width));
+    if (videoItem.height) form.append('videoHeight', String(videoItem.height));
+    const meta = metaPayload();
+    form.append('spoiler', String(meta.spoiler));
+    form.append('spoilerLabel', meta.spoilerLabel);
+    form.append('spoilerLabelText', meta.spoilerLabelText);
+    form.append('contextStory', meta.contextStory);
+    form.append('contextPlace', meta.contextPlace);
+    form.append('contextMemoryAt', meta.contextMemoryAt);
+    form.append('contextSongId', meta.contextSongId);
+    form.append('weather', meta.weather);
+    form.append('collaborators', JSON.stringify(meta.collaborators));
+    if (meta.location) form.append('location', JSON.stringify(meta.location));
+    if (quotePost) form.append('quotedPostId', String(quotePost.id));
+    return form;
+  }
+
+  async function submitVideo() {
+    if (videoBusy || videoLoading) return;
+    if (!videoItem) {
+      videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: t('video.needFile') }));
+      return;
+    }
+    if (!videoItem.posterBlob) {
+      videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: t('video.errDecode') }));
+      return;
+    }
+    videoBusy = true;
+    videoErrorBox.replaceChildren();
+    videoShareBtn.disabled = true;
+    videoCancelBtn.disabled = true;
+    clear(videoShareBtn);
+    videoShareBtn.append(el('span', { class: 'spinner sm' }), t('create.sharing'));
+    uploadController = new AbortController();
+    try {
+      const { post } = await api.createPostWithProgress(buildVideoForm(), (ratio) => {
+        const percent = formatNumber(Math.min(100, Math.round((ratio || 0) * 100)));
+        clear(videoShareBtn);
+        videoShareBtn.append(el('span', { class: 'spinner sm' }), t('video.uploading', { percent }));
+      }, { signal: uploadController.signal });
+      toast(t('video.posted'), 'success');
+      videoCaption.value = '';
+      clearVideoItem();
+      videoBusy = false;
+      if (!disposed) navigate(post ? `/p/${post.id}` : '/');
+    } catch (error) {
+      videoBusy = false;
+      videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+      clear(videoShareBtn);
+      videoShareBtn.append(icon('send', 'sm'), t('video.publish'));
+      videoShareBtn.disabled = false;
+      videoCancelBtn.disabled = false;
+    } finally {
+      uploadController = null;
+    }
+  }
+
+  videoShareBtn.addEventListener('click', submitVideo);
+  videoCancelBtn.addEventListener('click', () => {
+    if (videoBusy) return;
+    clearVideoItem();
+    videoError = '';
+    videoErrorBox.replaceChildren();
+    paint();
+  });
+
+  function paintVideo() {
+    const qp = quotePanel();
+    if (qp) stage.appendChild(qp);
+    if (videoLoading) {
+      stage.appendChild(el('div', { class: 'video-probe' },
+        el('span', { class: 'spinner sm' }), el('span', { text: t('video.reading') })));
+      return;
+    }
+    if (!videoItem) {
+      stage.append(videoDrop, videoInput);
+      if (videoError) stage.appendChild(el('div', { class: 'form-error', role: 'alert', text: videoError }));
+      stage.appendChild(el('p', { class: 'hint mt', text: t('video.hint') }));
+      return;
+    }
+    const changeBtn = el('button', { class: 'btn sm btn-ghost', type: 'button', disabled: videoBusy }, icon('retry', 'sm'), t('video.change'));
+    changeBtn.addEventListener('click', () => {
+      clearVideoItem();
+      videoError = '';
+      paint();
+      setTimeout(() => videoInput.click(), 0);
+    });
+    const preview = el('div', { class: 'video-preview' },
+      el('video', {
+        class: 'video-preview-el',
+        src: videoItem.url,
+        poster: videoItem.posterUrl || undefined,
+        controls: true,
+        playsInline: true,
+        preload: 'metadata',
+      }),
+    );
+    stage.append(
+      el('div', { class: 'video-file-row' },
+        el('img', { class: 'video-poster-thumb', src: videoItem.posterUrl, alt: '' }),
+        el('div', { class: 'video-file-copy' },
+          el('strong', { class: 'video-file-name', text: videoItem.name }),
+          el('span', { class: 'hint', text: `${formatVideoClock(videoItem.duration)} · ${formatBytes(videoItem.size)}` }),
+        ),
+        changeBtn,
+      ),
+      preview,
+      videoInput,
+      el('div', { class: 'field mt' },
+        el('label', { text: t('video.caption') }),
+        videoCaption,
+        videoCaptionSuggest,
+        photoPreviewLabel,
+      ),
+      extrasPanel(),
+      videoErrorBox,
+      el('div', { class: 'row wrap' }, videoShareBtn, videoCancelBtn),
+    );
+  }
+
   /* ---- rendering ---- */
   function paint() {
     modeNav.set(mode);
@@ -439,6 +739,7 @@ export async function renderCreate(mount, { query } = {}) {
     else if (mode === 'music') paintMusic();
     else if (mode === 'article') paintArticle();
     else if (mode === 'poll') paintPoll();
+    else if (mode === 'video' && state.user?.isCreator) paintVideo();
     else paintPhoto();
   }
 

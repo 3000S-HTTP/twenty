@@ -17,6 +17,7 @@ import { weatherLayer, weatherChip, weatherSelectOptions, weatherLabel } from '.
 import { musicPlayer, musicHeaderChip, buildMusicComposer } from './music.js';
 import { postDnaPanel } from './postdna.js';
 import { quoteCard, locationChip, locationField, postHasVideo } from './v10-ui.js';
+import { postVideoPlayer, videoGridBadge } from './post-video.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -886,9 +887,10 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   const isPoll = !!post.pollId;
   const isArticle = !!post.article;
   const isMusic = !!post.music && !post.image;
+  const isVideo = !!post.video && !!post.video.url;
   const isNote = !post.image && !isPoll && !isArticle && !isMusic;
   const slides = postSlides(post);
-  const isCarousel = slides.length > 1;
+  const isCarousel = slides.length > 1 && !isVideo;
 
   let liked = post.liked;
   let likeCount = post.likeCount;
@@ -1302,7 +1304,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   }
   paintMusicChip();
 
-  const mediaImg = !isNote && !isMusic && !isCarousel ? el('img', {
+  const mediaImg = !isNote && !isMusic && !isCarousel && !isVideo ? el('img', {
     src: post.image,
     alt: post.caption || t('card.photoBy', { name: authorName(post.author) }),
     loading: 'lazy',
@@ -1311,6 +1313,18 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   let media = null;
   if (isMusic) {
     media = musicPostBody(post);
+  } else if (isVideo) {
+    const player = postVideoPlayer(post.video, {
+      poster: post.image,
+      caption: post.caption,
+      className: 'post-media post-video',
+      autoplay: true,
+    });
+    const covered = !!(post.spoiler && post.spoiler.enabled);
+    media = covered
+      ? withSpoiler(player, { label: spoilerLabelText(post), key: sessionKey(post.id, 'video') })
+      : player;
+    media = withWeather(media, post.weather);
   } else if (!isNote && !isPoll) {
     if (isCarousel) {
       media = carouselViewer(post, slides);
@@ -1464,8 +1478,9 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
   const linkUrl = isNote && !isPoll ? firstUrl(post.caption) : null;
   if (isPoll) return pollGridItem(post, { reposted });
   if (linkUrl) return linkGridItem(post, linkUrl, { reposted });
+  const hasVideo = !!(post.video && post.video.url);
   return el('button', {
-    class: `grid-item${isNote ? ' grid-note' : ''}${covered ? ' is-spoiled' : ''}`,
+    class: `grid-item${isNote ? ' grid-note' : ''}${covered ? ' is-spoiled' : ''}${hasVideo ? ' grid-video' : ''}`,
     type: 'button',
     'aria-label': post.caption || (post.quote ? t('quote.onlyLabel') : t('card.open')),
     onClick: onClick || (() => navigate(`/p/${post.id}`)),
@@ -1488,6 +1503,7 @@ export function gridItem(post, { reposted = false, onClick } = {}) {
     slides.length > 1
       ? el('span', { class: 'grid-carousel-badge' }, icon('images', 'sm'), formatNumber(slides.length))
       : null,
+    hasVideo ? videoGridBadge() : null,
     el('span', { class: 'grid-overlay' },
       el('span', {
         class: 'grid-like-count',

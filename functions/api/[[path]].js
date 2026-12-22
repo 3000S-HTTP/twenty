@@ -10,6 +10,8 @@
 import { buildZip, collectExport } from '../../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../../shared/postdna.js';
+import { inspectPostVideo, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
+import { stationPosition, stationTotalDuration } from '../../shared/station.js';
 import {
   ONLINE_WINDOW_MS,
   ACTIVITY_TOUCH_MS,
@@ -112,7 +114,7 @@ const RESTRICTED_HANDLERS = new Set([
   'sendMessage', 'editMessage', 'deleteMessage', 'deleteMessages', 'reactToMessage',
   'pinMessage', 'unpinMessage', 'setTyping', 'markRead', 'createReport', 'saveMessage',
   'createFavorite', 'updateFavorite', 'setFavoriteItemCover', 'setFavoriteCover',
-  'votePoll', 'closePoll',
+  'votePoll', 'closePoll', 'updateCreatorStation',
 ]);
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEVICE_TTL = 365 * 24 * 60 * 60 * 1000; // one year
@@ -782,11 +784,15 @@ function parseQuotedPostId(value) {
 
 async function validateQuotedPost(env, userId, quotedId) {
   const row = await env.DB.prepare(
-    `SELECT p.id, p.user_id, u.deleted_at, u.deactivated_at
+    `SELECT p.id, p.user_id, u.deleted_at, u.deactivated_at,
+            EXISTS(SELECT 1 FROM post_videos pv WHERE pv.post_id = p.id) AS has_video
        FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?`,
   ).bind(quotedId).first();
   if (!row || row.deleted_at || row.deactivated_at || (await postIsRemoved(env, quotedId))) {
     throw new HttpError(404, 'That post is unavailable to quote.');
+  }
+  if (Number(row.has_video)) {
+    throw new HttpError(400, 'Video posts cannot be quoted.');
   }
   if (await mutedEither(env, userId, row.user_id)) {
     throw new HttpError(404, 'That post is unavailable to quote.');
@@ -822,6 +828,21 @@ async function savePostLocation(env, postId, location) {
   if (!location) return;
   await env.DB.prepare('INSERT INTO post_locations (post_id, label, detail, created_at) VALUES (?, ?, ?, ?)')
     .bind(postId, location.label, location.detail || '', Date.now()).run();
+}
+
+/** Optional video payload for a Video Post; null for every other post. */
+function postVideo(row) {
+  if (!row || !row.video_key) return null;
+  const duration = Number(row.video_duration);
+  return {
+    url: mediaUrl(row.video_key),
+    mime: row.video_mime || 'video/mp4',
+    size: Number(row.video_size) || 0,
+    duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+    width: Number(row.video_width) || null,
+    height: Number(row.video_height) || null,
+    poster: row.image ? mediaUrl(row.image) : null,
+  };
 }
 
 function postView(row, pinnedId = null) {
@@ -870,6 +891,7 @@ function postView(row, pinnedId = null) {
     width: cover ? cover.width : row.width || null,
     height: cover ? cover.height : row.height || null,
     media,
+    video: postVideo(row),
     coverMediaId: cover && cover.id !== null ? cover.id : null,
     coverCrop: row.cover_crop ? cropValue(row.cover_crop) : (cover ? cover.crop : null),
     caption: row.caption || '',
@@ -1074,11 +1096,14 @@ const POST_SELECT = `
     mu.clip_start AS music_clip_start, mu.clip_end AS music_clip_end,
     mu.source AS music_source, mu.is_primary AS music_is_primary, mu.song_id AS music_song_id,
     pl.label AS location_label, pl.detail AS location_detail,
+    pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+    pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height,
     (SELECT json_object(
         'quotedPostId', pq.quoted_post_id,
         'available', CASE WHEN qp.id IS NOT NULL AND qu.id IS NOT NULL
           AND qu.deleted_at IS NULL AND qu.deactivated_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM post_removals prm2 WHERE prm2.post_id = qp.id AND prm2.restored_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM post_videos pvq WHERE pvq.post_id = qp.id)
           THEN 1 ELSE 0 END,
         'id', qp.id, 'caption', qp.caption, 'image', qp.image,
         'articleTitle', qp.article_title, 'articleBody', substr(qp.article_body, 1, 320),
@@ -1111,6 +1136,7 @@ const POST_SELECT = `
   LEFT JOIN songs s ON s.id = pcx.song_id
   LEFT JOIN post_music mu ON mu.post_id = p.id
   LEFT JOIN post_locations pl ON pl.post_id = p.id
+  LEFT JOIN post_videos pv ON pv.post_id = p.id
 `;
 
 /* A repost joins the reshared post with the resharer. The two leading `?`
@@ -1129,11 +1155,14 @@ const REPOST_SELECT = `
     mu.clip_start AS music_clip_start, mu.clip_end AS music_clip_end,
     mu.source AS music_source, mu.is_primary AS music_is_primary, mu.song_id AS music_song_id,
     pl.label AS location_label, pl.detail AS location_detail,
+    pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+    pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height,
     (SELECT json_object(
         'quotedPostId', pq.quoted_post_id,
         'available', CASE WHEN qp.id IS NOT NULL AND qu.id IS NOT NULL
           AND qu.deleted_at IS NULL AND qu.deactivated_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM post_removals prm2 WHERE prm2.post_id = qp.id AND prm2.restored_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM post_videos pvq WHERE pvq.post_id = qp.id)
           THEN 1 ELSE 0 END,
         'id', qp.id, 'caption', qp.caption, 'image', qp.image,
         'articleTitle', qp.article_title, 'articleBody', substr(qp.article_body, 1, 320),
@@ -1169,6 +1198,7 @@ const REPOST_SELECT = `
   LEFT JOIN songs s ON s.id = pcx.song_id
   LEFT JOIN post_music mu ON mu.post_id = p.id
   LEFT JOIN post_locations pl ON pl.post_id = p.id
+  LEFT JOIN post_videos pv ON pv.post_id = p.id
 `;
 
 const CONV_SELECT = `
@@ -1636,6 +1666,37 @@ async function saveAudio(env, file, prefix, maxBytes) {
 
   // Larger clips: metadata row (empty payload) plus ordered parts. D1 batches
   // run in one transaction, so a failed upload leaves nothing behind.
+  const statements = [
+    env.DB.prepare(
+      'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+    ).bind(key, type, buffer.byteLength, createdAt, new Uint8Array(0)),
+  ];
+  for (let offset = 0, part = 0; offset < buffer.byteLength; offset += AUDIO_PART_BYTES, part += 1) {
+    statements.push(
+      env.DB.prepare('INSERT INTO upload_parts (key, part, bytes) VALUES (?, ?, ?)')
+        .bind(key, part, buffer.slice(offset, Math.min(offset + AUDIO_PART_BYTES, buffer.byteLength))),
+    );
+  }
+  await env.DB.batch(statements);
+  return key;
+}
+
+async function savePostVideoBuffer(env, buffer, info) {
+  const key = `postvideo_${randomToken(8)}.${info.ext}`;
+  const type = info.mime;
+  const createdAt = Date.now();
+  // A short clip fits in one uploads row.
+  if (buffer.byteLength <= AUDIO_PART_BYTES) {
+    await env.DB.prepare(
+      'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind(key, type, buffer.byteLength, createdAt, buffer)
+      .run();
+    return key;
+  }
+  // Larger videos: metadata row (empty payload) plus ordered parts, written in
+  // one D1 batch so a failed upload leaves nothing behind. The /img function
+  // and owner export both join upload_parts back together.
   const statements = [
     env.DB.prepare(
       'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
@@ -3535,6 +3596,15 @@ async function collectUserUploadKeys(env, userId) {
     .bind(userId)
     .all();
   for (const row of media.results || []) add(row.image);
+  try {
+    const videos = await env.DB
+      .prepare('SELECT pv.key FROM post_videos pv JOIN posts p ON p.id = pv.post_id WHERE p.user_id = ?')
+      .bind(userId)
+      .all();
+    for (const row of videos.results || []) add(row.key);
+  } catch {
+    // Table may not exist until the additive migration runs; nothing to collect.
+  }
   const songs = await env.DB.prepare('SELECT audio, cover FROM songs WHERE user_id = ?').bind(userId).all();
   for (const row of songs.results || []) { add(row.audio); add(row.cover); }
   try {
@@ -5374,6 +5444,10 @@ async function createPost(request, env, { user }) {
   let musicMeta = null;
   let musicAudioFile = null;
   let musicCoverFile = null;
+  let videoFile = null;
+  let videoBuffer = null;
+  let videoInfo = null;
+  let videoMeta = null;
   let quotedPostId = null;
   let quoteTouched = false;
   let location = null;
@@ -5491,6 +5565,35 @@ async function createPost(request, env, { user }) {
     musicCoverFile = form.get('musicCover');
     if (musicAudioFile && typeof musicAudioFile === 'string') musicAudioFile = null;
     if (musicCoverFile && typeof musicCoverFile === 'string') musicCoverFile = null;
+    const videoFiles = form.getAll('video')
+      .filter((file) => file && typeof file !== 'string');
+    if (videoFiles.length) {
+      // Video Posts are creator-only, decided by the signed-in account's
+      // server-side flag and never by a client field or username.
+      requireCreator(user, 'Only the creator can post videos.');
+      if (videoFiles.length > 1) throw new HttpError(400, 'A post can hold only one video.');
+      videoFile = videoFiles[0];
+      if (files.length !== 1 || reuseMedia.length) throw new HttpError(400, 'A video post needs one poster image.');
+      if (musicMeta || musicAudioFile || musicCoverFile) {
+        throw new HttpError(400, 'Video posts cannot include a music clip.');
+      }
+      if (videoFile.size > MAX_POST_VIDEO_BYTES) {
+        throw new HttpError(413, 'That video is too large. Please choose a file under 15 MB.');
+      }
+      videoBuffer = new Uint8Array(await videoFile.arrayBuffer());
+      videoInfo = inspectPostVideo(videoBuffer, { name: videoFile.name, mime: videoFile.type });
+      if (!videoInfo.ok) {
+        throw new HttpError(videoInfo.code === 'TOO_LARGE' ? 413 : 400, videoInfo.message);
+      }
+      videoMeta = resolvePostVideoMeta(videoInfo, {
+        duration: form.get('videoDuration'),
+        width: form.get('videoWidth'),
+        height: form.get('videoHeight'),
+      });
+      if (!videoMeta.duration) {
+        throw new HttpError(400, 'Could not read the video duration. Please try another file.');
+      }
+    }
     if (form.get('quotedPostId') !== null) {
       quotedPostId = parseQuotedPostId(form.get('quotedPostId'));
       quoteTouched = true;
@@ -5512,12 +5615,17 @@ async function createPost(request, env, { user }) {
   // Save every slide first; if any upload fails, remove the ones already saved
   // so a failed carousel never leaves orphaned bytes behind.
   const keys = [];
+  let videoKey = null;
   try {
     for (const file of files) {
       keys.push(await saveUpload(env, file, 'post', MAX_IMAGE_BYTES));
     }
+    if (videoFile && videoInfo && videoBuffer) {
+      videoKey = await savePostVideoBuffer(env, videoBuffer, videoInfo);
+    }
   } catch (error) {
     for (const key of keys) await removeUpload(env, key);
+    if (videoKey) await removeUpload(env, videoKey);
     throw error;
   }
 
@@ -5543,6 +5651,7 @@ async function createPost(request, env, { user }) {
   }
   if (!slides.length && (files.length || reuseMedia.length)) {
     for (const key of keys) await removeUpload(env, key);
+    if (videoKey) await removeUpload(env, videoKey);
     throw new HttpError(400, 'Please choose an image.');
   }
 
@@ -5560,6 +5669,7 @@ async function createPost(request, env, { user }) {
     }
   } catch (error) {
     for (const key of keys) await removeUpload(env, key);
+    if (videoKey) await removeUpload(env, videoKey);
     throw error;
   }
 
@@ -5597,6 +5707,14 @@ async function createPost(request, env, { user }) {
       if (chosen) {
         await env.DB.prepare('UPDATE posts SET cover_media_id = ? WHERE id = ?').bind(chosen.id, postId).run();
       }
+    }
+    if (videoKey && videoInfo && videoMeta && videoBuffer) {
+      await env.DB.prepare(
+        `INSERT INTO post_videos (post_id, key, mime, size, duration, width, height, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(postId, videoKey, videoInfo.mime, videoBuffer.byteLength, videoMeta.duration, videoMeta.width, videoMeta.height, createdAt)
+        .run();
     }
     if (pollInput) {
       const pollId = await storePoll(env, pollInput, { ownerId: user.id, context: 'post', postId });
@@ -5644,6 +5762,7 @@ async function createPost(request, env, { user }) {
       }
     }
     for (const key of keys) await removeUpload(env, key);
+    if (videoKey) await removeUpload(env, videoKey);
     if (musicResolved) for (const key of musicResolved.created) await removeUpload(env, key);
     throw error;
   }
@@ -5659,9 +5778,11 @@ async function deletePost(_request, env, { user, params }) {
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
   const media = await env.DB.prepare('SELECT image FROM post_media WHERE post_id = ?').bind(id).all();
   const music = await env.DB.prepare('SELECT audio, cover FROM post_music WHERE post_id = ?').bind(id).first();
+  const video = await env.DB.prepare('SELECT key FROM post_videos WHERE post_id = ?').bind(id).first();
   await env.DB.prepare('DELETE FROM polls WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM post_quotes WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM post_locations WHERE post_id = ?').bind(id).run();
+  await env.DB.prepare('DELETE FROM station_videos WHERE post_id = ?').bind(id).run();
   await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
   await pruneHashtags(env);
   await clearHomePin(env, id);
@@ -5670,6 +5791,7 @@ async function deletePost(_request, env, { user, params }) {
     ...(media.results || []).map((item) => item.image),
     music && music.audio,
     music && music.cover,
+    video && video.key,
   ].filter(Boolean));
   await cleanupUploads(env, [...keys]);
   return json(200, { ok: true });
@@ -6108,7 +6230,8 @@ async function updatePost(request, env, { user, params }) {
   const hasQuote = quoteTouched
     ? quotedPostId !== null
     : !!(await env.DB.prepare('SELECT 1 AS x FROM post_quotes WHERE post_id = ?').bind(id).first());
-  if (!image && !caption && !articleBody && !hasMusic && !hasQuote) throw new HttpError(400, 'A note cannot be empty.');
+  const hasVideo = !!(await env.DB.prepare('SELECT 1 AS x FROM post_videos WHERE post_id = ?').bind(id).first());
+  if (!image && !caption && !articleBody && !hasMusic && !hasQuote && !hasVideo) throw new HttpError(400, 'A note cannot be empty.');
 
   const mediaRows = await env.DB.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')
     .bind(id)
@@ -7914,6 +8037,7 @@ async function uploadReferenced(env, key) {
     ['SELECT 1 AS x FROM posts WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM post_media WHERE image = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM post_music WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
+    ['SELECT 1 AS x FROM post_videos WHERE key = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM songs WHERE audio = ? OR cover = ? LIMIT 1', [key, key]],
     ['SELECT 1 AS x FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
@@ -7958,6 +8082,7 @@ async function filterUnreferencedUploads(env, keys) {
       `SELECT image AS k FROM post_media WHERE image IN (${marks})`,
       `SELECT audio AS k FROM post_music WHERE audio IN (${marks})`,
       `SELECT cover AS k FROM post_music WHERE cover IN (${marks})`,
+      `SELECT key AS k FROM post_videos WHERE key IN (${marks})`,
       `SELECT audio AS k FROM songs WHERE audio IN (${marks})`,
       `SELECT cover AS k FROM songs WHERE cover IN (${marks})`,
       `SELECT avatar AS k FROM users WHERE avatar IN (${marks})`,
@@ -8143,6 +8268,205 @@ async function touchConversation(env, conversationId) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Profile Station (creator Video Posts loop)                          */
+/* ------------------------------------------------------------------ */
+
+/** The single creator account. Authorization always uses the server-side
+ *  `is_creator` flag, never a username or client field. */
+async function creatorAccount(env) {
+  return env.DB.prepare(
+    'SELECT * FROM users WHERE is_creator = 1 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1',
+  ).first();
+}
+
+async function stationSettingsFor(env, userId) {
+  try {
+    return await env.DB.prepare('SELECT * FROM station_settings WHERE user_id = ?').bind(userId).first();
+  } catch {
+    // Pre-migration database: the Station simply behaves as never configured.
+    return null;
+  }
+}
+
+function stationVideoView(row) {
+  const duration = Number(row.video_duration);
+  return {
+    id: row.id,
+    url: mediaUrl(row.video_key),
+    poster: row.image ? mediaUrl(row.image) : null,
+    caption: row.caption || '',
+    duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    width: Number(row.video_width) || Number(row.width) || null,
+    height: Number(row.video_height) || Number(row.height) || null,
+    mime: row.video_mime || 'video/mp4',
+    size: Number(row.video_size) || 0,
+    createdAt: row.created_at,
+  };
+}
+
+async function creatorStationVideos(env, userId) {
+  const result = await env.DB.prepare(
+    `SELECT p.id, p.caption, p.image, p.width, p.height, p.created_at, p.hidden_from_profile,
+            pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+            pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height
+       FROM posts p
+       JOIN post_videos pv ON pv.post_id = p.id
+      WHERE p.user_id = ? AND ${livePostClause('p')}
+      ORDER BY p.id DESC`,
+  ).bind(userId).all();
+  return result.results || [];
+}
+
+/** Ordered Station selection for one creator, filtered for the viewer. */
+async function stationVideosFor(env, owner, viewerId) {
+  if (!owner || owner.deleted_at || owner.deactivated_at) return [];
+  if (viewerId && (await mutedEither(env, viewerId, owner.id))) return [];
+  const result = await env.DB.prepare(
+    `SELECT p.id, p.caption, p.image, p.width, p.height, p.created_at,
+            pv.key AS video_key, pv.mime AS video_mime, pv.size AS video_size,
+            pv.duration AS video_duration, pv.width AS video_width, pv.height AS video_height
+       FROM station_videos sv
+       JOIN posts p ON p.id = sv.post_id
+       JOIN post_videos pv ON pv.post_id = p.id
+      WHERE sv.user_id = ? AND p.user_id = ? AND p.hidden_from_profile = 0
+        AND ${livePostClause('p')}
+      ORDER BY sv.position ASC, p.id ASC`,
+  ).bind(owner.id, owner.id).all();
+  return result.results || [];
+}
+
+async function stationPayloadForViewer(env, viewer) {
+  const owner = await creatorAccount(env);
+  const stamp = Date.now();
+  if (!owner) {
+    return { serverTime: stamp, startedAt: null, enabled: false, owner: null, videos: [], totalDuration: 0 };
+  }
+  const settings = await stationSettingsFor(env, owner.id);
+  const videos = (await stationVideosFor(env, owner, viewer.id)).map(stationVideoView);
+  const totalDuration = stationTotalDuration(videos.map((video) => video.duration));
+  return {
+    serverTime: stamp,
+    startedAt: settings && settings.started_at !== null && settings.started_at !== undefined
+      ? Number(settings.started_at) : null,
+    enabled: !!(settings && Number(settings.enabled)),
+    owner: {
+      username: owner.username,
+      displayName: owner.display_name || owner.username,
+      avatar: mediaUrl(owner.avatar),
+      isCreator: true,
+    },
+    videos,
+    totalDuration,
+  };
+}
+
+async function getStation(_request, env, { user }) {
+  return json(200, await stationPayloadForViewer(env, user));
+}
+
+async function creatorStationPayload(env, user) {
+  const settings = await stationSettingsFor(env, user.id);
+  let selectedPostIds = [];
+  try {
+    const selectedRows = await env.DB.prepare(
+      `SELECT sv.post_id
+         FROM station_videos sv
+         JOIN posts p ON p.id = sv.post_id
+         JOIN post_videos pv ON pv.post_id = p.id
+        WHERE sv.user_id = ? AND p.user_id = ? AND ${livePostClause('p')}
+        ORDER BY sv.position ASC, p.id ASC`,
+    ).bind(user.id, user.id).all();
+    selectedPostIds = (selectedRows.results || []).map((row) => Number(row.post_id));
+  } catch {
+    selectedPostIds = [];
+  }
+  const selectedSet = new Set(selectedPostIds);
+  const videos = (await creatorStationVideos(env, user.id)).map((row) => ({
+    ...stationVideoView(row),
+    hiddenFromProfile: !!Number(row.hidden_from_profile || 0),
+    selected: selectedSet.has(Number(row.id)),
+  }));
+  return {
+    serverTime: Date.now(),
+    enabled: !!(settings && Number(settings.enabled)),
+    startedAt: settings && settings.started_at !== null && settings.started_at !== undefined
+      ? Number(settings.started_at) : null,
+    updatedAt: settings ? Number(settings.updated_at) || 0 : 0,
+    videos,
+    selectedPostIds,
+  };
+}
+
+async function getCreatorStation(_request, env, { user }) {
+  requireCreator(user);
+  return json(200, await creatorStationPayload(env, user));
+}
+
+async function updateCreatorStation(request, env, { user }) {
+  requireCreator(user);
+  const body = await readJson(request);
+  const enabledProvided = body.enabled !== undefined;
+  if (enabledProvided && typeof body.enabled !== 'boolean') {
+    throw new HttpError(400, 'Station enabled must be true or false.');
+  }
+  const rawPostIds = body.postIds !== undefined ? body.postIds : body.videos;
+  const postIdsProvided = rawPostIds !== undefined;
+  let postIds = null;
+  if (postIdsProvided) {
+    if (!Array.isArray(rawPostIds)) throw new HttpError(400, 'Station videos must be a list.');
+    postIds = [];
+    const seen = new Set();
+    for (const value of rawPostIds) {
+      const id = Number(value);
+      if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'That video is not available for the Station.');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const row = await env.DB.prepare(
+        `SELECT p.id FROM posts p
+           JOIN post_videos pv ON pv.post_id = p.id
+           JOIN users u ON u.id = p.user_id
+          WHERE p.id = ? AND p.user_id = ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+            AND ${livePostClause('p')}`,
+      ).bind(id, user.id).first();
+      if (!row) throw new HttpError(400, 'That video is not available for the Station.');
+      postIds.push(id);
+    }
+  }
+
+  const stamp = Date.now();
+  const current = await stationSettingsFor(env, user.id);
+  const nextEnabled = enabledProvided ? body.enabled : !!(current && Number(current.enabled));
+  let nextStartedAt = current && current.started_at !== null && current.started_at !== undefined
+    ? Number(current.started_at) : null;
+  if (nextEnabled) {
+    if (!current || !Number(current.enabled) || nextStartedAt === null) nextStartedAt = stamp;
+  }
+
+  // One D1 batch is atomic: settings and the ordered selection change together.
+  const statements = [
+    env.DB.prepare(
+      `INSERT INTO station_settings (user_id, enabled, started_at, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         enabled = excluded.enabled,
+         started_at = excluded.started_at,
+         updated_at = excluded.updated_at`,
+    ).bind(user.id, nextEnabled ? 1 : 0, nextStartedAt, stamp),
+  ];
+  if (postIdsProvided) {
+    statements.push(env.DB.prepare('DELETE FROM station_videos WHERE user_id = ?').bind(user.id));
+    postIds.forEach((postId, position) => {
+      statements.push(
+        env.DB.prepare('INSERT INTO station_videos (user_id, post_id, position) VALUES (?, ?, ?)')
+          .bind(user.id, postId, position),
+      );
+    });
+  }
+  await env.DB.batch(statements);
+  return json(200, await creatorStationPayload(env, user));
+}
+
+/* ------------------------------------------------------------------ */
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -8289,6 +8613,9 @@ const routes = [
   ['GET', /^\/api\/moderation\/appeals$/, true, listModerationAppeals],
   ['POST', /^\/api\/moderation\/appeals\/(\d+)\/decision$/, true, decideAppeal],
   ['GET', /^\/api\/moderation\/history$/, true, moderationHistory],
+  ['GET', /^\/api\/station$/, true, getStation],
+  ['GET', /^\/api\/creator\/station$/, true, getCreatorStation],
+  ['PUT', /^\/api\/creator\/station$/, true, updateCreatorStation],
   ['GET', /^\/api\/creator\/dashboard$/, true, creatorDashboard],
   ['GET', /^\/api\/creator\/content$/, true, creatorContent],
   ['GET', /^\/api\/creator\/announcements$/, true, listCreatorAnnouncements],

@@ -11,10 +11,27 @@ import { el, icon, openModal } from './ui.js';
 import { t } from './i18n.js';
 
 /** The application version. Bump together with a new ANNOUNCEMENTS entry. */
-export const APP_VERSION = '10.0.0';
+export const APP_VERSION = '10.0.0.1';
 
 /** Newest first. Each announcement has a heading, a lead line and feature groups. */
 export const ANNOUNCEMENTS = {
+  '10.0.0.1': {
+    version: '10.0.0.1',
+    headingKey: 'whatsNew.v1001.heading',
+    leadKey: 'whatsNew.v1001.lead',
+    groups: [
+      { titleKey: 'history.v1001.s1.title', items: [
+        { icon: 'video', titleKey: 'whatsNew.v1001.videoTitle', bodyKey: 'history.v1001.s1.p1' },
+      ] },
+      { titleKey: 'history.v1001.s2.title', items: [
+        { icon: 'play', titleKey: 'whatsNew.v1001.stationTitle', bodyKey: 'history.v1001.s2.p1' },
+      ] },
+      { titleKey: 'history.v1001.s3.title', items: [
+        { icon: 'music', titleKey: 'whatsNew.v1001.musicTitle', bodyKey: 'history.v1001.s3.p1' },
+        { icon: 'volume', titleKey: 'whatsNew.v1001.musicBarTitle', bodyKey: 'history.v1001.s3.p2' },
+      ] },
+    ],
+  },
   '10.0.0': {
     version: '10.0.0',
     headingKey: 'whatsNew.v10.heading',

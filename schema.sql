@@ -663,6 +663,35 @@ CREATE TABLE IF NOT EXISTS session_meta (
   created_at     INTEGER NOT NULL
 );
 
+-- Version 10.0.0.1 additive tables: creator Video Posts and the profile
+-- Station. Purely additive and safe to run twice; existing rows are untouched.
+CREATE TABLE IF NOT EXISTS post_videos (
+  post_id    INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  key        TEXT NOT NULL,
+  mime       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  duration   REAL NOT NULL,
+  width      INTEGER,
+  height     INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_post_videos_key ON post_videos(key);
+
+CREATE TABLE IF NOT EXISTS station_settings (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  enabled    INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS station_videos (
+  user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  post_id  INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, post_id)
+);
+CREATE INDEX IF NOT EXISTS idx_station_videos_order ON station_videos(user_id, position);
+
 -- Post views, aggregated one row per (post, viewer). `view_count` grows at most
 -- once per 24 hours for the same authenticated viewer, and the author's own
 -- views are never counted. Keeping one bounded row per viewer (instead of one

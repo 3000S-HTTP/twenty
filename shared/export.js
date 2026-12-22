@@ -301,6 +301,18 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
         'pm.id',
       )
     : [];
+  // Creator Video Posts. The table arrives with an additive migration, so a
+  // schema that predates it simply exports no videos.
+  let postVideos = [];
+  try {
+    postVideos = await q(
+      'SELECT pv.* FROM post_videos pv JOIN posts p ON p.id = pv.post_id WHERE p.user_id = ?',
+      [userId],
+    );
+  } catch {
+    postVideos = [];
+  }
+  const postVideosByPost = new Map(postVideos.map((row) => [Number(row.post_id), row]));
   const comments = await paged(q, 'SELECT * FROM comments WHERE user_id = ?', [userId], 'id');
   const postLikes = await paged(q, 'SELECT * FROM likes WHERE user_id = ?', [userId], 'post_id');
   const commentLikes = await paged(q, 'SELECT * FROM comment_likes WHERE user_id = ?', [userId], 'comment_id');
@@ -498,6 +510,13 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     }
     postFiles.set(post.id, files);
   }
+  const videoFiles = new Map();
+  for (const post of posts) {
+    const row = postVideosByPost.get(Number(post.id));
+    if (!row) continue;
+    const file = await addMedia(row.key, row.mime, `post-${post.id}-video`);
+    videoFiles.set(Number(post.id), file);
+  }
   const avatarFile = user.avatar ? await addMedia(user.avatar, null, 'avatar') : null;
 
   const attachmentFiles = new Map();
@@ -553,15 +572,30 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
       : null,
   };
 
-  const postsJson = posts.map((post) => ({
-    id: post.id,
-    caption: post.caption || '',
-    commentsEnabled: !!Number(post.comments_enabled),
-    previewDisabled: !!Number(post.preview_disabled),
-    createdAt: post.created_at,
-    pollId: post.poll_id || null,
-    files: postFiles.get(post.id) || [],
-  }));
+  const postsJson = posts.map((post) => {
+    const videoRow = postVideosByPost.get(Number(post.id));
+    const video = videoRow
+      ? {
+          file: videoFiles.get(Number(post.id)) || null,
+          mime: videoRow.mime,
+          size: videoRow.size,
+          duration: videoRow.duration,
+          width: videoRow.width ?? null,
+          height: videoRow.height ?? null,
+          createdAt: videoRow.created_at,
+        }
+      : null;
+    return {
+      id: post.id,
+      caption: post.caption || '',
+      commentsEnabled: !!Number(post.comments_enabled),
+      previewDisabled: !!Number(post.preview_disabled),
+      createdAt: post.created_at,
+      pollId: post.poll_id || null,
+      files: postFiles.get(post.id) || [],
+      video,
+    };
+  });
 
   const messagesJson = messages.map((message) => {
     const conversation = conversationById.get(message.conversation_id);
@@ -617,7 +651,7 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
         '  polls.json            polls you created and your votes',
         '  settings.json         your privacy and feed preferences',
         '  activity.json         your viewing history and release notes seen',
-        '  media/                your own uploaded photos, avatars and attachments',
+        '  media/                your own uploaded photos, videos, avatars and attachments',
         '  manifest.json         counts, skipped files and excluded data',
         '',
         'Not included on purpose: password hashes, reset tokens, session tokens,',
@@ -798,6 +832,7 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
     counts: {
       posts: posts.length,
       postMedia: postMedia.length,
+      postVideos: postVideos.length,
       comments: comments.length,
       postLikes: postLikes.length,
       commentReactions: commentLikes.length,

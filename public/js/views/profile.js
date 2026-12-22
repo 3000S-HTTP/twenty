@@ -13,6 +13,7 @@ import { openCropEditor, cropPayload } from '../imgedit.js';
 import { t, formatNumber } from '../i18n.js';
 import { openReportDialog } from '../report-center.js';
 import { openIdCardDialog, presenceBadge, presenceDot } from '../v10-ui.js';
+import { stationSection } from '../station.js';
 import {
   createTrackController, stopPlayback, formatClock, bindSeekControl,
 } from '../music.js';
@@ -60,6 +61,11 @@ export async function renderProfile(mount, { username }) {
     clear(content);
     const songs = profile.songs || [];
     content.appendChild(headCard(profile, songs, trackMusic));
+    const station = stationSection(profile);
+    if (station) {
+      trackMusic(station.dispose);
+      content.appendChild(station.node);
+    }
     const favorites = favoritesSection(profile, load);
     if (favorites) content.appendChild(favorites);
     content.appendChild(await gridSection(profile));

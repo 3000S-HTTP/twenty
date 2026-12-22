@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { stationPosition, stationTotalDuration } from '../shared/station.js';
+import { MAX_POST_VIDEO_BYTES } from '../shared/video.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TARGET = process.env.TEST_TARGET === 'cf' ? 'cf' : 'node';
@@ -57,6 +59,54 @@ writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 
   assert.equal(checkDb.prepare('PRAGMA foreign_key_check').all().length, 0);
   checkDb.close();
   console.log('ok  migration: additive, idempotent, existing rows preserved');
+}
+
+/* ------------------------------------------------------------------ */
+/* 10.0.0.1 migration: Video Posts + Station tables                    */
+/* ------------------------------------------------------------------ */
+{
+  const migration = readFileSync(join(ROOT, 'migrations', '20261229_video_station.sql'), 'utf8');
+  const checkDb = new DatabaseSync(join(work, 'migration-video-check.db'));
+  checkDb.exec('PRAGMA foreign_keys = ON;');
+  checkDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, caption TEXT);
+    INSERT INTO users (id, username) VALUES (1, 'legacy');
+    INSERT INTO posts (id, caption) VALUES (1, 'legacy post');
+  `);
+  checkDb.exec(migration);
+  checkDb.exec(migration);
+  const tables = checkDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  for (const name of ['post_videos', 'station_settings', 'station_videos']) {
+    assert.ok(tables.includes(name), `10.0.0.1 migration creates ${name}`);
+  }
+  const indexes = checkDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  for (const name of ['idx_post_videos_key', 'idx_station_videos_order']) {
+    assert.ok(indexes.includes(name), `10.0.0.1 migration creates index ${name}`);
+  }
+  assert.equal(checkDb.prepare('SELECT caption FROM posts WHERE id = 1').get().caption, 'legacy post');
+  assert.equal(checkDb.prepare('SELECT username FROM users WHERE id = 1').get().username, 'legacy');
+  assert.equal(checkDb.prepare('PRAGMA foreign_key_check').all().length, 0);
+  // A fresh schema.sql install carries the exact same tables and indexes.
+  const fresh = new DatabaseSync(join(work, 'schema-video-check.db'));
+  fresh.exec('PRAGMA foreign_keys = ON;');
+  fresh.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  const freshTables = fresh
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  for (const name of ['post_videos', 'station_settings', 'station_videos']) {
+    assert.ok(freshTables.includes(name), `schema.sql creates ${name}`);
+  }
+  fresh.close();
+  checkDb.close();
+  console.log('ok  migration 10.0.0.1: video + Station tables additive, idempotent, mirrored in schema.sql');
 }
 
 /* ------------------------------------------------------------------ */
@@ -129,8 +179,15 @@ if (TARGET === 'node') {
   };
   const handlerUrl = pathToFileURL(join(ROOT, 'functions', 'api', '[[path]].js')).href;
   const { onRequest } = await import(handlerUrl);
+  const imgHandlerUrl = pathToFileURL(join(ROOT, 'functions', 'img', '[[path]].js')).href;
+  const { onRequest: onImgRequest } = await import(imgHandlerUrl);
   cfDispatch = async (url, options) => {
     const request = new Request(url, options);
+    const pathname = new URL(url).pathname;
+    if (pathname.startsWith('/img/')) {
+      const key = decodeURIComponent(pathname.slice('/img/'.length));
+      return onImgRequest({ request, env: { DB: D1 }, params: { path: [key] } });
+    }
     return onRequest({ request, env: { DB: D1 }, waitUntil() {} });
   };
 }
@@ -181,6 +238,23 @@ class Client {
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     return { status: response.status, data };
   }
+
+  /** Send a request and return the raw Response (for binary media, ranges and
+   *  zip downloads that the JSON helper above would destroy). */
+  async raw(method, path, body, extraHeaders = {}) {
+    const headers = { 'user-agent': this.ua, ...extraHeaders };
+    if (this.cookies.size) headers.cookie = this.cookieHeader();
+    let payload;
+    if (body instanceof FormData) payload = body;
+    else if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+    const url = `${BASE}${path}`;
+    return cfDispatch
+      ? cfDispatch(url, { method, headers, body: payload })
+      : fetch(url, { method, headers, body: payload });
+  }
 }
 
 let passed = 0;
@@ -201,6 +275,49 @@ const signup = async (client, username) => {
   });
   assert.equal(res.status, 201, `signup ${username}: ${JSON.stringify(res.data)}`);
   return res.data.user;
+};
+
+/* Real tiny media fixtures for Video Posts and Station tests. */
+const POSTER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+  'base64',
+);
+const FIXTURES = join(ROOT, 'scripts', 'fixtures', 'video');
+const fixture = (name) => readFileSync(join(FIXTURES, name));
+const bytesEqual = (actual, expected) => {
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && a.equals(b);
+};
+
+/** Build a multipart Video Post request. `video` is raw bytes (or null). */
+const videoForm = ({
+  video, filename = 'clip.mp4', type = 'video/mp4', caption = 'Video post', poster = true, fields = {},
+} = {}) => {
+  const form = new FormData();
+  form.append('caption', caption);
+  if (poster) form.append('image', new Blob([POSTER_PNG], { type: 'image/png' }), 'poster.png');
+  if (video !== undefined && video !== null) {
+    form.append('video', new Blob([video], { type }), filename);
+  }
+  for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+  return form;
+};
+
+/** Append a valid top-level `free` box so the MP4 exceeds one D1 part. */
+const paddedMp4 = (base, totalBytes) => {
+  const pad = totalBytes - base.length;
+  const box = Buffer.alloc(pad);
+  box.writeUInt32BE(pad, 0);
+  box.write('free', 4, 'ascii');
+  return Buffer.concat([base, box]);
+};
+
+/** Fetch binary content (or a range of it) without JSON parsing. */
+const serve = async (client, url, headers = {}, method = 'GET') => {
+  const res = await client.raw(method, url, undefined, headers);
+  const body = new Uint8Array(await res.arrayBuffer());
+  return { status: res.status, headers: res.headers, body };
 };
 
 try {
@@ -496,6 +613,401 @@ try {
     check(afterLogout.data.user === null, 'logged out session no longer authenticates');
   }
   console.log('ok  login activity: parsed device, alerts, list, revoke one/all, real invalidation');
+
+  /* ------------------- Station timing math (pure) ------------------- */
+  {
+    const t0 = 1_700_000_000_000;
+    let pos = stationPosition({ serverTime: t0, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 0 && pos.offset === 0 && pos.position === 0 && pos.totalDuration === 35, 'station math: start of loop is video 0 at offset 0');
+    pos = stationPosition({ serverTime: t0 + 12_000, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 1 && Math.abs(pos.offset - 2) < 1e-9 && pos.position === 12, 'station math: 12s lands in the second video at 2s');
+    pos = stationPosition({ serverTime: t0 + 34_500, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 2 && Math.abs(pos.offset - 4.5) < 1e-9, 'station math: 34.5s lands in the third video at 4.5s');
+    pos = stationPosition({ serverTime: t0 + 36_000, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 0 && Math.abs(pos.offset - 1) < 1e-9 && Math.abs(pos.position - 1) < 1e-9, 'station math: loop wraps around after totalDuration');
+    pos = stationPosition({ serverTime: t0 + 35_000, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 0 && Math.abs(pos.offset) < 1e-9, 'station math: exact loop boundary wraps to the first video');
+    pos = stationPosition({ serverTime: t0 + 10_000, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 1 && pos.offset === 0, 'station math: exact video boundary advances to the next video');
+    pos = stationPosition({ serverTime: t0 - 5_000, startedAt: t0, durations: [10, 20, 5] });
+    check(pos.index === 0 && pos.offset === 0 && pos.elapsedMs === 0, 'station math: clock before startedAt clamps to the beginning');
+    pos = stationPosition({ serverTime: t0 + 10_500, startedAt: t0, durations: [7.5] });
+    check(pos.index === 0 && Math.abs(pos.offset - 3) < 1e-9 && pos.totalDuration === 7.5, 'station math: a single video loops on its own duration');
+    pos = stationPosition({ serverTime: t0, startedAt: t0, durations: [] });
+    check(pos.index === -1 && pos.totalDuration === 0 && pos.position === 0 && pos.offset === 0, 'station math: empty list has index -1');
+    pos = stationPosition({ serverTime: t0 + 5_000, startedAt: null, durations: [10, 5] });
+    check(pos.index === 0 && pos.offset === 0 && pos.totalDuration === 15, 'station math: missing startedAt falls back to the beginning');
+    pos = stationPosition({ serverTime: t0 + 2_000, startedAt: t0, durations: [0, 5, 10] });
+    check(pos.index === 1 && Math.abs(pos.offset - 2) < 1e-9, 'station math: zero-duration entries are skipped');
+    check(stationTotalDuration([1, '2', null, -4, 3.5]) === 6.5, 'station math: totalDuration ignores invalid values');
+  }
+  console.log('ok  station math: loop position, boundaries, single video, empty and invalid inputs');
+
+  /* ---------------------- Video Posts (10.0.0.1) -------------------- */
+  const creator = new Client();
+  let creatorUser = null;
+  let vidMp4 = null;
+  let vidWebm = null;
+  let vidMute = null;
+  let vidLive = null;
+  let stationStartedAt = null;
+  {
+    creatorUser = await signup(creator, 'v10creator');
+    // The Node dev server seeds a demo creator (Saber); make v10creator the
+    // single creator for this isolated run so both backends test identically.
+    inspect.prepare('UPDATE users SET is_creator = 0 WHERE is_creator = 1 AND id <> ?').run(creatorUser.id);
+    inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run(creatorUser.id);
+    const viewer2 = new Client();
+    const v2 = await signup(viewer2, 'v10viewer');
+    check(v2.username === 'v10viewer' && creatorUser.username === 'v10creator', 'creator and second viewer accounts created');
+
+    const mp4Bytes = fixture('h264-aac.mp4');
+    const webmBytes = fixture('vp9-opus.webm');
+    const muteBytes = fixture('h264-only.mp4');
+    const liveBytes = fixture('live-noduration.webm');
+
+    /* -- Auth and creator flag are enforced before any bytes are stored -- */
+    const guestPost = await new Client().call('POST', '/api/posts', videoForm({ video: mp4Bytes, caption: 'guest' }));
+    check(guestPost.status === 401, 'guest cannot create a video post');
+    const bobPost = await bob.call('POST', '/api/posts', videoForm({ video: mp4Bytes, caption: 'not creator' }));
+    check(bobPost.status === 403 && bobPost.data.error === 'Only the creator can post videos.', 'non-creator video upload is refused with 403');
+    const viewerPost = await viewer2.call('POST', '/api/posts', videoForm({ video: mp4Bytes, caption: 'also not creator' }));
+    check(viewerPost.status === 403, 'every non-creator account is refused video uploads');
+    check(inspect.prepare('SELECT COUNT(*) AS n FROM post_videos').get().n === 0, 'refused video uploads store no video rows');
+
+    /* -- Container, codec, size and shape validation with clear messages -- */
+    const reject = async (label, form, status, message) => {
+      const res = await creator.call('POST', '/api/posts', form);
+      check(
+        res.status === status && res.data && res.data.error === message,
+        `video rejection: ${label} (got ${res.status} ${JSON.stringify(res.data)})`,
+      );
+    };
+    await reject('MOV container renamed .mp4', videoForm({ video: fixture('h264-aac.mov'), filename: 'clip.mp4' }), 400,
+      'MOV videos are not supported. Please upload an MP4 (H.264/AAC) or WEBM video.');
+    await reject('MOV filename', videoForm({ video: fixture('h264-aac.mov'), filename: 'clip.mov', type: 'video/quicktime' }), 400,
+      'MOV videos are not supported. Please upload an MP4 (H.264/AAC) or WEBM video.');
+    await reject('Matroska container', videoForm({ video: fixture('vp9-opus.mkv'), filename: 'clip.mkv', type: 'video/x-matroska' }), 400,
+      'Matroska (.mkv) is not supported. Please upload an MP4 (H.264/AAC) or WEBM video.');
+    await reject('AVI container', videoForm({ video: fixture('h264-aac.avi'), filename: 'clip.avi', type: 'video/x-msvideo' }), 400,
+      'Please upload an MP4 (H.264/AAC) or WEBM video.');
+    await reject('HEVC video codec', videoForm({ video: fixture('hevc.mp4'), filename: 'hevc.mp4' }), 400,
+      'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.');
+    await reject('AV1 video codec', videoForm({ video: fixture('av1.mp4'), filename: 'av1.mp4' }), 400,
+      'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.');
+    await reject('MPEG-4 Part 2 video codec', videoForm({ video: fixture('mpeg4.mp4'), filename: 'mpeg4.mp4' }), 400,
+      'Unsupported video codec. Please use H.264 in MP4 or VP8/VP9 in WEBM.');
+    await reject('MP3 audio inside MP4', videoForm({ video: fixture('h264-mp3.mp4'), filename: 'mp3.mp4' }), 400,
+      'Unsupported audio codec. Please use AAC in MP4 or Opus/Vorbis in WEBM.');
+    await reject('random bytes', videoForm({ video: Buffer.from('this is definitely not a video container at all'), filename: 'junk.mp4' }), 400,
+      'Please upload an MP4 (H.264/AAC) or WEBM video.');
+    await reject('empty video file', videoForm({ video: Buffer.alloc(0), filename: 'empty.mp4' }), 400,
+      'Please choose a video file.');
+    await reject('missing poster image', videoForm({ video: mp4Bytes, poster: false }), 400,
+      'A video post needs one poster image.');
+    await reject('video with a music clip', videoForm({
+      video: mp4Bytes,
+      fields: { musicPresent: 'true', musicTitle: 'Clip', musicArtist: 'Tester' },
+    }), 400, 'Video posts cannot include a music clip.');
+    const twoVideos = videoForm({ video: mp4Bytes });
+    twoVideos.append('video', new Blob([muteBytes], { type: 'video/mp4' }), 'second.mp4');
+    await reject('two videos in one post', twoVideos, 400, 'A post can hold only one video.');
+    await reject('video over 15 MB', videoForm({ video: Buffer.alloc(MAX_POST_VIDEO_BYTES + 1), filename: 'big.mp4' }), 413,
+      'That video is too large. Please choose a file under 15 MB.');
+    await reject('WebM without any duration', videoForm({ video: liveBytes, filename: 'live.webm', type: 'video/webm' }), 400,
+      'Could not read the video duration. Please try another file.');
+    check(inspect.prepare('SELECT COUNT(*) AS n FROM post_videos').get().n === 0, 'all rejected video uploads leave no post_videos rows');
+
+    /* -- Accepted containers and codecs -- */
+    const createdMp4 = await creator.call('POST', '/api/posts', videoForm({
+      video: mp4Bytes, filename: 'clip.mp4', caption: 'Creator MP4 video',
+    }));
+    check(createdMp4.status === 201, `creator can upload H.264/AAC MP4 (got ${createdMp4.status} ${JSON.stringify(createdMp4.data)})`);
+    const postMp4 = createdMp4.data.post;
+    check(postMp4.video && postMp4.video.mime === 'video/mp4' && postMp4.video.size === mp4Bytes.length, 'MP4 video metadata is stored');
+    check(postMp4.video.url.startsWith('/img/') && postMp4.video.poster.startsWith('/img/'), 'video and poster are served from /img');
+    check(Math.abs(postMp4.video.duration - 2) < 0.01 && postMp4.video.width === 160 && postMp4.video.height === 120, 'MP4 duration and dimensions come from the container');
+    check(postMp4.image === postMp4.video.poster && postMp4.media.length === 1, 'posts.image stays the poster frame');
+    const storedMp4 = inspect.prepare('SELECT * FROM post_videos WHERE post_id = ?').get(postMp4.id);
+    check(!!storedMp4 && storedMp4.mime === 'video/mp4' && Number(storedMp4.size) === mp4Bytes.length && Math.abs(Number(storedMp4.duration) - 2) < 0.01, 'post_videos row stores key, mime, size and duration');
+    vidMp4 = { id: postMp4.id, url: postMp4.video.url, poster: postMp4.image, bytes: mp4Bytes, mime: 'video/mp4' };
+
+    const createdWebm = await creator.call('POST', '/api/posts', videoForm({
+      video: webmBytes, filename: 'clip.webm', type: 'video/webm', caption: 'Creator WEBM video',
+    }));
+    check(createdWebm.status === 201, `creator can upload VP9/Opus WEBM (got ${createdWebm.status} ${JSON.stringify(createdWebm.data)})`);
+    const postWebm = createdWebm.data.post;
+    check(postWebm.video && postWebm.video.mime === 'video/webm' && postWebm.video.size === webmBytes.length, 'WEBM video metadata is stored');
+    check(Math.abs(postWebm.video.duration - 2.008) < 0.01, 'WEBM duration comes from the container');
+    vidWebm = { id: postWebm.id, url: postWebm.video.url, poster: postWebm.image, bytes: webmBytes, mime: 'video/webm' };
+
+    const createdMute = await creator.call('POST', '/api/posts', videoForm({
+      video: muteBytes, filename: 'silent.mp4', caption: 'Silent H.264 video',
+    }));
+    check(createdMute.status === 201 && createdMute.data.post.video.mime === 'video/mp4', 'H.264 MP4 without an audio track is accepted');
+    vidMute = { id: createdMute.data.post.id, url: createdMute.data.post.video.url, bytes: muteBytes, mime: 'video/mp4' };
+
+    const createdLive = await creator.call('POST', '/api/posts', videoForm({
+      video: liveBytes, filename: 'live.webm', type: 'video/webm', caption: 'MediaRecorder WEBM',
+      fields: { videoDuration: '1.5' },
+    }));
+    check(createdLive.status === 201 && Math.abs(createdLive.data.post.video.duration - 1.5) < 0.001, 'WebM without container duration uses the browser-reported duration');
+    vidLive = { id: createdLive.data.post.id, url: createdLive.data.post.video.url, bytes: liveBytes, mime: 'video/webm' };
+
+    /* -- Video payload appears in feed, single post and profile -- */
+    const feedRes = await bob.call('GET', '/api/posts');
+    const feedVideo = feedRes.data.posts.find((post) => post.id === vidMp4.id);
+    check(!!feedVideo && feedVideo.video && feedVideo.video.url === vidMp4.url, 'feed includes the video payload');
+    const singleRes = await bob.call('GET', `/api/posts/${vidWebm.id}`);
+    check(singleRes.status === 200 && singleRes.data.post.video.mime === 'video/webm', 'single post page includes the video payload');
+    const profileRes = await bob.call('GET', '/api/users/v10creator');
+    const profilePost = (profileRes.data.posts || []).find((post) => post.id === vidMp4.id);
+    check(!!profilePost && !!profilePost.video, 'profile posts include the video payload');
+
+    /* -- Media serving: full bytes, content types, HEAD, Range -- */
+    const fullMp4 = await serve(bob, vidMp4.url);
+    check(fullMp4.status === 200 && bytesEqual(fullMp4.body, mp4Bytes), 'full video GET returns the exact uploaded bytes');
+    check((fullMp4.headers.get('content-type') || '').startsWith('video/mp4'), 'MP4 is served as video/mp4');
+    check(fullMp4.headers.get('accept-ranges') === 'bytes' && (fullMp4.headers.get('cache-control') || '').includes('immutable'), 'video responses advertise byte ranges and immutable caching');
+    check(fullMp4.headers.get('x-content-type-options') === 'nosniff', 'video responses carry nosniff');
+    const fullWebm = await serve(bob, vidWebm.url);
+    check(fullWebm.status === 200 && bytesEqual(fullWebm.body, webmBytes), 'full WEBM GET returns the exact uploaded bytes');
+    check((fullWebm.headers.get('content-type') || '').startsWith('video/webm'), 'WEBM is served as video/webm');
+
+    const total = mp4Bytes.length;
+    const first100 = await serve(bob, vidMp4.url, { range: 'bytes=0-99' });
+    check(first100.status === 206 && bytesEqual(first100.body, mp4Bytes.subarray(0, 100)), 'Range bytes=0-99 returns 206 with the first 100 bytes');
+    check(first100.headers.get('content-range') === `bytes 0-99/${total}` && first100.headers.get('content-length') === '100', 'partial response has correct Content-Range and Content-Length');
+    const openEnded = await serve(bob, vidMp4.url, { range: 'bytes=100-' });
+    check(openEnded.status === 206 && bytesEqual(openEnded.body, mp4Bytes.subarray(100)) && openEnded.headers.get('content-range') === `bytes 100-${total - 1}/${total}`, 'open-ended Range returns the tail');
+    const suffix = await serve(bob, vidMp4.url, { range: 'bytes=-64' });
+    check(suffix.status === 206 && bytesEqual(suffix.body, mp4Bytes.subarray(total - 64)) && suffix.headers.get('content-range') === `bytes ${total - 64}-${total - 1}/${total}`, 'suffix Range returns the last bytes');
+    const clamped = await serve(bob, vidMp4.url, { range: `bytes=10-${total + 500}` });
+    check(clamped.status === 206 && bytesEqual(clamped.body, mp4Bytes.subarray(10)) && clamped.headers.get('content-range') === `bytes 10-${total - 1}/${total}`, 'Range end is clamped to the file size');
+    const unsatisfiable = await serve(bob, vidMp4.url, { range: `bytes=${total}-` });
+    check(unsatisfiable.status === 416 && unsatisfiable.headers.get('content-range') === `bytes */${total}` && unsatisfiable.body.length === 0, 'out-of-bounds Range returns 416 with Content-Range */size');
+    const malformed = await serve(bob, vidMp4.url, { range: 'bytes=abc' });
+    check(malformed.status === 200 && bytesEqual(malformed.body, mp4Bytes), 'malformed Range is ignored with a full 200 response');
+    const head = await serve(bob, vidMp4.url, {}, 'HEAD');
+    check(head.status === 200 && head.body.length === 0 && head.headers.get('content-length') === String(total) && head.headers.get('accept-ranges') === 'bytes', 'HEAD reports length and ranges without a body');
+    const missingMedia = await serve(bob, '/img/no-such-video-12345.mp4');
+    check(missingMedia.status === 404, 'missing media returns 404');
+
+    /* -- A video larger than one D1 part: chunked storage and ranges -- */
+    const bigBytes = paddedMp4(mp4Bytes, 1_600_000);
+    const createdBig = await creator.call('POST', '/api/posts', videoForm({
+      video: bigBytes, filename: 'big.mp4', caption: 'Chunked video',
+    }));
+    check(createdBig.status === 201 && createdBig.data.post.video.size === bigBytes.length, 'a 1.6 MB MP4 above one D1 part uploads');
+    const bigPost = createdBig.data.post;
+    const bigKey = inspect.prepare('SELECT key FROM post_videos WHERE post_id = ?').get(bigPost.id).key;
+    if (TARGET === 'cf') {
+      const parts = inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(bigKey).n;
+      check(parts > 1, 'Cloudflare stores a large video as multiple ordered upload_parts');
+    }
+    const boundary = await serve(bob, bigPost.video.url, { range: 'bytes=1499990-1500010' });
+    check(boundary.status === 206 && bytesEqual(boundary.body, bigBytes.subarray(1499990, 1500011)) && boundary.headers.get('content-range') === `bytes 1499990-1500010/${bigBytes.length}`, 'Range spanning two upload parts returns the exact bytes');
+    const bigFull = await serve(bob, bigPost.video.url);
+    check(bigFull.status === 200 && bytesEqual(bigFull.body, bigBytes), 'full chunked video GET reassembles every part in order');
+    const bigHead = await serve(bob, bigPost.video.url, { range: 'bytes=0-9' }, 'HEAD');
+    check(bigHead.status === 206 && bigHead.body.length === 0 && bigHead.headers.get('content-range') === `bytes 0-9/${bigBytes.length}`, 'HEAD with Range reports 206 and Content-Range without a body');
+    const delBig = await creator.call('DELETE', `/api/posts/${bigPost.id}`);
+    check(delBig.status === 200, 'chunked video post can be deleted');
+    check((await serve(bob, bigPost.video.url)).status === 404, 'deleting a video post removes its video bytes');
+    check(inspect.prepare('SELECT COUNT(*) AS n FROM post_videos WHERE post_id = ?').get(bigPost.id).n === 0, 'deleting a video post removes its post_videos row');
+    if (TARGET === 'cf') {
+      const leftParts = inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(bigKey).n;
+      const leftUpload = inspect.prepare('SELECT COUNT(*) AS n FROM uploads WHERE key = ?').get(bigKey).n;
+      check(leftParts === 0 && leftUpload === 0, 'Cloudflare removes every upload part when a video post is deleted');
+    }
+
+    /* -- Export includes video files -- */
+    const exportCreate = await creator.call('POST', '/api/me/exports', {});
+    check(exportCreate.status === 201 && exportCreate.data.export.status === 'ready', 'creator can request a data export');
+    const exportDownload = await creator.raw('GET', `/api/me/exports/${exportCreate.data.export.id}/download`);
+    const zipBytes = Buffer.from(await exportDownload.arrayBuffer());
+    check(exportDownload.status === 200 && (exportDownload.headers.get('content-type') || '').includes('application/zip'), 'export downloads as a zip archive');
+    const keyMp4 = inspect.prepare('SELECT key FROM post_videos WHERE post_id = ?').get(vidMp4.id).key;
+    const keyWebm = inspect.prepare('SELECT key FROM post_videos WHERE post_id = ?').get(vidWebm.id).key;
+    check(zipBytes.includes(Buffer.from(`media/${keyMp4}`)) && zipBytes.includes(Buffer.from(`media/${keyWebm}`)), 'export archive includes the video files');
+    check(zipBytes.includes(Buffer.from('posts.json')) && zipBytes.includes(Buffer.from('manifest.json')), 'export archive keeps its standard entries');
+
+    /* -- Video posts cannot be quoted -- */
+    const bobQuoteVideo = await bob.call('POST', '/api/posts', { caption: 'Quote video', quotedPostId: vidMp4.id });
+    check(bobQuoteVideo.status === 400 && bobQuoteVideo.data.error === 'Video posts cannot be quoted.', 'a video post cannot be quoted on create');
+    const bobNote = await bob.call('POST', '/api/posts', { caption: 'Quote target note' });
+    const bobNoteId = bobNote.data.post.id;
+    const patchQuoteVideo = await bob.call('PATCH', `/api/posts/${bobNoteId}`, { quotedPostId: vidMp4.id });
+    check(patchQuoteVideo.status === 400 && patchQuoteVideo.data.error === 'Video posts cannot be quoted.', 'a video post cannot be added as a quote on edit');
+    const creatorText = await creator.call('POST', '/api/posts', { caption: 'Creator note to quote' });
+    const creatorTextId = creatorText.data.post.id;
+    const quotedText = await bob.call('POST', '/api/posts', { quotedPostId: creatorTextId });
+    check(quotedText.status === 201 && quotedText.data.post.quote.available === true, 'plain creator post can be quoted');
+    inspect.prepare('INSERT INTO post_videos (post_id, key, mime, size, duration, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(creatorTextId, 'synthetic-video.mp4', 'video/mp4', 1, 1, 160, 120, Date.now());
+    const quoteAfterVideo = await bob.call('GET', `/api/posts/${quotedText.data.post.id}`);
+    check(quoteAfterVideo.data.post.quote.available === false, 'quote cards mark a target carrying a video as unavailable');
+    inspect.prepare('DELETE FROM post_videos WHERE post_id = ?').run(creatorTextId);
+    await bob.call('DELETE', `/api/posts/${quotedText.data.post.id}`);
+    await creator.call('DELETE', `/api/posts/${creatorTextId}`);
+    await bob.call('DELETE', `/api/posts/${bobNoteId}`);
+
+    /* -- Video posts participate in reporting/moderation -- */
+    const reportVideo = await bob.call('POST', '/api/reports', {
+      targetType: 'post', targetId: vidMp4.id, reason: 'spam', note: 'Automated video report test',
+    });
+    check(reportVideo.status === 201 && reportVideo.data.report && reportVideo.data.report.targetId === vidMp4.id, 'a video post can be reported for moderation');
+    const reportsList = await creator.call('GET', '/api/reports');
+    const reportRow = reportsList.data.reports.find((item) => item.id === reportVideo.data.report.id);
+    check(!!reportRow && reportRow.target && reportRow.target.href === `/p/${vidMp4.id}`, 'video report appears in the creator moderation queue');
+    const dismissReport = await creator.call('POST', `/api/reports/${reportVideo.data.report.id}/actions`, { action: 'dismiss', note: 'Test report dismissed' });
+    check(dismissReport.status === 200, 'creator can resolve a video report');
+
+    /* ------------------------ Profile Station ---------------------- */
+    const guestStation = await new Client().call('GET', '/api/station');
+    check(guestStation.status === 401, 'Station requires a signed-in viewer');
+    const guestCreatorGet = await new Client().call('GET', '/api/creator/station');
+    const guestCreatorPut = await new Client().call('PUT', '/api/creator/station', { enabled: true });
+    check(guestCreatorGet.status === 401 && guestCreatorPut.status === 401, 'creator Station endpoints require auth');
+    const bobCreatorGet = await bob.call('GET', '/api/creator/station');
+    const bobCreatorPut = await bob.call('PUT', '/api/creator/station', { enabled: true });
+    check(bobCreatorGet.status === 403 && bobCreatorPut.status === 403, 'non-creator cannot read or change Station controls');
+    const viewerCreatorPut = await viewer2.call('PUT', '/api/creator/station', { postIds: [] });
+    check(viewerCreatorPut.status === 403, 'another signed-in non-creator is refused Station controls');
+
+    const initialStation = await bob.call('GET', '/api/station');
+    check(initialStation.status === 200 && initialStation.data.enabled === false && initialStation.data.startedAt === null, 'Station starts disabled with no start time');
+    check(Array.isArray(initialStation.data.videos) && initialStation.data.videos.length === 0 && initialStation.data.totalDuration === 0, 'disabled Station exposes no videos');
+    check(initialStation.data.owner && initialStation.data.owner.username === 'v10creator' && initialStation.data.owner.isCreator === true, 'Station payload identifies the creator owner');
+    check(typeof initialStation.data.serverTime === 'number' && initialStation.data.serverTime > 0, 'Station payload includes server time');
+
+    const creatorInitial = await creator.call('GET', '/api/creator/station');
+    check(creatorInitial.status === 200 && creatorInitial.data.enabled === false && creatorInitial.data.startedAt === null, 'creator Station panel starts disabled');
+    const listedIds = creatorInitial.data.videos.map((video) => video.id).sort((x, y) => x - y);
+    const expectedIds = [vidMp4.id, vidWebm.id, vidMute.id, vidLive.id].sort((x, y) => x - y);
+    check(JSON.stringify(listedIds) === JSON.stringify(expectedIds), 'creator panel lists every live video post');
+    check(creatorInitial.data.videos.every((video) => video.selected === false && typeof video.url === 'string' && typeof video.poster === 'string' && video.duration > 0), 'creator panel video rows carry poster, url, duration and selection');
+    check(Array.isArray(creatorInitial.data.selectedPostIds) && creatorInitial.data.selectedPostIds.length === 0, 'creator panel starts with no selected videos');
+
+    const badEnabled = await creator.call('PUT', '/api/creator/station', { enabled: 'yes' });
+    check(badEnabled.status === 400 && badEnabled.data.error === 'Station enabled must be true or false.', 'Station rejects a non-boolean enabled flag');
+    const badList = await creator.call('PUT', '/api/creator/station', { postIds: 'not-a-list' });
+    check(badList.status === 400 && badList.data.error === 'Station videos must be a list.', 'Station rejects a non-list selection');
+    const badVideo = await creator.call('PUT', '/api/creator/station', { postIds: [999999] });
+    check(badVideo.status === 400 && badVideo.data.error === 'That video is not available for the Station.', 'Station rejects unknown video ids');
+    const textOnlyPost = await creator.call('POST', '/api/posts', { caption: 'Plain note not a video' });
+    const nonVideoId = textOnlyPost.data.post.id;
+    const notVideo = await creator.call('PUT', '/api/creator/station', { postIds: [nonVideoId] });
+    check(notVideo.status === 400 && notVideo.data.error === 'That video is not available for the Station.', 'Station rejects posts that are not videos');
+    const badId = await creator.call('PUT', '/api/creator/station', { postIds: ['abc'] });
+    check(badId.status === 400 && badId.data.error === 'That video is not available for the Station.', 'Station rejects malformed video ids');
+    const unchanged = await creator.call('GET', '/api/creator/station');
+    check(unchanged.data.enabled === false && unchanged.data.selectedPostIds.length === 0, 'failed Station updates change nothing');
+    await creator.call('DELETE', `/api/posts/${nonVideoId}`);
+
+    /* -- Enable, order, reorder, selection and clock rules -- */
+    const enable = await creator.call('PUT', '/api/creator/station', { enabled: true, postIds: [vidWebm.id, vidMp4.id] });
+    check(enable.status === 200 && enable.data.enabled === true && typeof enable.data.startedAt === 'number' && enable.data.startedAt > 0, 'creator can enable the Station with an ordered selection');
+    check(JSON.stringify(enable.data.selectedPostIds) === JSON.stringify([vidWebm.id, vidMp4.id]), 'selected videos keep the requested order');
+    stationStartedAt = enable.data.startedAt;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const viewer1 = await bob.call('GET', '/api/station');
+    check(viewer1.status === 200 && viewer1.data.enabled === true && viewer1.data.startedAt === stationStartedAt, 'viewer sees the Station enabled with the same start time');
+    check(JSON.stringify(viewer1.data.videos.map((video) => video.id)) === JSON.stringify([vidWebm.id, vidMp4.id]), 'viewer sees selected videos in creator order');
+    check(Math.abs(viewer1.data.totalDuration - (2.008 + 2)) < 0.01, 'Station totalDuration sums video durations');
+    check(viewer1.data.videos[0].url === vidWebm.url && viewer1.data.videos[0].poster === vidWebm.poster && viewer1.data.videos[0].mime === 'video/webm', 'Station video entries include playable url, poster and mime');
+    check(viewer1.data.videos[1].caption === 'Creator MP4 video', 'Station video entries carry captions');
+    check(viewer1.data.serverTime >= stationStartedAt, 'serverTime is at or after startedAt');
+
+    const reorder = await creator.call('PUT', '/api/creator/station', { postIds: [vidMp4.id, vidWebm.id] });
+    check(reorder.status === 200 && reorder.data.startedAt === stationStartedAt, 'reordering does not reset startedAt');
+    const viewerReorder = await bob.call('GET', '/api/station');
+    check(JSON.stringify(viewerReorder.data.videos.map((video) => video.id)) === JSON.stringify([vidMp4.id, vidWebm.id]), 'viewer order follows the reorder');
+
+    const addThird = await creator.call('PUT', '/api/creator/station', { postIds: [vidMute.id, vidMp4.id, vidWebm.id] });
+    check(addThird.data.startedAt === stationStartedAt && JSON.stringify(addThird.data.selectedPostIds) === JSON.stringify([vidMute.id, vidMp4.id, vidWebm.id]), 'adding a video keeps startedAt and order');
+    const dedupe = await creator.call('PUT', '/api/creator/station', { postIds: [vidMp4.id, vidMp4.id, vidWebm.id] });
+    check(JSON.stringify(dedupe.data.selectedPostIds) === JSON.stringify([vidMp4.id, vidWebm.id]) && dedupe.data.startedAt === stationStartedAt, 'duplicate ids are ignored without resetting the clock');
+    const alias = await creator.call('PUT', '/api/creator/station', { videos: [vidWebm.id, vidMp4.id] });
+    check(alias.status === 200 && JSON.stringify(alias.data.selectedPostIds) === JSON.stringify([vidWebm.id, vidMp4.id]) && alias.data.startedAt === stationStartedAt, 'videos alias accepts the same ordered list');
+    const singleSel = await creator.call('PUT', '/api/creator/station', { postIds: [vidWebm.id] });
+    check(singleSel.data.startedAt === stationStartedAt && JSON.stringify(singleSel.data.selectedPostIds) === JSON.stringify([vidWebm.id]), 'selection-only update keeps startedAt');
+    const singleView = await bob.call('GET', '/api/station');
+    check(singleView.data.videos.length === 1 && singleView.data.videos[0].id === vidWebm.id && Math.abs(singleView.data.totalDuration - 2.008) < 0.01, 'a single-video Station reports one loop');
+
+    const emptySel = await creator.call('PUT', '/api/creator/station', { postIds: [] });
+    check(emptySel.data.startedAt === stationStartedAt && emptySel.data.selectedPostIds.length === 0, 'clearing the selection keeps startedAt');
+    const emptyView = await bob.call('GET', '/api/station');
+    check(emptyView.data.enabled === true && emptyView.data.videos.length === 0 && emptyView.data.totalDuration === 0, 'empty Station selection is handled cleanly');
+
+    const disable = await creator.call('PUT', '/api/creator/station', { enabled: false });
+    check(disable.status === 200 && disable.data.enabled === false, 'creator can disable the Station');
+    const disabledView = await bob.call('GET', '/api/station');
+    check(disabledView.data.enabled === false, 'viewer sees the Station disabled');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const reenable = await creator.call('PUT', '/api/creator/station', { enabled: true, postIds: [vidMp4.id, vidWebm.id, vidMute.id] });
+    check(reenable.status === 200 && reenable.data.enabled === true && reenable.data.startedAt > stationStartedAt, 're-enabling resets startedAt');
+    const startedAt2 = reenable.data.startedAt;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const stillEnabled = await creator.call('PUT', '/api/creator/station', { enabled: true });
+    check(stillEnabled.data.startedAt === startedAt2, 'saving while already enabled does not reset startedAt');
+    const viewerAfterEnable = await bob.call('GET', '/api/station');
+    check(JSON.stringify(viewerAfterEnable.data.videos.map((video) => video.id)) === JSON.stringify([vidMp4.id, vidWebm.id, vidMute.id]) && viewerAfterEnable.data.startedAt === startedAt2, 'viewer sees the re-enabled Station and selection');
+
+    /* -- Viewer filtering: hidden, muted, deleted, deactivated -- */
+    const hideA = await creator.call('PATCH', `/api/posts/${vidMp4.id}/visibility`, { hidden: true });
+    check(hideA.status === 200 && hideA.data.hidden === true, 'creator can hide a video post from the profile');
+    const viewerHidden = await bob.call('GET', '/api/station');
+    check(JSON.stringify(viewerHidden.data.videos.map((video) => video.id)) === JSON.stringify([vidWebm.id, vidMute.id]), 'Station excludes videos hidden from the profile');
+    const creatorHidden = await creator.call('GET', '/api/creator/station');
+    const hiddenRow = creatorHidden.data.videos.find((video) => video.id === vidMp4.id);
+    check(hiddenRow && hiddenRow.hiddenFromProfile === true && hiddenRow.selected === true, 'creator panel still lists hidden selected videos with a warning flag');
+    check(creatorHidden.data.selectedPostIds.includes(vidMp4.id), 'hidden selection is preserved for the creator');
+    const unhideA = await creator.call('PATCH', `/api/posts/${vidMp4.id}/visibility`, { hidden: false });
+    check(unhideA.status === 200, 'creator can unhide the video post');
+    check((await bob.call('GET', '/api/station')).data.videos.length === 3, 'unhiding restores the video to the Station');
+
+    await bob.call('POST', '/api/users/v10creator/mute');
+    const bobMuted = await bob.call('GET', '/api/station');
+    check(bobMuted.status === 200 && bobMuted.data.videos.length === 0 && bobMuted.data.totalDuration === 0 && bobMuted.data.enabled === true, 'a viewer who muted the creator sees an empty Station');
+    const viewer2NotMuted = await viewer2.call('GET', '/api/station');
+    check(viewer2NotMuted.data.videos.length === 3, 'other viewers are unaffected by one viewer\'s mute');
+    await bob.call('DELETE', '/api/users/v10creator/mute');
+    check((await bob.call('GET', '/api/station')).data.videos.length === 3, 'unmuting restores the Station');
+    await creator.call('POST', '/api/users/v10bob/mute');
+    check((await bob.call('GET', '/api/station')).data.videos.length === 0, 'a creator mute also hides the Station from that viewer');
+    await creator.call('DELETE', '/api/users/v10bob/mute');
+    check((await bob.call('GET', '/api/station')).data.videos.length === 3, 'removing the creator mute restores the Station');
+
+    inspect.prepare('UPDATE users SET deactivated_at = ? WHERE id = ?').run(Date.now(), creatorUser.id);
+    const deactivatedView = await bob.call('GET', '/api/station');
+    check(deactivatedView.status === 200 && deactivatedView.data.videos.length === 0 && deactivatedView.data.totalDuration === 0, 'a deactivated creator exposes an empty Station');
+    inspect.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').run(creatorUser.id);
+    check((await bob.call('GET', '/api/station')).data.videos.length === 3, 'reactivating the creator restores the Station');
+
+    const delMute = await creator.call('DELETE', `/api/posts/${vidMute.id}`);
+    check(delMute.status === 200, 'creator can delete a selected Station video');
+    const afterDelete = await bob.call('GET', '/api/station');
+    check(JSON.stringify(afterDelete.data.videos.map((video) => video.id)) === JSON.stringify([vidMp4.id, vidWebm.id]), 'deleted video is removed from the Station');
+    check(Math.abs(afterDelete.data.totalDuration - (2 + 2.008)) < 0.01, 'totalDuration updates after a selected video is deleted');
+    check((await serve(bob, vidMute.url)).status === 404, 'deleted Station video bytes are gone');
+    const creatorAfterDelete = await creator.call('GET', '/api/creator/station');
+    check(!creatorAfterDelete.data.selectedPostIds.includes(vidMute.id) && !creatorAfterDelete.data.videos.some((video) => video.id === vidMute.id), 'deleted video disappears from the creator panel and selection');
+    check(inspect.prepare('SELECT COUNT(*) AS n FROM station_videos WHERE post_id = ?').get(vidMute.id).n === 0, 'deleting a video cascades its Station slot');
+
+    // A Station with one video, then removal of the last selected video.
+    const tempVideoRes = await creator.call('POST', '/api/posts', videoForm({ video: mp4Bytes, filename: 'temp.mp4', caption: 'Temporary station video' }));
+    const tempVideoId = tempVideoRes.data.post.id;
+    const onlyOne = await creator.call('PUT', '/api/creator/station', { postIds: [tempVideoId] });
+    check(onlyOne.status === 200 && JSON.stringify(onlyOne.data.selectedPostIds) === JSON.stringify([tempVideoId]), 'Station can select a single video');
+    const oneView = await bob.call('GET', '/api/station');
+    check(oneView.data.videos.length === 1 && Math.abs(oneView.data.totalDuration - 2) < 0.01, 'single-video Station payload is valid');
+    await creator.call('DELETE', `/api/posts/${tempVideoId}`);
+    const noneView = await bob.call('GET', '/api/station');
+    check(noneView.data.enabled === true && noneView.data.videos.length === 0 && noneView.data.totalDuration === 0 && noneView.data.startedAt === startedAt2, 'removing the last selected video leaves an empty enabled Station with the same start time');
+  }
+  console.log('ok  video posts: creator-only, codec/size validation, serving + ranges, chunked storage, export, quotes, moderation');
+  console.log('ok  station: auth, order/selection, clock reset rules, visibility, mutes, deletes, single/empty');
 
   /* ------------------- Existing profile update intact --------------- */
   {

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { PUBLIC_DIR, UPLOAD_DIR } from './db.js';
 import { handleApi } from './api.js';
@@ -47,45 +47,86 @@ const SECURITY_HEADERS = {
   'permissions-policy': 'geolocation=(), microphone=(self), camera=(self)',
 };
 
-async function serveFile(res, filePath, { immutable = false, range = '' } = {}) {
+/** Parse a single-range `Range` header against a known total length.
+ *  Malformed or multi-range headers are ignored (full 200 response). */
+function parseRange(header, total) {
+  if (!header) return { type: 'full' };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if (!match) return { type: 'full' };
+  if (!match[1] && !match[2]) return { type: 'unsatisfiable' };
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return { type: 'unsatisfiable' };
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : total - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= total) {
+    return { type: 'unsatisfiable' };
+  }
+  return { type: 'range', start, end: Math.min(end, total - 1) };
+}
+
+/** Read only the requested slice of a file from disk. */
+async function readSlice(filePath, start, length) {
+  const handle = await open(filePath, 'r');
   try {
-    const data = await readFile(filePath);
-    const ext = extname(filePath).toLowerCase();
-    const type = MIME[ext] || 'application/octet-stream';
-    const total = data.length;
-    const match = /^bytes=(\d*)-(\d*)$/.exec(String(range || '').trim());
-    if (match) {
-      let start;
-      let end;
-      if (!match[1] && match[2]) {
-        start = Math.max(0, total - Number(match[2]));
-        end = total - 1;
-      } else {
-        start = Number(match[1] || 0);
-        end = match[2] ? Number(match[2]) : total - 1;
-      }
-      if (start <= end && start < total) {
-        end = Math.min(end, total - 1);
-        res.writeHead(206, {
-          'content-type': type,
-          'content-length': end - start + 1,
-          'content-range': `bytes ${start}-${end}/${total}`,
-          'accept-ranges': 'bytes',
-          'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-          ...SECURITY_HEADERS,
-        });
-        res.end(data.subarray(start, end + 1));
-        return true;
-      }
+    const buffer = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const { bytesRead } = await handle.read(buffer, read, length - read, start + read);
+      if (!bytesRead) break;
+      read += bytesRead;
     }
-    res.writeHead(200, {
-      'content-type': type,
-      'content-length': total,
-      'accept-ranges': 'bytes',
-      'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-      ...SECURITY_HEADERS,
-    });
-    res.end(data);
+    return read === length ? buffer : buffer.subarray(0, read);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function serveFile(res, filePath, { immutable = false, range = '', method = 'GET' } = {}) {
+  let info;
+  try {
+    info = await stat(filePath);
+  } catch {
+    return false;
+  }
+  if (!info.isFile()) return false;
+  const total = info.size;
+  const ext = extname(filePath).toLowerCase();
+  const type = MIME[ext] || 'application/octet-stream';
+  const baseHeaders = {
+    'content-type': type,
+    'accept-ranges': 'bytes',
+    'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    ...SECURITY_HEADERS,
+  };
+  const parsed = parseRange(range, total);
+  if (parsed.type === 'unsatisfiable') {
+    res.writeHead(416, { ...baseHeaders, 'content-range': `bytes */${total}`, 'content-length': '0' });
+    res.end();
+    return true;
+  }
+  const status = parsed.type === 'range' ? 206 : 200;
+  const start = parsed.type === 'range' ? parsed.start : 0;
+  const end = parsed.type === 'range' ? parsed.end : total - 1;
+  const length = total === 0 ? 0 : end - start + 1;
+  const headers = { ...baseHeaders, 'content-length': String(length) };
+  if (parsed.type === 'range') headers['content-range'] = `bytes ${start}-${end}/${total}`;
+
+  if (method === 'HEAD' || length === 0) {
+    res.writeHead(status, headers);
+    res.end();
+    return true;
+  }
+  try {
+    const slice = await readSlice(filePath, start, length);
+    res.writeHead(status, headers);
+    res.end(slice);
     return true;
   } catch {
     return false;
@@ -103,13 +144,16 @@ const server = createServer(async (req, res) => {
 
     if (await handleApi(req, res, url)) return;
 
-    // Uploaded images.
+    // Uploaded images, audio and videos.
     if (url.pathname.startsWith('/img/')) {
       const name = decodeURIComponent(url.pathname.slice('/img/'.length));
       const filePath = join(UPLOAD_DIR, name);
-      if (!withinDir(UPLOAD_DIR, filePath) || !(await serveFile(res, filePath, { immutable: true, range: req.headers.range }))) {
+      if (
+        !withinDir(UPLOAD_DIR, filePath)
+        || !(await serveFile(res, filePath, { immutable: true, range: req.headers.range, method: req.method }))
+      ) {
         res.writeHead(404, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
-        res.end('Not found');
+        res.end(req.method === 'HEAD' ? undefined : 'Not found');
       }
       return;
     }
@@ -118,13 +162,13 @@ const server = createServer(async (req, res) => {
     let pathname = decodeURIComponent(url.pathname);
     if (pathname.endsWith('/')) pathname += 'index.html';
     const assetPath = join(PUBLIC_DIR, pathname);
-    if (withinDir(PUBLIC_DIR, assetPath) && (await serveFile(res, assetPath))) return;
+    if (withinDir(PUBLIC_DIR, assetPath) && (await serveFile(res, assetPath, { method: req.method }))) return;
 
     // Single-page fallback.
-    if (await serveFile(res, join(PUBLIC_DIR, 'index.html'))) return;
+    if (await serveFile(res, join(PUBLIC_DIR, 'index.html'), { method: req.method })) return;
 
     res.writeHead(404, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
-    res.end('Not found');
+    res.end(req.method === 'HEAD' ? undefined : 'Not found');
   } catch (error) {
     console.error('[pixelgram] unhandled:', error);
     if (!res.headersSent) {
