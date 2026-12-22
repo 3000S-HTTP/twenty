@@ -42,8 +42,8 @@
 /* Daylight has its own stone / brushed silver / ivory hierarchy. */
 [data-theme='doom'][data-doom-mode='light'] {
   color-scheme: light;
-  --bg: #e9e8df;
-  --bg-2: #f4f1e8;
+  --bg: #fbf4e4;
+  --bg-2: #f3e8cf;
   --card: #f8f6ef;
   --card-2: #d9dcd5;
   --ink: #17231d;
@@ -65,8 +65,8 @@
   --doom-emerald: #d4e3d7;
   --doom-bar: #d9dcd5;
   --doom-input: #fffdf6;
-  --doom-ambient: #83ad8d26;
-  --doom-brush: #4766530a;
+  --doom-ambient: #b9bfb426;
+  --doom-brush: #8a7a560a;
   --doom-edge: #ffffffb3;
   --doom-strong-edge: #ffffff66;
   --doom-music: #e1e9dc;
@@ -378,9 +378,9 @@
   --doom-metal-soft: linear-gradient(140deg, #fcfaf3, #e3e6df 70%);
   --doom-metal-inset: linear-gradient(180deg, #d5dad2, #efeee6);
   --doom-ivory-line: #ffffffd9;
-  --doom-glow: #6d9f8321;
-  --doom-glow-strong: #26764c24;
-  --doom-frieze: repeating-linear-gradient(90deg, transparent 0 23px, #47665312 23px 24px), repeating-linear-gradient(0deg, transparent 0 23px, #4766530e 23px 24px);
+  --doom-glow: #cbb5771c;
+  --doom-glow-strong: #cbb5772e;
+  --doom-frieze: repeating-linear-gradient(90deg, transparent 0 23px, #8a7a5612 23px 24px), repeating-linear-gradient(0deg, transparent 0 23px, #8a7a560e 23px 24px);
   --doom-corner-gold: #896e32;
   --doom-corner-silver: #5f7369b3;
   --doom-engrave: #ffffffcc;
@@ -709,6 +709,16 @@
 }
 
 /* Light mode keeps its own stone / silver / ivory hierarchy. */
+/* Daylight uses the regular light canvas (cream + subtle grid) instead of a
+   green cast behind the content. */
+[data-theme='doom'][data-doom-mode='light'] body {
+  background-color: #fbf4e4;
+  background-image:
+    linear-gradient(var(--bg-2) 1px, transparent 1px),
+    linear-gradient(90deg, var(--bg-2) 1px, transparent 1px);
+  background-size: 24px 24px, 24px 24px;
+  background-position: -1px -1px;
+}
 [data-theme='doom'][data-doom-mode='light'] .topbar,
 [data-theme='doom'][data-doom-mode='light'] .mobile-nav,
 [data-theme='doom'][data-doom-mode='light'] .st .head {
