@@ -627,12 +627,17 @@ function songCard(song, user, trackMusic) {
     icon('volumeOff', 'sm'), statusText, retryBtn);
   const live = el('span', { class: 'sr-only', 'aria-live': 'polite' });
 
+  const loadingText = el('span', { class: 'pm-loading-text', text: '' });
+  const loadingRow = el('div', { class: 'pm-loading', hidden: true, 'aria-hidden': 'true' },
+    el('span', { class: 'spinner sm' }), loadingText);
+
   const deck = el('div', {
     class: 'pm-deck', role: 'group', 'aria-label': `${t('songs.profileLabel')} — ${fullName}`,
     'data-state': 'idle',
   },
     top,
     el('div', { class: 'pm-seek', dir: 'ltr' }, elapsed, track, total),
+    loadingRow,
     status,
     live,
   );
@@ -640,6 +645,8 @@ function songCard(song, user, trackMusic) {
   let progress = { elapsed: 0, total: knownDuration, ratio: 0 };
   let repeat = false;
   let controller = null;
+  let disposed = false;
+  let restartQueued = false;
 
   const paintProgress = (next) => {
     progress = {
@@ -661,9 +668,11 @@ function songCard(song, user, trackMusic) {
   const paintState = (state) => {
     const active = state === 'loading' || state === 'buffering' || state === 'playing';
     const busy = state === 'loading' || state === 'buffering';
+    const spinning = state === 'playing' || state === 'buffering';
     const failed = state === 'error';
     deck.dataset.state = state;
-    deck.classList.toggle('is-playing', active);
+    deck.classList.toggle('is-playing', spinning);
+    deck.classList.toggle('is-loading', state === 'loading');
     deck.classList.toggle('is-busy', busy);
     deck.classList.toggle('is-error', failed);
     playBtn.classList.toggle('is-busy', busy);
@@ -676,14 +685,29 @@ function songCard(song, user, trackMusic) {
     else if (failed) playBtn.innerHTML = icon('retry', 'sm');
     else playBtn.innerHTML = active ? PIXEL_PAUSE : PIXEL_PLAY;
     status.hidden = !failed;
+    loadingRow.hidden = !busy;
+    loadingText.textContent = busy
+      ? (state === 'loading' ? t('music.stateLoading') : t('music.stateBuffering'))
+      : '';
     live.textContent = failed ? t('songs.playError')
       : state === 'loading' ? t('music.stateLoading')
       : state === 'buffering' ? t('music.stateBuffering') : '';
   };
 
+  const restartAfterEnd = () => {
+    if (disposed || restartQueued || !controller) return;
+    restartQueued = true;
+    queueMicrotask(() => {
+      restartQueued = false;
+      if (disposed || !repeat || !controller) return;
+      if (deck.dataset.state !== 'ended') return;
+      controller.toggle();
+    });
+  };
+
   const handleState = (state) => {
     paintState(state);
-    if (state === 'ended' && repeat && controller) controller.toggle();
+    if (state === 'ended' && repeat) restartAfterEnd();
   };
 
   controller = createTrackController({
@@ -698,7 +722,10 @@ function songCard(song, user, trackMusic) {
     onProgress: paintProgress,
     onError: () => toast(t('songs.playError'), 'error'),
   });
-  trackMusic(() => controller.dispose());
+  trackMusic(() => {
+    disposed = true;
+    controller.dispose();
+  });
 
   paintProgress(progress);
   paintState('idle');
@@ -709,7 +736,7 @@ function songCard(song, user, trackMusic) {
   repeatBtn.addEventListener('click', () => {
     repeat = !repeat;
     repeatBtn.setAttribute('aria-pressed', String(repeat));
-    if (repeat && deck.dataset.state === 'ended') controller.toggle();
+    if (repeat && deck.dataset.state === 'ended') restartAfterEnd();
   });
   bindSeekControl(track, controller, () => progress);
 

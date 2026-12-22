@@ -110,6 +110,10 @@ export function createTrackController({
   let pendingRatio = null;
   let notifiedError = false;
   let disposed = false;
+  // Monotonic token for play requests: a stale play() promise must never
+  // override a newer pause/toggle/retry/dispose decision.
+  let playSeq = 0;
+  const listeners = [];
 
   const ready = () => !!audio && audio.readyState >= 1 && positiveNumber(audio.duration) > 0;
 
@@ -196,6 +200,7 @@ export function createTrackController({
     // error + retry control without firing a toast while the page is only being
     // read. A failure during a real play/seek request notifies the host once.
     const attempted = state === 'loading' || state === 'buffering' || state === 'playing';
+    playSeq += 1;
     stopFrame();
     setState('error');
     emitProgress();
@@ -210,13 +215,17 @@ export function createTrackController({
     audio = new Audio();
     audio.preload = preload;
     audio.src = url;
+    const bind = (event, handler) => {
+      audio.addEventListener(event, handler);
+      listeners.push([event, handler]);
+    };
 
     const live = () => !!audio && !disposed;
 
-    audio.addEventListener('loadstart', () => {
+    bind('loadstart', () => {
       if (live()) notifiedError = false;
     });
-    audio.addEventListener('loadedmetadata', () => {
+    bind('loadedmetadata', () => {
       if (!live()) return;
       const mediaDuration = positiveNumber(audio.duration);
       if (mediaDuration) {
@@ -239,32 +248,34 @@ export function createTrackController({
       }
       emitProgress();
     });
-    audio.addEventListener('durationchange', () => {
+    bind('durationchange', () => {
       if (live()) emitProgress();
     });
-    audio.addEventListener('play', () => {
+    bind('play', () => {
       if (!live()) return;
       claimPlayback(audio);
       if (state === 'idle' || state === 'paused' || state === 'ended' || state === 'error') setState('loading');
     });
-    audio.addEventListener('playing', () => {
+    bind('playing', () => {
       if (!live()) return;
       claimPlayback(audio);
       setState('playing');
       startFrame();
       emitProgress();
     });
-    audio.addEventListener('waiting', () => {
+    bind('waiting', () => {
       if (!live() || audio.paused) return;
       if (state === 'playing') setState('buffering');
     });
-    audio.addEventListener('pause', () => {
+    bind('pause', () => {
       if (!live()) return;
+      // A newer play() request already took over; ignore the stale pause event.
+      if (!audio.paused) return;
       stopFrame();
       if (state === 'playing' || state === 'buffering' || state === 'loading') setState('paused');
       emitProgress();
     });
-    audio.addEventListener('ended', () => {
+    bind('ended', () => {
       if (!live()) return;
       stopFrame();
       if (ready()) {
@@ -273,7 +284,7 @@ export function createTrackController({
       setState('ended');
       emitProgress();
     });
-    audio.addEventListener('timeupdate', () => {
+    bind('timeupdate', () => {
       if (!live()) return;
       if (!audio.paused && end !== null && audio.currentTime >= end - 0.015) {
         finish();
@@ -281,10 +292,10 @@ export function createTrackController({
       }
       emitProgress();
     });
-    audio.addEventListener('seeked', () => {
+    bind('seeked', () => {
       if (live()) emitProgress();
     });
-    audio.addEventListener('error', () => {
+    bind('error', () => {
       if (live()) fail(audio.error);
     });
     return audio;
@@ -301,6 +312,7 @@ export function createTrackController({
     if (!player) return;
     claimPlayback(player);
     notifiedError = false;
+    const attempt = ++playSeq;
 
     const mediaDuration = ready() ? positiveNumber(player.duration) : 0;
     const upper = end !== null ? (mediaDuration ? Math.min(end, mediaDuration) : end) : (mediaDuration || Infinity);
@@ -316,20 +328,23 @@ export function createTrackController({
     }
     setState('loading');
     let result;
-    try { result = player.play(); } catch (error) {
+    try {
+      result = player.play();
+    } catch (error) {
       fail(error);
       return;
     }
     if (result && typeof result.then === 'function') {
       result.then(() => {
-        if (disposed) return;
-        if (state === 'loading') {
+        if (disposed || attempt !== playSeq) return;
+        if (state === 'loading' && !player.paused) {
           setState('playing');
           startFrame();
           emitProgress();
         }
       }).catch((error) => {
         if (error && error.name === 'AbortError') return;
+        if (attempt !== playSeq) return;
         if (!disposed) fail(error);
       });
     }
@@ -337,14 +352,20 @@ export function createTrackController({
 
   const pausePlayback = () => {
     if (!audio) return;
+    playSeq += 1;
     stopFrame();
     try { audio.pause(); } catch { /* ignore */ }
+    if (state === 'loading' || state === 'buffering' || state === 'playing') {
+      setState('paused');
+      emitProgress();
+    }
   };
 
   const retry = () => {
     if (!url) return;
     const player = ensureAudio();
     if (!player) return;
+    playSeq += 1;
     stopFrame();
     pendingSeek = null;
     pendingRatio = null;
@@ -392,6 +413,11 @@ export function createTrackController({
         player.preload = 'metadata';
         try { player.load(); } catch { /* ignore */ }
       }
+      // Move the host's bar immediately; the exact seek is applied on metadata.
+      if (onProgress) {
+        const total = totalSeconds();
+        onProgress({ elapsed: clamped * total, total, ratio: clamped, ready: false });
+      }
       return;
     }
     applySeek(start + clamped * totalSeconds());
@@ -405,10 +431,14 @@ export function createTrackController({
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    playSeq += 1;
     stopFrame();
     if (!audio) return;
     const node = audio;
     audio = null;
+    for (const [event, handler] of listeners.splice(0)) {
+      try { node.removeEventListener(event, handler); } catch { /* ignore */ }
+    }
     try { node.pause(); } catch { /* ignore */ }
     node.removeAttribute('src');
     try { node.load(); } catch { /* ignore */ }
@@ -1021,7 +1051,7 @@ export function bindSeekControl(track, controller, readProgress) {
   };
   let pointerId = null;
   track.addEventListener('pointerdown', (event) => {
-    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     pointerId = event.pointerId;
     try { track.setPointerCapture(pointerId); } catch { /* ignore */ }
     seekFromPointer(event);

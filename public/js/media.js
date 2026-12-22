@@ -231,102 +231,279 @@ function pickVideoMime() {
   }) || '';
 }
 
-/**
- * Re-encode a video through a canvas + MediaRecorder. Aspect ratio, frame rate
- * (capped) and the original audio track are preserved; only the bitrate and
- * resolution are reduced to reach the limit.
- */
-export async function compressVideo(file, { maxBytes = MAX_ATTACHMENT_BYTES, onProgress, signal } = {}) {
-  throwIfAborted(signal);
-  if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) {
-    throw new CompressionError('unsupported');
+/** Report whether this browser can reliably re-encode a video in-page.
+ *  Compression needs MediaRecorder, canvas capture and an audio graph that
+ *  routes the source audio into the recording without playing it aloud. */
+export function videoCompressionSupport() {
+  if (typeof MediaRecorder === 'undefined') return { supported: false, reason: 'mediarecorder', mime: '' };
+  if (typeof HTMLCanvasElement === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+    return { supported: false, reason: 'canvas', mime: '' };
   }
+  const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+  if (!AC || typeof AC.prototype.createMediaElementSource !== 'function' || typeof AC.prototype.createMediaStreamDestination !== 'function') {
+    return { supported: false, reason: 'audio', mime: '' };
+  }
+  const mime = pickVideoMime();
+  if (!mime) return { supported: false, reason: 'codec', mime: '' };
+  return { supported: true, reason: '', mime };
+}
+
+/** Convenience boolean for callers that only need a yes/no answer. */
+export function canCompressVideo() {
+  return videoCompressionSupport().supported;
+}
+
+/**
+ * Re-encode a video through a canvas + MediaRecorder. The original file is
+ * only read, never modified. Aspect ratio is preserved, the output is capped
+ * to a balanced 720p frame (short side <= 720, long side <= 1280; smaller
+ * inputs are not upscaled), and the source audio tracks are carried over.
+ *
+ * MediaRecorder records in real time, so the clip plays silently once while
+ * being captured. `onProgress` receives `{ phase, ratio, elapsed, duration,
+ * bytes }`; `signal` cancels the run and releases every resource.
+ */
+export async function compressVideo(file, {
+  maxBytes = MAX_ATTACHMENT_BYTES,
+  maxLongSide = 1280,
+  maxShortSide = 720,
+  fps = 30,
+  onProgress,
+  signal,
+} = {}) {
+  throwIfAborted(signal);
+  const support = videoCompressionSupport();
+  if (!support.supported) throw new CompressionError('unsupported', support.reason);
+  const mimeType = support.mime;
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
   video.src = url;
   video.playsInline = true;
-  video.muted = true;
+  // Audio is routed through a MediaElementSource into the recorder only, so
+  // the element itself never plays aloud while compression runs.
+  video.muted = false;
   video.preload = 'auto';
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
+  let stream = null;
+  let recorder = null;
+  let raf = 0;
+  let abortListener = null;
+  let audioContext = null;
+  let audioSource = null;
+
+  const cleanup = () => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (signal && abortListener) {
+      try { signal.removeEventListener('abort', abortListener); } catch { /* ignore */ }
+      abortListener = null;
+    }
+    try { video.pause(); } catch { /* ignore */ }
+    try { video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
+    if (stream) {
+      for (const track of stream.getTracks()) { try { track.stop(); } catch { /* ignore */ } }
+    }
+    if (audioSource) {
+      try { audioSource.disconnect(); } catch { /* ignore */ }
+      audioSource = null;
+    }
+    if (audioContext) {
+      const ctx = audioContext;
+      audioContext = null;
+      try { if (ctx.state !== 'closed') ctx.close().catch(() => {}); } catch { /* ignore */ }
+    }
+    if (recorder && recorder.state !== 'inactive') {
+      try { recorder.stop(); } catch { /* ignore */ }
+    }
+    try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+  };
+
   try {
     await new Promise((resolve, reject) => {
-      video.addEventListener('loadedmetadata', resolve, { once: true });
-      video.addEventListener('error', () => reject(new CompressionError('unsupported')), { once: true });
-      setTimeout(() => reject(new CompressionError('unsupported')), 8000);
+      let done = false;
+      const finish = (error) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        video.removeEventListener('loadedmetadata', onMeta);
+        video.removeEventListener('error', onErr);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (error) reject(error); else resolve();
+      };
+      const onMeta = () => finish(null);
+      const onErr = () => finish(new CompressionError('unsupported', 'decode'));
+      const onAbort = () => finish(abortError());
+      const timer = setTimeout(() => finish(new CompressionError('unsupported', 'metadata')), 15000);
+      if (signal) {
+        if (signal.aborted) { finish(abortError()); return; }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      video.addEventListener('loadedmetadata', onMeta, { once: true });
+      video.addEventListener('error', onErr, { once: true });
+      try { video.load(); } catch { finish(new CompressionError('unsupported', 'load')); }
     });
     throwIfAborted(signal);
+
     const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-    if (!duration) throw new CompressionError('unsupported');
+    const srcW = Number(video.videoWidth) || 0;
+    const srcH = Number(video.videoHeight) || 0;
+    if (!duration || !srcW || !srcH) throw new CompressionError('unsupported', 'dimensions');
 
-    const scale = Math.min(1, 1280 / Math.max(video.videoWidth || 1280, video.videoHeight || 720));
-    const width = Math.max(2, Math.round(((video.videoWidth || 1280) * scale) / 2) * 2);
-    const height = Math.max(2, Math.round(((video.videoHeight || 720) * scale) / 2) * 2);
-    const fps = 30;
-    const budgetBits = Math.max(250_000, Math.floor((maxBytes * 8 * 0.9) / duration));
-    const videoBitsPerSecond = Math.min(2_500_000, budgetBits);
-    const mimeType = pickVideoMime();
-    if (!mimeType) throw new CompressionError('unsupported');
-
+    const scale = Math.min(1, maxLongSide / Math.max(srcW, srcH), maxShortSide / Math.min(srcW, srcH));
+    const width = Math.max(2, Math.floor((srcW * scale) / 2) * 2);
+    const height = Math.max(2, Math.floor((srcH * scale) / 2) * 2);
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext('2d');
-    if (!context) throw new CompressionError('unsupported');
-    const stream = canvas.captureStream(fps);
-    try {
-      const source = video.captureStream ? video.captureStream() : video.mozCaptureStream?.();
-      for (const track of source ? source.getAudioTracks() : []) stream.addTrack(track);
-    } catch {
-      /* silent video is still better than a refusal */
-    }
+    if (!context) throw new CompressionError('unsupported', 'canvas');
 
-    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond, audioBitsPerSecond: 64000 });
+    stream = canvas.captureStream(fps);
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) throw new CompressionError('unsupported', 'audio');
+    audioContext = new AudioCtor();
+    try {
+      await audioContext.resume();
+    } catch {
+      throw new CompressionError('unsupported', 'audio');
+    }
+    throwIfAborted(signal);
+    audioSource = audioContext.createMediaElementSource(video);
+    const destination = audioContext.createMediaStreamDestination();
+    audioSource.connect(destination);
+    const audioTracks = destination.stream.getAudioTracks();
+    for (const track of audioTracks) stream.addTrack(track);
+
+    const audioBits = 96_000;
+    const budgetBits = Math.floor((maxBytes * 8 * 0.9) / Math.max(0.5, duration)) - (audioTracks.length ? audioBits : 0);
+    const videoBitsPerSecond = Math.max(200_000, Math.min(1_500_000, budgetBits));
+    const recorderOptions = { mimeType, videoBitsPerSecond };
+    if (audioTracks.length) recorderOptions.audioBitsPerSecond = audioBits;
+    recorder = new MediaRecorder(stream, recorderOptions);
+
     const chunks = [];
-    recorder.ondataavailable = (event) => { if (event.data && event.data.size) chunks.push(event.data); };
-    const finished = new Promise((resolve, reject) => {
-      recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(';')[0] }));
-      recorder.onerror = () => reject(new CompressionError('failed'));
+    let totalBytes = 0;
+    let settled = false;
+    let stopReason = '';
+    let resolveOutcome = null;
+    let rejectOutcome = null;
+    const outcome = new Promise((resolve, reject) => {
+      resolveOutcome = resolve;
+      rejectOutcome = reject;
     });
-    let raf = 0;
-    let cancelled = false;
-    let finishWait = null;
-    const cleanup = () => {
-      cancelAnimationFrame(raf);
-      try { video.pause(); } catch { /* ignore */ }
-      URL.revokeObjectURL(url);
-      if (finishWait) { const resolve = finishWait; finishWait = null; resolve(); }
+    const stopWith = (reason, error) => {
+      if (settled) return;
+      settled = true;
+      stopReason = reason;
       if (recorder.state !== 'inactive') {
         try { recorder.stop(); } catch { /* ignore */ }
       }
+      if (error) rejectOutcome(error); else resolveOutcome();
     };
-    const onAbort = () => {
-      cancelled = true;
-      cleanup();
+    let recorderStarted = false;
+    const recorderStopped = new Promise((resolve, reject) => {
+      recorder.onstop = () => resolve();
+      recorder.onerror = () => {
+        if (!settled) {
+          settled = true;
+          stopReason = 'error';
+          rejectOutcome(new CompressionError('failed'));
+        }
+        reject(new CompressionError('failed'));
+      };
+    });
+    recorderStopped.catch(() => {});
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) {
+        chunks.push(event.data);
+        totalBytes += event.data.size;
+        if (totalBytes > maxBytes && !settled) {
+          stopWith('too-large', new CompressionError('too-large', String(totalBytes)));
+        }
+      }
     };
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
+    let lastProgressAt = 0;
+    const reportProgress = (force = false) => {
+      if (!onProgress) return;
+      const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      if (!force && now - lastProgressAt < 120) return;
+      lastProgressAt = now;
+      onProgress({
+        phase: 'compress',
+        ratio: Math.min(0.99, Math.max(0, (Number(video.currentTime) || 0) / duration)),
+        elapsed: Number(video.currentTime) || 0,
+        duration,
+        bytes: totalBytes,
+      });
+    };
     const draw = () => {
-      if (cancelled) return;
+      if (settled) return;
       try { context.drawImage(video, 0, 0, width, height); } catch { /* frame not ready */ }
-      onProgress?.({ phase: 'compress', ratio: Math.min(0.98, (video.currentTime || 0) / duration) });
+      reportProgress();
       if (!video.ended) raf = requestAnimationFrame(draw);
     };
+    const onAbort = () => stopWith('abort', abortError());
+    if (signal) {
+      if (signal.aborted) stopWith('abort', abortError());
+      else {
+        abortListener = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+    const onEnded = () => { if (!settled) stopWith('done'); };
+    const onVideoError = () => { if (!settled) stopWith('error', new CompressionError('failed')); };
+    video.addEventListener('ended', onEnded, { once: true });
+    video.addEventListener('error', onVideoError, { once: true });
+    const timeout = setTimeout(() => {
+      if (!settled) stopWith('error', new CompressionError('failed'));
+    }, Math.max(15000, (duration + 15) * 1000));
 
-    recorder.start(500);
-    await video.play();
-    draw();
-    await new Promise((resolve) => {
-      finishWait = resolve;
-      video.addEventListener('ended', resolve, { once: true });
-      setTimeout(resolve, Math.max(30_000, (duration + 30) * 1000));
-    });
-    if (signal) signal.removeEventListener('abort', onAbort);
-    if (cancelled) throw abortError();
-    if (recorder.state !== 'inactive') recorder.stop();
-    const blob = await finished;
-    video.pause();
-    URL.revokeObjectURL(url);
-    if (!blob || !blob.size) throw new CompressionError('failed');
-    if (blob.size > maxBytes) throw new CompressionError('failed');
+    try {
+      if (!settled) {
+        // Prime the audio graph and decoder, then rewind to the first frame so
+        // the recording starts from the very beginning of the clip.
+        await video.play();
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        if (settled) {
+          // aborted while priming
+        } else {
+          video.pause();
+          try { video.currentTime = 0; } catch { /* ignore */ }
+          await new Promise((resolve) => {
+            let done = false;
+            const finishSeek = () => { if (done) return; done = true; clearTimeout(t); resolve(); };
+            const t = setTimeout(finishSeek, 700);
+            video.addEventListener('seeked', finishSeek, { once: true });
+          });
+        }
+      }
+      if (!settled) {
+        recorderStarted = true;
+        recorder.start(500);
+        await video.play();
+        draw();
+      }
+      await outcome;
+    } finally {
+      clearTimeout(timeout);
+      video.removeEventListener('ended', onEnded);
+      video.removeEventListener('error', onVideoError);
+      if (abortListener && signal) {
+        try { signal.removeEventListener('abort', abortListener); } catch { /* ignore */ }
+        abortListener = null;
+      }
+    }
+    if (recorderStarted) {
+      try { await recorderStopped; } catch { /* error already surfaced above */ }
+    }
+    if (stopReason === 'abort') throw abortError();
+    if (stopReason === 'too-large') throw new CompressionError('too-large', String(totalBytes));
+    if (stopReason === 'error') throw new CompressionError('failed');
+    const blob = new Blob(chunks, { type: mimeType.split(';')[0] });
+    if (!blob.size) throw new CompressionError('failed');
+    if (blob.size > maxBytes) throw new CompressionError('too-large', String(blob.size));
+    onProgress?.({ phase: 'compress', ratio: 1, elapsed: duration, duration, bytes: blob.size });
     const ext = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
     return {
       blob,
@@ -337,12 +514,15 @@ export async function compressVideo(file, { maxBytes = MAX_ATTACHMENT_BYTES, onP
       type: blob.type || mimeType,
       name: renameExt(file.name, ext),
       note: '',
+      mime: mimeType,
+      hasAudio: audioTracks.length > 0,
     };
   } catch (error) {
-    URL.revokeObjectURL(url);
     if (error && error.name === 'AbortError') throw error;
     if (error instanceof CompressionError) throw error;
     throw new CompressionError('failed');
+  } finally {
+    cleanup();
   }
 }
 

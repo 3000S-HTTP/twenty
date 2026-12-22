@@ -8,8 +8,12 @@
  * durations. Starting muted, syncing mid-program and handling media that is
  * removed or hidden while playing all follow from that one calculation.
  *
- * Used on the creator's profile (with the owner controls) and as a Home feed
- * section (viewers only, hidden when the Station is off or empty).
+ * Station videos are fully downloaded into memory (as a Blob) before playback
+ * starts: the player shows real download progress, cancels stale downloads when
+ * the item changes or the view is disposed, recalculates the live position once
+ * the file is ready, seeks there and only then plays. Audio tracks stream as
+ * before. Used on the creator's profile (with owner controls) and as a Home
+ * feed section.
  */
 import { el, icon, clear, toast, timeAgo, openModal, confirmDialog } from './ui.js';
 import { api } from './api.js';
@@ -17,7 +21,9 @@ import { state, navigate } from './store.js';
 import { t, formatNumber } from './i18n.js';
 import { formatVideoClock, fileLooksLikeHevc } from './post-video.js';
 import { stopPlayback as stopMusicPlayback } from './music.js';
-import { compressAudio, probeMedia, formatBytes, CompressionError } from './media.js';
+import {
+  compressAudio, compressVideo, videoCompressionSupport, probeMedia, formatBytes, CompressionError,
+} from './media.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 
 /** Browser mirror of shared/station.js `stationPosition` (keep in sync). */
@@ -63,6 +69,10 @@ const DRIFT_LIMIT = 1.25;
 const MAX_STATION_VIDEO_BYTES = 15 * 1024 * 1024;
 const MAX_STATION_AUDIO_BYTES = 5_000_000;
 const MAX_STATION_MEDIA_BYTES = 100 * 1024 * 1024;
+/** Source ceiling when in-browser compression is available (final upload is
+ *  still capped at 15 MB). Keeps memory use bounded on phones and desktops. */
+const MAX_STATION_VIDEO_SOURCE_BYTES = 100 * 1024 * 1024;
+const VIDEO_READY_TIMEOUT_MS = 20000;
 
 const PIXEL_COVER = '<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1a1b3c" d="M0 0h16v16H0z"/><path fill="#f4c877" d="M9 2h4v4H9z"/><path fill="#4a3f6b" d="M0 11h3V9h3v2h2V9h3V8h3v1h2v7H0z"/><path fill="#f0875f" d="M0 13h16v1H0z"/></svg>';
 const STATION_ARM = '<svg viewBox="0 0 212 212" aria-hidden="true"><g class="needle"><path d="M186 26V96L160 134" fill="none" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/><path d="M159 126l12 8-12 19-12-8z" fill="var(--st-trim)" stroke="var(--ink)" stroke-width="2"/></g><circle cx="186" cy="26" r="13" fill="var(--card)" stroke="var(--ink)" stroke-width="3"/><circle cx="186" cy="26" r="4" fill="var(--st-trim)"/></svg>';
@@ -125,61 +135,160 @@ function panelMediaTitle(media) {
   return t(media && media.kind === 'audio' ? 'station.untitledTrack' : 'station.untitled');
 }
 
-/** Probe a local video file in the browser for duration, size and a poster. */
-function probeStationVideo(file) {
+/** Small helper to wait for one of several media events with timeout/abort. */
+function waitForMediaEvent(target, events, { timeout = 0, signal } = {}) {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
+    let timer = 0;
+    const cleanup = () => {
+      for (const name of events) target.removeEventListener(name, onEvent);
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const onEvent = (event) => { cleanup(); resolve(event); };
+    const onAbort = () => {
+      cleanup();
+      const error = new Error('Aborted');
+      error.name = 'AbortError';
+      reject(error);
+    };
+    for (const name of events) target.addEventListener(name, onEvent, { once: true });
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (timeout) {
+      timer = setTimeout(() => {
+        cleanup();
+        const error = new Error('Timeout');
+        error.name = 'TimeoutError';
+        reject(error);
+      }, timeout);
+    }
+  });
+}
+
+/**
+ * Probe a local video File/Blob in the browser for duration, dimensions and a
+ * poster frame. MediaRecorder WebM files often omit the Duration element, so
+ * a far-forward seek is used to let the browser compute it from the clusters.
+ */
+function probeStationVideo(source, { poster = true, timeoutMs = 20000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(source);
     const probe = document.createElement('video');
     probe.preload = 'auto';
     probe.muted = true;
     probe.playsInline = true;
     probe.setAttribute('playsinline', '');
     probe.setAttribute('webkit-playsinline', '');
-    probe.src = url;
     let settled = false;
-    let captureTimer = null;
+    let timer = 0;
+    let captureTimer = 0;
     let capture = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (captureTimer) clearTimeout(captureTimer);
+      probe.removeEventListener('loadedmetadata', onMeta);
+      probe.removeEventListener('error', onErr);
+      try { probe.pause(); } catch { /* ignore */ }
+      try { probe.removeAttribute('src'); probe.load(); } catch { /* ignore */ }
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    };
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      if (captureTimer) clearTimeout(captureTimer);
-      try { probe.removeAttribute('src'); probe.load(); } catch { /* ignore */ }
-      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      cleanup();
       fn(value);
     };
     const fail = () => finish(reject, new Error(t('video.errDecode')));
-    const timer = setTimeout(fail, 25000);
-    probe.addEventListener('error', fail, { once: true });
-    probe.addEventListener('loadedmetadata', () => {
-      const duration = Number(probe.duration);
-      if (!Number.isFinite(duration) || duration <= 0 || duration > 86400) { fail(); return; }
-      const width = Number(probe.videoWidth) || null;
-      const height = Number(probe.videoHeight) || null;
-      capture = () => {
-        try {
-          const baseW = width || 1280;
-          const baseH = height || 720;
-          const scale = Math.min(1, 960 / Math.max(baseW, baseH));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(2, Math.round(baseW * scale));
-          canvas.height = Math.max(2, Math.round(baseH * scale));
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob((blob) => {
-            if (!blob) { fail(); return; }
-            finish(resolve, { duration, width, height, posterBlob: blob });
-          }, 'image/jpeg', 0.82);
-        } catch {
-          fail();
+    const onErr = () => fail();
+    const onMeta = async () => {
+      try {
+        let duration = Number(probe.duration);
+        if (!Number.isFinite(duration) || duration <= 0) {
+          duration = await new Promise((res) => {
+            let done = false;
+            const end = (value) => {
+              if (done) return;
+              done = true;
+              probe.removeEventListener('durationchange', check);
+              probe.removeEventListener('seeked', check);
+              clearTimeout(seekTimer);
+              res(value);
+            };
+            const check = () => {
+              if (Number.isFinite(probe.duration) && probe.duration > 0) end(probe.duration);
+            };
+            const seekTimer = setTimeout(() => end(0), 2500);
+            probe.addEventListener('durationchange', check);
+            probe.addEventListener('seeked', check);
+            try { probe.currentTime = 1e7; } catch { end(0); }
+          });
         }
-      };
-      const target = Math.min(Math.max(duration * 0.1, 0.05), Math.max(0, duration - 0.02), 1.5);
-      probe.addEventListener('seeked', capture, { once: true });
-      captureTimer = setTimeout(() => { if (capture && !settled) capture(); }, 1200);
-      try { probe.currentTime = target; } catch { capture(); }
-    }, { once: true });
+        if (settled) return;
+        if (!Number.isFinite(duration) || duration <= 0 || duration > 86400) { fail(); return; }
+        const width = Number(probe.videoWidth) || null;
+        const height = Number(probe.videoHeight) || null;
+        if (!width || !height) { fail(); return; }
+        if (!poster) {
+          finish(resolve, { duration, width, height, posterBlob: null, mime: source.type || '' });
+          return;
+        }
+        capture = () => {
+          try {
+            const scale = Math.min(1, 960 / Math.max(width, height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(2, Math.round(width * scale));
+            canvas.height = Math.max(2, Math.round(height * scale));
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob((blob) => {
+              finish(resolve, { duration, width, height, posterBlob: blob || null, mime: source.type || '' });
+            }, 'image/jpeg', 0.82);
+          } catch {
+            finish(resolve, { duration, width, height, posterBlob: null, mime: source.type || '' });
+          }
+        };
+        const target = Math.min(Math.max(duration * 0.1, 0.05), Math.max(0, duration - 0.02), 1.5);
+        probe.addEventListener('seeked', capture, { once: true });
+        captureTimer = setTimeout(() => { if (capture && !settled) capture(); }, 1500);
+        try { probe.currentTime = target; } catch { capture(); }
+      } catch {
+        fail();
+      }
+    };
+    probe.addEventListener('loadedmetadata', onMeta, { once: true });
+    probe.addEventListener('error', onErr, { once: true });
+    timer = setTimeout(fail, timeoutMs);
+    probe.src = url;
+    try { probe.load(); } catch { fail(); }
   });
+}
+
+/** Keep a modal preview from playing over the Station or profile music. */
+function wirePreviewSound(media, sourceId) {
+  const claim = () => {
+    if (!media || media.paused || media.muted || media.volume === 0) return;
+    stopMusicPlayback();
+    try {
+      window.dispatchEvent(new CustomEvent('twenty:sound-claimed', { detail: { source: sourceId } }));
+    } catch { /* ignore */ }
+  };
+  const onClaim = (event) => {
+    const src = event && event.detail ? event.detail.source : null;
+    if (src === sourceId) return;
+    if (media && !media.paused) {
+      try { media.pause(); } catch { /* ignore */ }
+    }
+  };
+  media.addEventListener('play', claim);
+  media.addEventListener('volumechange', claim);
+  window.addEventListener('twenty:sound-claimed', onClaim);
+  return () => {
+    media.removeEventListener('play', claim);
+    media.removeEventListener('volumechange', claim);
+    window.removeEventListener('twenty:sound-claimed', onClaim);
+  };
 }
 
 /**
@@ -204,7 +313,7 @@ export function stationSection(source) {
   });
   root.hidden = true;
 
-  /* ---- viewer player (per twenty-station-player.html) ---- */
+  /* ---- viewer player ---- */
   const head = el('div', { class: 'head' },
     el('span', { class: 'st-title', text: t('station.title') }),
     el('span', { class: 'air' }, el('i', { 'aria-hidden': 'true' }), el('span', { text: t('station.onAir') })),
@@ -218,7 +327,7 @@ export function stationSection(source) {
   );
 
   const videoEl = el('video', {
-    class: 'st-video', playsInline: true, preload: 'metadata', muted: true,
+    class: 'st-video', playsInline: true, preload: 'auto', muted: true,
     'aria-label': t('station.playerAria'),
   });
   videoEl.muted = true;
@@ -226,16 +335,28 @@ export function stationSection(source) {
   videoEl.setAttribute('muted', '');
   videoEl.setAttribute('playsinline', '');
   videoEl.setAttribute('webkit-playsinline', '');
-  const audioEl = el('audio', { class: 'st-audio', preload: 'metadata', muted: true });
+  const audioEl = el('audio', { class: 'st-audio', preload: 'auto', muted: true });
   audioEl.muted = true;
+
+  const loadText = el('span', { class: 'st-load-text', text: '' });
+  const loadFill = el('span', { class: 'st-load-fill' });
+  const loadBar = el('div', { class: 'st-load-track' }, loadFill);
+  const loadBox = el('div', { class: 'st-load', hidden: true, role: 'status', 'aria-live': 'polite' },
+    el('span', { class: 'spinner sm', 'aria-hidden': 'true' }),
+    loadText,
+    loadBar,
+  );
 
   const screen = el('div', { class: 'screen' },
     videoEl,
     el('b', { text: t('station.videoBadge') }),
+    loadBox,
   );
   const tapBtn = el('button', { class: 'st-tap', type: 'button', hidden: true, text: t('station.tapToPlay') });
+  const msgIcon = el('span', { class: 'st-msg-icon' }, icon('video', 'sm'));
   const msgText = el('span', { class: 'st-msg-text', text: t('video.unavailable') });
-  const msgBox = el('div', { class: 'st-msg', hidden: true, role: 'status' }, icon('video', 'sm'), msgText);
+  const retryBtn = el('button', { class: 'st-retry', type: 'button', hidden: true, text: t('music.retry') });
+  const msgBox = el('div', { class: 'st-msg', hidden: true, role: 'status' }, msgIcon, msgText, retryBtn);
   const stage = el('div', { class: 'stage' }, turn, screen, tapBtn, msgBox, audioEl);
 
   const titleEl = el('h2', { class: 'now-title' });
@@ -289,15 +410,29 @@ export function stationSection(source) {
   let offset = 0;
   let index = -1;
   let currentKey = null;
+  let currentUrl = '';
   let activeKind = '';
   let muted = true;
   let blocked = false;
   let errored = false;
+  let errorRetries = 0;
   let errorRetryTimer = null;
   let syncTimer = null;
   let tickTimer = null;
   let refreshing = null;
+  let refreshQueued = false;
   let queueSignature = '';
+  let infoSignature = '';
+
+  /* Loading state for the current video. Only the active item is fetched; the
+   * rest of the playlist is never downloaded ahead of time. */
+  let loadToken = 0;
+  let videoAbort = null;
+  let videoObjectUrl = null;
+  let videoLoading = false;
+  let pendingReadyToken = 0;
+  let pendingReadyKind = '';
+  let readyTimer = null;
 
   const instance = {
     id,
@@ -340,7 +475,7 @@ export function stationSection(source) {
 
   const syncPlayingClass = () => {
     const media = activeMedia();
-    const playing = !!media && !media.paused && !media.ended && !errored;
+    const playing = !!media && !media.paused && !media.ended && !errored && !videoLoading;
     root.classList.toggle('playing', playing);
   };
 
@@ -355,7 +490,7 @@ export function stationSection(source) {
 
   const paintLabel = (item) => {
     clear(labelWrap);
-    const image = item && (item.kind === 'audio' ? (item.poster || item.image) : (item.poster || item.image));
+    const image = item && (item.poster || item.image);
     if (image) {
       labelWrap.appendChild(el('img', { src: image, alt: '', loading: 'lazy', decoding: 'async' }));
     } else {
@@ -379,7 +514,7 @@ export function stationSection(source) {
     if (!items.length) return;
     const next = items[(safeIndex + 1) % items.length];
     peekEl.textContent = next ? itemTitle(next) : '';
-    const signature = `${items.map((item) => item.key).join(',')}|${safeIndex}`;
+    const signature = `${safeIndex}|${items.map((item) => `${item.key}~${item.kind}~${itemTitle(item)}~${Number(item.duration) || 0}`).join('|')}`;
     if (signature === queueSignature) return;
     queueSignature = signature;
     const rows = [];
@@ -413,17 +548,43 @@ export function stationSection(source) {
     railEl.setAttribute('aria-valuetext', `${formatVideoClock(current)} / ${formatVideoClock(duration)}`);
   };
 
+  const paintLoading = (visible, percent = null, phase = 'download') => {
+    if (!visible) {
+      loadBox.hidden = true;
+      loadBar.classList.remove('is-indeterminate');
+      root.classList.remove('is-loading');
+      return;
+    }
+    loadBox.hidden = false;
+    root.classList.add('is-loading');
+    if (phase === 'preparing') {
+      loadText.textContent = t('station.videoPreparing');
+      loadFill.style.width = '100%';
+      loadBar.classList.remove('is-indeterminate');
+    } else if (typeof percent === 'number' && Number.isFinite(percent)) {
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      loadText.textContent = t('station.videoLoading', { percent: formatNumber(clamped) });
+      loadFill.style.width = `${clamped}%`;
+      loadBar.classList.remove('is-indeterminate');
+    } else {
+      loadText.textContent = t('station.videoLoadingUnknown');
+      loadFill.style.width = '100%';
+      loadBar.classList.add('is-indeterminate');
+    }
+  };
+
   const paintNow = (pos) => {
     if (!payload || !items.length) return;
     const safeIndex = Math.max(0, Math.min(items.length - 1, pos && pos.index >= 0 ? pos.index : index));
     const item = items[safeIndex];
     if (!item) return;
-    const kind = item.kind === 'audio' ? 'audio' : 'video';
-    if (currentKey !== item.key || activeKind !== kind) {
-      index = safeIndex;
+    index = safeIndex;
+    const signature = `${item.key}|${item.kind}|${itemTitle(item)}|${itemSubtitle(item, payload.owner)}|${item.poster || item.image || ''}`;
+    if (signature !== infoSignature) {
+      infoSignature = signature;
       paintItemInfo(item);
-      paintQueue(safeIndex);
     }
+    paintQueue(safeIndex);
     const media = activeMedia();
     const offsetSeconds = pos && Number.isFinite(pos.offset)
       ? pos.offset
@@ -431,33 +592,99 @@ export function stationSection(source) {
     paintProgress(item, offsetSeconds);
   };
 
-  const haltMedia = () => {
-    for (const media of [videoEl, audioEl]) {
-      try { media.pause(); } catch { /* ignore */ }
-      try { media.removeAttribute('src'); media.load(); } catch { /* ignore */ }
+  const mediaLimit = (media, item) => {
+    if (media && Number.isFinite(media.duration) && media.duration > 0) {
+      return Math.max(0, media.duration - 0.05);
     }
+    return Math.max(0, (Number(item.duration) || 0) - 0.05);
+  };
+
+  /* ---- media resource lifecycle ---- */
+  const clearReadyTimer = () => {
+    if (readyTimer) clearTimeout(readyTimer);
+    readyTimer = null;
+  };
+
+  const abortVideoFetch = () => {
+    if (videoAbort) {
+      try { videoAbort.abort(); } catch { /* ignore */ }
+      videoAbort = null;
+    }
+  };
+
+  const revokeVideoObjectUrl = () => {
+    if (videoObjectUrl) {
+      try { URL.revokeObjectURL(videoObjectUrl); } catch { /* ignore */ }
+      videoObjectUrl = null;
+    }
+  };
+
+  const clearVideoElement = () => {
+    try { videoEl.pause(); } catch { /* ignore */ }
+    videoEl.removeAttribute('src');
+    try { videoEl.load(); } catch { /* ignore */ }
     videoEl.removeAttribute('poster');
+  };
+
+  const clearAudioElement = () => {
+    try { audioEl.pause(); } catch { /* ignore */ }
+    audioEl.removeAttribute('src');
+    try { audioEl.load(); } catch { /* ignore */ }
+  };
+
+  const resetMediaState = () => {
+    loadToken += 1;
+    abortVideoFetch();
+    clearVideoElement();
+    revokeVideoObjectUrl();
+    clearAudioElement();
+    clearReadyTimer();
+    pendingReadyToken = 0;
+    pendingReadyKind = '';
+    videoLoading = false;
+    paintLoading(false);
     index = -1;
     currentKey = null;
+    currentUrl = '';
     activeKind = '';
     errored = false;
     blocked = false;
+    errorRetries = 0;
     queueSignature = '';
+    infoSignature = '';
     root.classList.remove('playing', 'is-error', 'is-blocked');
     msgBox.hidden = true;
+    retryBtn.hidden = true;
     tapBtn.hidden = true;
   };
 
-  const safePlay = () => {
+  const haltMedia = () => {
+    if (errorRetryTimer) { clearTimeout(errorRetryTimer); errorRetryTimer = null; }
+    resetMediaState();
+  };
+
+  /* ---- playback helpers ---- */
+  const safePlay = (token = loadToken) => {
     if (disposed || blocked || document.hidden) return;
+    if (token !== loadToken || errored || videoLoading) return;
     const media = activeMedia();
-    if (!media || !media.getAttribute('src') || errored) return;
-    const attempt = media.play();
+    if (!media || !media.getAttribute('src')) return;
+    if (!media.paused && !media.ended) return;
+    let attempt;
+    try {
+      attempt = media.play();
+    } catch {
+      return;
+    }
     if (attempt && typeof attempt.catch === 'function') {
-      attempt.catch(() => {
-        if (disposed || media.error || !media.paused) return;
+      attempt.catch((error) => {
+        if (disposed || token !== loadToken) return;
+        if (error && error.name === 'AbortError') return;
+        if (media.error) return;
+        if (!media.paused) return;
         if (activeMedia() !== media) return;
-        // Autoplay blocked: show a tap-to-play affordance over the stage.
+        // Muted autoplay was refused or playback needs a gesture: show the
+        // tap-to-play affordance until the viewer interacts.
         blocked = true;
         tapBtn.hidden = false;
         root.classList.add('is-blocked');
@@ -466,147 +693,361 @@ export function stationSection(source) {
     }
   };
 
-  const loadCurrent = (pos) => {
-    const item = items[pos.index];
+  const seekToFreshPosition = (media, item, fresh) => {
+    if (!media || media.readyState < 1) return false;
+    const limit = mediaLimit(media, item);
+    const target = Math.max(0, Math.min(Number(fresh.offset) || 0, limit));
+    try { media.currentTime = target; } catch { /* ignore */ }
+    return true;
+  };
+
+  const prepareVideoReady = (token) => {
+    if (disposed || token !== loadToken || token !== pendingReadyToken) return;
+    if (pendingReadyKind !== 'video') return;
+    if (videoEl.readyState < 3) return; // wait for canplay
+    pendingReadyToken = 0;
+    pendingReadyKind = '';
+    clearReadyTimer();
+    const fresh = computePosition();
+    if (!fresh || fresh.index < 0) return;
+    const freshItem = items[fresh.index];
+    if (!freshItem || freshItem.key !== currentKey) {
+      applyClock({ forceSeek: true });
+      return;
+    }
+    errorRetries = 0;
+    videoLoading = false;
+    paintLoading(false);
+    seekToFreshPosition(videoEl, freshItem, fresh);
+    paintNow(fresh);
+    safePlay(token);
+    syncPlayingClass();
+  };
+
+  const prepareAudioReady = (token) => {
+    if (disposed || token !== loadToken || token !== pendingReadyToken) return;
+    if (pendingReadyKind !== 'audio') return;
+    if (audioEl.readyState < 1) return;
+    pendingReadyToken = 0;
+    pendingReadyKind = '';
+    clearReadyTimer();
+    const fresh = computePosition();
+    if (!fresh || fresh.index < 0) return;
+    const freshItem = items[fresh.index];
+    if (!freshItem || freshItem.key !== currentKey) {
+      applyClock({ forceSeek: true });
+      return;
+    }
+    errorRetries = 0;
+    seekToFreshPosition(audioEl, freshItem, fresh);
+    paintNow(fresh);
+    safePlay(token);
+    syncPlayingClass();
+  };
+
+  const startReadyTimeout = (token, kind) => {
+    clearReadyTimer();
+    readyTimer = window.setTimeout(() => {
+      readyTimer = null;
+      if (disposed || token !== loadToken || token !== pendingReadyToken) return;
+      pendingReadyToken = 0;
+      pendingReadyKind = '';
+      const media = kind === 'video' ? videoEl : audioEl;
+      if (media.getAttribute('src')) {
+        if (kind === 'video') { clearVideoElement(); revokeVideoObjectUrl(); }
+        else clearAudioElement();
+      }
+      videoLoading = false;
+      paintLoading(false);
+      failCurrent(token, {
+        code: 'timeout',
+        userMessage: t(kind === 'audio' ? 'songs.playError' : 'station.videoLoadError'),
+      });
+    }, VIDEO_READY_TIMEOUT_MS);
+  };
+
+  const scheduleAutoRetry = () => {
+    if (errorRetries >= 2 || disposed) return;
+    if (errorRetryTimer) clearTimeout(errorRetryTimer);
+    errorRetryTimer = window.setTimeout(() => {
+      errorRetryTimer = null;
+      if (disposed || !errored) return;
+      errorRetries += 1;
+      refresh({ silent: true });
+      retryCurrent({ manual: false });
+    }, 2500);
+  };
+
+  const failCurrent = (token, failure) => {
+    if (disposed || token !== loadToken) return;
+    abortVideoFetch();
+    if (activeKind === 'video') {
+      clearVideoElement();
+      revokeVideoObjectUrl();
+    } else if (activeKind === 'audio') {
+      clearAudioElement();
+    }
+    clearReadyTimer();
+    pendingReadyToken = 0;
+    pendingReadyKind = '';
+    videoLoading = false;
+    paintLoading(false);
+    errored = true;
+    root.classList.add('is-error');
+    root.classList.remove('playing');
+    msgIcon.replaceChildren(icon(activeKind === 'audio' ? 'music' : 'video', 'sm'));
+    msgText.textContent = (failure && failure.userMessage)
+      || t(activeKind === 'audio' ? 'songs.playError' : 'station.videoLoadError');
+    msgBox.hidden = false;
+    retryBtn.hidden = false;
+    tapBtn.hidden = true;
+    root.classList.remove('is-blocked');
+    syncPlayingClass();
+    scheduleAutoRetry();
+  };
+
+  const retryCurrent = ({ manual = true } = {}) => {
+    if (disposed) return;
+    if (errorRetryTimer) { clearTimeout(errorRetryTimer); errorRetryTimer = null; }
+    if (manual) errorRetries = 0;
+    const fresh = computePosition();
+    if (!fresh || fresh.index < 0) return;
+    const item = items[fresh.index];
     if (!item) return;
-    const kind = item.kind === 'audio' ? 'audio' : 'video';
-    const target = kind === 'video' ? videoEl : audioEl;
-    const other = kind === 'video' ? audioEl : videoEl;
-    try { other.pause(); } catch { /* ignore */ }
-    try { other.removeAttribute('src'); other.load(); } catch { /* ignore */ }
-    index = pos.index;
-    currentKey = item.key;
-    activeKind = kind;
     errored = false;
     blocked = false;
     msgBox.hidden = true;
+    retryBtn.hidden = true;
     tapBtn.hidden = true;
     root.classList.remove('is-error', 'is-blocked');
+    loadCurrent({ index: fresh.index, offset: fresh.offset }, { force: true });
+  };
+
+  const handleElementError = (kind) => {
+    if (disposed) return;
+    const media = kind === 'video' ? videoEl : audioEl;
+    if (!media.getAttribute('src')) return;
+    if (activeKind !== kind) return;
+    const token = loadToken;
+    failCurrent(token, {
+      code: 'media',
+      userMessage: t(kind === 'audio' ? 'songs.playError' : 'video.unavailable'),
+    });
+  };
+
+  /* ---- item loading ---- */
+  const loadAudioItem = (item, token) => {
+    pendingReadyToken = token;
+    pendingReadyKind = 'audio';
+    startReadyTimeout(token, 'audio');
+    audioEl.preload = 'auto';
+    audioEl.src = item.url;
+    try { audioEl.load(); } catch { /* ignore */ }
+    if (audioEl.readyState >= 1) prepareAudioReady(token);
+  };
+
+  const loadVideoItem = async (item, token) => {
+    videoEl.preload = 'auto';
+    videoEl.poster = item.poster || item.image || '';
+    videoLoading = true;
+    paintLoading(true, 0);
+    const controller = new AbortController();
+    videoAbort = controller;
+    try {
+      const response = await fetch(item.url, { credentials: 'same-origin', signal: controller.signal });
+      if (disposed || token !== loadToken) return;
+      if (!response.ok) {
+        throw { code: response.status === 404 ? 'missing' : 'network', userMessage: response.status === 404 ? t('video.unavailable') : t('station.videoLoadError') };
+      }
+      if (response.status !== 200) {
+        throw { code: 'network', userMessage: t('station.videoLoadError') };
+      }
+      const type = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!type.startsWith('video/')) {
+        throw { code: 'type', userMessage: t('station.videoLoadError') };
+      }
+      const lengthHeader = response.headers.get('content-length');
+      const encoding = String(response.headers.get('content-encoding') || '').trim().toLowerCase();
+      const expected = !encoding && lengthHeader && /^\d+$/.test(lengthHeader.trim()) ? Number(lengthHeader.trim()) : null;
+      if (expected !== null && expected <= 0) {
+        throw { code: 'incomplete', userMessage: t('station.videoLoadError') };
+      }
+      const chunks = [];
+      let received = 0;
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (disposed || token !== loadToken) {
+            try { await reader.cancel(); } catch { /* ignore */ }
+            return;
+          }
+          if (done) break;
+          if (value && value.byteLength) {
+            chunks.push(value);
+            received += value.byteLength;
+            const percent = expected ? Math.min(99, Math.floor((received / expected) * 100)) : null;
+            paintLoading(true, percent);
+          }
+        }
+      } else {
+        const buffer = await response.arrayBuffer();
+        if (disposed || token !== loadToken) return;
+        if (buffer.byteLength) {
+          chunks.push(new Uint8Array(buffer));
+          received = buffer.byteLength;
+        }
+      }
+      if (disposed || token !== loadToken) return;
+      if (!received) throw { code: 'incomplete', userMessage: t('station.videoLoadError') };
+      if (expected !== null && received !== expected) {
+        throw { code: 'incomplete', userMessage: t('station.videoLoadError') };
+      }
+      const blob = new Blob(chunks, { type });
+      chunks.length = 0;
+      videoAbort = null;
+      if (disposed || token !== loadToken) return;
+      const objectUrl = URL.createObjectURL(blob);
+      videoObjectUrl = objectUrl;
+      paintLoading(true, 100, 'preparing');
+      pendingReadyToken = token;
+      pendingReadyKind = 'video';
+      startReadyTimeout(token, 'video');
+      videoEl.src = objectUrl;
+      try { videoEl.load(); } catch { /* ignore */ }
+      if (videoEl.readyState >= 3) prepareVideoReady(token);
+    } catch (error) {
+      if (disposed || token !== loadToken) return;
+      if (error && error.name === 'AbortError') return;
+      videoAbort = null;
+      const failure = error && error.userMessage
+        ? error
+        : { code: (error && error.code) || 'network', userMessage: t('station.videoLoadError') };
+      failCurrent(token, failure);
+    }
+  };
+
+  const loadCurrent = (pos, { force = false } = {}) => {
+    const item = items[pos.index];
+    if (!item) return;
+    const kind = item.kind === 'audio' ? 'audio' : 'video';
+    if (!force && currentKey === item.key && currentUrl === item.url && activeKind === kind && !errored) return;
+    const previousKey = currentKey;
+    const token = ++loadToken;
+    abortVideoFetch();
+    clearVideoElement();
+    revokeVideoObjectUrl();
+    clearAudioElement();
+    clearReadyTimer();
+    pendingReadyToken = 0;
+    pendingReadyKind = '';
+    videoLoading = false;
+    paintLoading(false);
+    if (item.key !== previousKey) errorRetries = 0;
+    index = pos.index;
+    currentKey = item.key;
+    currentUrl = item.url || '';
+    activeKind = kind;
+    errored = false;
+    blocked = false;
+    infoSignature = '';
+    msgBox.hidden = true;
+    retryBtn.hidden = true;
+    tapBtn.hidden = true;
+    root.classList.remove('is-error', 'is-blocked', 'playing');
     root.classList.toggle('video', kind === 'video');
     root.classList.toggle('audio', kind === 'audio');
+    applyMuted();
     paintItemInfo(item);
     paintQueue(pos.index);
-    if (kind === 'video') {
-      videoEl.poster = item.poster || item.image || '';
-      videoEl.src = item.url;
-      try { videoEl.load(); } catch { /* ignore */ }
-    } else {
-      audioEl.src = item.url;
-      try { audioEl.load(); } catch { /* ignore */ }
-    }
-    applyMuted();
-    const onReady = () => {
-      if (disposed || currentKey !== item.key) return;
-      const fresh = computePosition();
-      const targetOffset = fresh && fresh.index === index ? fresh.offset : pos.offset;
-      const limit = Number.isFinite(target.duration) && target.duration > 0
-        ? Math.max(0, target.duration - 0.05)
-        : Math.max(0, (Number(item.duration) || 0) - 0.05);
-      try { target.currentTime = Math.max(0, Math.min(targetOffset, limit)); } catch { /* ignore */ }
-      paintNow(fresh || pos);
-      safePlay();
-      syncPlayingClass();
-    };
-    if (target.readyState >= 1) onReady();
-    else target.addEventListener('loadedmetadata', onReady, { once: true });
     paintNow(pos);
+    if (kind === 'video') loadVideoItem(item, token);
+    else loadAudioItem(item, token);
     syncPlayingClass();
   };
 
   const requestPlay = () => {
+    if (disposed) return;
     blocked = false;
     tapBtn.hidden = true;
     root.classList.remove('is-blocked');
     applyClock({ forceSeek: true });
-    safePlay();
+    if (!videoLoading && !errored) safePlay(loadToken);
     syncPlayingClass();
   };
 
   const applyClock = ({ forceSeek = false } = {}) => {
-    if (!payload || !payload.enabled || !items.length) return;
+    if (disposed || !payload || !payload.enabled || !items.length) return;
     const pos = computePosition();
     if (!pos || pos.index < 0) return;
     const item = items[pos.index];
     if (!item) return;
     const kind = item.kind === 'audio' ? 'audio' : 'video';
-    if (currentKey !== item.key || activeKind !== kind) {
+    if (currentKey !== item.key || currentUrl !== item.url || activeKind !== kind) {
       loadCurrent(pos);
       return;
     }
     if (errored) { syncPlayingClass(); return; }
     paintNow(pos);
+    if (videoLoading) { syncPlayingClass(); return; }
     const media = activeMedia();
     if (media && media.readyState >= 1) {
       const drift = Math.abs((media.currentTime || 0) - pos.offset);
       if ((forceSeek || drift > DRIFT_LIMIT) && !media.seeking) {
-        const limit = Number.isFinite(media.duration) && media.duration > 0
-          ? Math.max(0, media.duration - 0.05)
-          : Math.max(0, (Number(item.duration) || 0) - 0.05);
-        try { media.currentTime = Math.max(0, Math.min(pos.offset, limit)); } catch { /* ignore */ }
+        try {
+          media.currentTime = Math.max(0, Math.min(pos.offset, mediaLimit(media, item)));
+        } catch { /* ignore */ }
       }
     }
-    if (media && media.paused && !blocked && !document.hidden) safePlay();
+    if (media && media.paused && !blocked && !document.hidden) safePlay(loadToken);
     syncPlayingClass();
   };
 
   const tick = () => {
     if (disposed || document.hidden) return;
-    if (!payload || !payload.enabled || !items.length) return;
-    const pos = computePosition();
-    if (!pos || pos.index < 0) return;
-    const item = items[pos.index];
-    if (!item) return;
-    const kind = item.kind === 'audio' ? 'audio' : 'video';
-    if (currentKey !== item.key || activeKind !== kind) {
-      loadCurrent(pos);
-      return;
-    }
-    if (errored) { syncPlayingClass(); return; }
-    paintNow(pos);
-    const media = activeMedia();
-    if (media && media.readyState >= 1) {
-      const drift = (media.currentTime || 0) - pos.offset;
-      if (!media.seeking && Math.abs(drift) > DRIFT_LIMIT) {
-        const limit = Number.isFinite(media.duration) && media.duration > 0
-          ? Math.max(0, media.duration - 0.05)
-          : Math.max(0, (Number(item.duration) || 0) - 0.05);
-        try { media.currentTime = Math.max(0, Math.min(pos.offset, limit)); } catch { /* ignore */ }
-      }
-    }
-    if (media && media.paused && !blocked) safePlay();
-    syncPlayingClass();
+    applyClock();
   };
 
-  const onMediaError = (media, kind) => {
-    if (!media.getAttribute('src')) return;
-    errored = true;
-    root.classList.add('is-error');
-    msgText.textContent = kind === 'audio' ? t('songs.playError') : t('video.unavailable');
-    msgBox.hidden = false;
-    syncPlayingClass();
-    // The media may have been deleted or hidden while tuned in; resync soon so
-    // the Station moves on to the next available item.
-    if (!errorRetryTimer) {
-      errorRetryTimer = window.setTimeout(() => {
-        errorRetryTimer = null;
-        if (!disposed && errored) refresh();
-      }, 1500);
+  /* ---- single set of media event listeners (no per-load duplicates) ---- */
+  videoEl.addEventListener('loadedmetadata', () => {
+    if (pendingReadyToken === loadToken && pendingReadyKind === 'video' && videoEl.readyState >= 3) {
+      prepareVideoReady(loadToken);
     }
-  };
-
+  });
+  videoEl.addEventListener('canplay', () => {
+    if (pendingReadyToken === loadToken && pendingReadyKind === 'video') {
+      prepareVideoReady(loadToken);
+    }
+  });
+  audioEl.addEventListener('loadedmetadata', () => {
+    if (pendingReadyToken === loadToken && pendingReadyKind === 'audio') {
+      prepareAudioReady(loadToken);
+    }
+  });
   for (const [media, kind] of [[videoEl, 'video'], [audioEl, 'audio']]) {
     media.addEventListener('play', syncPlayingClass);
-    media.addEventListener('playing', () => { syncPlayingClass(); if (payload && payload.enabled) { const pos = computePosition(); if (pos) paintNow(pos); } });
+    media.addEventListener('playing', () => {
+      syncPlayingClass();
+      if (payload && payload.enabled) {
+        const pos = computePosition();
+        if (pos) paintNow(pos);
+      }
+    });
     media.addEventListener('pause', syncPlayingClass);
     media.addEventListener('waiting', syncPlayingClass);
-    media.addEventListener('ended', () => { if (!disposed) { applyClock({ forceSeek: true }); syncPlayingClass(); } });
+    media.addEventListener('ended', () => {
+      if (!disposed) {
+        applyClock({ forceSeek: true });
+        syncPlayingClass();
+      }
+    });
     media.addEventListener('timeupdate', () => {
       if (disposed || errored || !payload || !payload.enabled || !items.length) return;
       const pos = computePosition();
       if (pos) paintNow(pos);
       syncPlayingClass();
     });
-    media.addEventListener('error', () => onMediaError(media, kind));
+    media.addEventListener('error', () => handleElementError(kind));
   }
 
   soundBtn.addEventListener('click', (event) => {
@@ -616,6 +1057,7 @@ export function stationSection(source) {
     applyMuted();
   });
   tapBtn.addEventListener('click', (event) => { event.stopPropagation(); requestPlay(); });
+  retryBtn.addEventListener('click', (event) => { event.stopPropagation(); retryCurrent({ manual: true }); });
   stage.addEventListener('click', () => { if (blocked) requestPlay(); });
 
   /* ---- render states ---- */
@@ -627,6 +1069,8 @@ export function stationSection(source) {
       action || '',
     );
   };
+
+  const setHidden = (node, hidden) => { node.hidden = hidden; };
 
   const renderStage = ({ forceSeek = false } = {}) => {
     if (!payload) return;
@@ -655,7 +1099,6 @@ export function stationSection(source) {
         setHidden(offBox, false);
         paintEmpty(offBox, 'video', t('station.offOwner'));
       } else {
-        // Visitors never see a disabled Station section.
         setHidden(offBox, true);
         root.hidden = true;
       }
@@ -675,12 +1118,13 @@ export function stationSection(source) {
     applyClock({ forceSeek });
   };
 
-  const setHidden = (node, hidden) => { node.hidden = hidden; };
-
   /* ---- server sync (clock + visibility + removed media) ---- */
-  const refresh = async ({ silent = true } = {}) => {
-    if (disposed) return;
-    if (refreshing) return refreshing;
+  const refresh = ({ silent = true } = {}) => {
+    if (disposed) return Promise.resolve();
+    if (refreshing) {
+      refreshQueued = true;
+      return refreshing;
+    }
     refreshing = (async () => {
       try {
         const sentAt = Date.now();
@@ -688,6 +1132,7 @@ export function stationSection(source) {
         const receivedAt = Date.now();
         if (disposed) return;
         const prevKeys = items.map((item) => item.key).join(',');
+        const prevShape = items.map((item) => `${item.key}~${item.url}~${Number(item.duration) || 0}`).join('|');
         const prevStarted = payload ? payload.startedAt : undefined;
         const prevEnabled = payload ? payload.enabled : undefined;
         // Estimate the server clock at the midpoint of the request so latency
@@ -701,7 +1146,8 @@ export function stationSection(source) {
           return;
         }
         const keys = items.map((item) => item.key).join(',');
-        const changed = keys !== prevKeys || data.startedAt !== prevStarted || data.enabled !== prevEnabled;
+        const shape = items.map((item) => `${item.key}~${item.url}~${Number(item.duration) || 0}`).join('|');
+        const changed = keys !== prevKeys || shape !== prevShape || data.startedAt !== prevStarted || data.enabled !== prevEnabled;
         renderStage({ forceSeek: changed });
       } catch (error) {
         if (disposed) return;
@@ -709,11 +1155,16 @@ export function stationSection(source) {
           haltMedia();
           clear(root);
           root.hidden = true;
+          dispose();
           return;
         }
         if (!silent && error) toast(error.message, 'error');
       } finally {
         refreshing = null;
+        if (refreshQueued && !disposed) {
+          refreshQueued = false;
+          refresh({ silent: true });
+        }
       }
     })();
     return refreshing;
@@ -808,7 +1259,6 @@ export function stationSection(source) {
       maxBytes: MAX_STATION_MEDIA_BYTES,
       remainingBytes: MAX_STATION_MEDIA_BYTES,
       busy: false,
-      uploading: null,
       error: '',
     };
     applyPanelPayload(data);
@@ -824,7 +1274,7 @@ export function stationSection(source) {
       if (media.duration) metaParts.push(formatVideoClock(media.duration));
       if (media.artist) metaParts.push(media.artist);
       row.appendChild(el('span', { class: 'station-row-copy' },
-        el('span', { class: 'station-row-caption', dir: 'auto', text: panelMediaTitle(media) }),
+        el('span', { class: 'station-row-caption', dir: 'auto', title: panelMediaTitle(media), text: panelMediaTitle(media) }),
         el('span', { class: 'station-row-meta', dir: 'auto', text: metaParts.join(' · ') }),
       ));
       const actions = el('span', { class: 'station-row-actions' });
@@ -853,7 +1303,7 @@ export function stationSection(source) {
         }, icon('plus', 'sm'), t('station.add')));
       }
       actions.appendChild(el('button', {
-        class: 'icon-btn plain danger', type: 'button', disabled: panel.busy || !!panel.uploading,
+        class: 'icon-btn plain danger', type: 'button', disabled: panel.busy,
         'aria-label': t('station.deleteMedia'), title: t('station.deleteMedia'),
         onClick: () => deleteStationMedia(media),
       }, icon('trash', 'sm')));
@@ -869,7 +1319,7 @@ export function stationSection(source) {
         ? el('img', { class: 'station-row-poster', src: video.poster, alt: '', loading: 'lazy', decoding: 'async' })
         : el('span', { class: 'station-row-poster is-empty' }, icon('video', 'sm')));
       row.appendChild(el('span', { class: 'station-row-copy' },
-        el('span', { class: 'station-row-caption', dir: 'auto', text: itemTitle({ caption: video.caption }) }),
+        el('span', { class: 'station-row-caption', dir: 'auto', title: itemTitle({ caption: video.caption }), text: itemTitle({ caption: video.caption }) }),
         el('span', { class: 'station-row-meta', text: `${formatVideoClock(video.duration)} · ${timeAgo(video.createdAt)}` }),
         hidden ? el('span', { class: 'station-row-warn' }, icon('eyeOff', 'sm'), el('span', { text: t('station.hiddenWarning') })) : null,
       ));
@@ -917,55 +1367,8 @@ export function stationSection(source) {
       paintPanel();
     };
 
-    const uploadVideoFile = async (file) => {
-      if (!panel || panel.busy || panel.uploading) return;
-      const name = String(file.name || 'video');
-      const lower = name.toLowerCase();
-      const ext = lower.includes('.') ? lower.split('.').pop() : '';
-      const type = String(file.type || '').toLowerCase();
-      panel.error = '';
-      if (!file.size) { panel.error = t('video.errEmpty'); paintPanel(); return; }
-      if (file.size > MAX_STATION_VIDEO_BYTES) { panel.error = t('video.errTooLarge'); paintPanel(); return; }
-      const mp4 = ext === 'mp4' || type === 'video/mp4';
-      const webm = ext === 'webm' || type === 'video/webm';
-      const mov = ext === 'mov' || ext === 'qt' || type === 'video/quicktime';
-      if (!mp4 && !webm && !mov) { panel.error = t('video.errType'); paintPanel(); return; }
-      panel.uploading = { kind: 'video', name, percent: 0 };
-      paintPanel();
-      try {
-        if (await fileLooksLikeHevc(file)) throw new Error(t('video.errHevc'));
-        if (disposed) return;
-        const info = await probeStationVideo(file);
-        if (disposed) return;
-        const form = new FormData();
-        form.append('video', file, mov ? 'station.mov' : webm ? 'station.webm' : 'station.mp4');
-        form.append('title', name.replace(/\.[^.]+$/, '').slice(0, 80));
-        if (info.posterBlob) form.append('poster', info.posterBlob, 'poster.jpg');
-        if (info.duration) form.append('duration', String(info.duration));
-        if (info.width) form.append('width', String(info.width));
-        if (info.height) form.append('height', String(info.height));
-        const result = await api.uploadStationMedia(form, (ratio) => {
-          if (!panel || !panel.uploading) return;
-          panel.uploading.percent = Math.min(100, Math.round((ratio || 0) * 100));
-          const node = panelSlot.querySelector('.station-upload-progress-text');
-          if (node) node.textContent = t('station.uploading', { percent: formatNumber(panel.uploading.percent) });
-        });
-        if (disposed) return;
-        panel.uploading = null;
-        applyUploadResult(result);
-        paintPanel();
-        toast(t('station.uploaded'), 'success');
-        await refresh({ silent: true });
-      } catch (error) {
-        if (disposed) return;
-        panel.uploading = null;
-        panel.error = error && error.message ? error.message : t('video.errDecode');
-        paintPanel();
-      }
-    };
-
     const openStationAudioUpload = () => {
-      if (!panel || panel.busy || panel.uploading) return;
+      if (!panel || panel.busy) return;
       const fileAccept = 'audio/*,.mp3,.m4a,.aac,.wav,.ogg,.oga,.opus,.webm';
       const titleInput = el('input', {
         type: 'text', class: 'content-input', dir: 'auto', maxlength: '80',
@@ -994,8 +1397,10 @@ export function stationSection(source) {
       const progressWrap = el('div', { class: 'compress-progress', style: { display: 'none' } }, progressBar, progressStatus);
 
       let busy = false;
+      let closed = false;
       let audioDuration = 0;
       let controller = null;
+      let uploadController = null;
 
       const showPicked = (input, note) => {
         const file = input.files && input.files[0];
@@ -1049,6 +1454,7 @@ export function stationSection(source) {
         const cancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
         cancelBtn.addEventListener('click', () => {
           if (controller) { controller.abort(); return; }
+          if (uploadController) { uploadController.abort(); return; }
           close();
         });
 
@@ -1063,8 +1469,8 @@ export function stationSection(source) {
           if (!useCompress && audioFile.size > MAX_STATION_AUDIO_BYTES) { fail(t('songs.tooLarge')); return; }
 
           busy = true;
+          let phase = 'compress';
           save.disabled = true;
-          cancelBtn.textContent = t('action.cancel');
           const original = save.textContent;
           save.textContent = t('songs.uploading');
           errorBox.replaceChildren();
@@ -1101,6 +1507,7 @@ export function stationSection(source) {
                 duration = Number(info && info.duration) || 0;
               } catch { /* duration stays 0 */ }
             }
+            phase = 'upload';
             const form = new FormData();
             form.append('title', title);
             form.append('artist', artistInput.value.trim());
@@ -1120,12 +1527,14 @@ export function stationSection(source) {
             progressWrap.style.display = '';
             progressBar.style.width = '0%';
             progressStatus.textContent = t('station.uploading', { percent: formatNumber(0) });
+            uploadController = new AbortController();
             const result = await api.uploadStationMedia(form, (ratio) => {
               const percent = Math.min(100, Math.round((ratio || 0) * 100));
               progressBar.style.width = `${percent}%`;
               progressStatus.textContent = t('station.uploading', { percent: formatNumber(percent) });
-            });
-            if (disposed) return;
+            }, { signal: uploadController.signal });
+            uploadController = null;
+            if (closed || disposed) return;
             toast(t('station.uploaded'), 'success');
             close();
             if (panel) {
@@ -1134,20 +1543,512 @@ export function stationSection(source) {
             }
             await refresh({ silent: true });
           } catch (error) {
-            if (error && error.name === 'AbortError') fail(t('songs.compressionCancelled'));
+            uploadController = null;
+            controller = null;
+            if (closed || disposed) return;
+            if (error && error.name === 'AbortError') fail(t(phase === 'upload' ? 'station.uploadCancelled' : 'songs.compressionCancelled'));
             else if (error instanceof CompressionError) fail(t('songs.compressionFailed'));
             else fail(error && error.message ? error.message : t('songs.compressionFailed'));
             busy = false;
             save.disabled = false;
             save.textContent = original;
             progressWrap.style.display = 'none';
-            controller = null;
           }
         });
 
         box.appendChild(el('div', { class: 'modal-actions' }, cancelBtn, save));
         if (window.matchMedia('(pointer: fine)').matches) setTimeout(() => titleInput.focus(), 0);
+      }, {
+        onClose: () => {
+          closed = true;
+          if (controller) { try { controller.abort(); } catch { /* ignore */ } controller = null; }
+          if (uploadController) { try { uploadController.abort(); } catch { /* ignore */ } uploadController = null; }
+        },
       });
+    };
+
+    const openStationVideoUpload = () => {
+      if (!panel || panel.busy) return;
+      const support = videoCompressionSupport();
+      const fileInput = el('input', {
+        type: 'file', accept: 'video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.qt',
+        class: 'sr-only', id: 'station-video-file', tabindex: '-1',
+      });
+      const drop = el('div', { class: 'stv-drop', role: 'button', tabindex: '0', 'aria-label': t('station.chooseVideo') },
+        icon('video'),
+        el('strong', { text: t('station.chooseVideo') }),
+        el('small', { class: 'hint', text: t('station.chooseVideoHint') }),
+      );
+      const previewEl = el('video', {
+        class: 'stv-preview-el', controls: true, playsInline: true, preload: 'metadata',
+        'aria-label': t('station.videoPreviewAria'),
+      });
+      previewEl.setAttribute('playsinline', '');
+      previewEl.setAttribute('webkit-playsinline', '');
+      const metaName = el('bdi', { class: 'stv-meta-name', dir: 'auto' });
+      const metaInfo = el('span', { class: 'stv-meta-info', dir: 'ltr' });
+      const metaRow = el('div', { class: 'stv-meta' }, metaName, metaInfo);
+      const changeBtn = el('button', { class: 'btn sm', type: 'button' }, icon('retry', 'sm'), t('station.changeVideo'));
+      const removeBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('close', 'sm'), t('station.removeVideo'));
+      const titleInput = el('input', {
+        type: 'text', class: 'content-input', id: 'station-video-title', dir: 'auto', maxlength: '80',
+        placeholder: t('station.videoTitlePlaceholder'), autocomplete: 'off',
+      });
+      const titleCount = el('span', { class: 'stv-count', dir: 'ltr', text: '0/80' });
+      const compressInput = el('input', { type: 'checkbox', id: 'station-video-compress' });
+      const compressRow = el('label', { class: 'switch-row stv-compress-row', for: 'station-video-compress' },
+        el('span', { class: 'switch-copy' },
+          el('span', { class: 'switch-title', text: t('station.compressVideo') }),
+          el('span', { class: 'hint', text: t('station.compressVideoHint') })),
+        el('span', { class: 'switch' }, compressInput, el('span', { class: 'switch-track', 'aria-hidden': 'true' })));
+      const compressWarn = el('p', { class: 'hint stv-warn', hidden: true });
+      const resultText = el('span', { class: 'stv-result-text' });
+      const resultNote = el('span', { class: 'hint stv-result-note', hidden: true });
+      const resultBox = el('div', { class: 'stv-result', hidden: true, role: 'status' },
+        icon('check', 'sm'),
+        el('div', { class: 'stv-result-copy' }, resultText, resultNote),
+      );
+      const progressFill = el('span', { class: 'compress-progress-bar' });
+      const progressText = el('span', { class: 'stv-progress-text' });
+      const progressWrap = el('div', { class: 'stv-progress', hidden: true, role: 'status' },
+        el('div', { class: 'stv-progress-head' }, el('span', { class: 'spinner sm', 'aria-hidden': 'true' }), progressText),
+        el('div', { class: 'stv-progress-track' }, progressFill),
+      );
+      const errorBox = el('div', { class: 'stv-error' });
+      const successMeta = el('span', { class: 'stv-success-meta' });
+      const successBox = el('div', { class: 'stv-success', hidden: true, role: 'status' },
+        icon('check', 'sm'),
+        el('div', { class: 'stv-success-copy' },
+          el('strong', { text: t('station.uploaded') }),
+          successMeta,
+        ),
+      );
+      const cancelBtn = el('button', { class: 'btn btn-ghost', type: 'button' }, t('action.cancel'));
+      const useOriginalBtn = el('button', { class: 'btn', type: 'button', hidden: true }, t('station.useOriginal'));
+      const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, icon('upload', 'sm'), t('station.uploadVideo'));
+      const selectedBox = el('div', { class: 'stv-selected', hidden: true },
+        el('div', { class: 'stv-preview' }, previewEl),
+        metaRow,
+        el('div', { class: 'stv-file-actions' }, changeBtn, removeBtn),
+        el('div', { class: 'field stv-title-field' },
+          el('label', { for: 'station-video-title', text: t('station.videoTitleLabel') }),
+          el('div', { class: 'stv-title-row' }, titleInput, titleCount)),
+        el('div', { class: 'stv-compress' }, compressRow, compressWarn, resultBox),
+      );
+
+      let selected = null;
+      let prepared = null;
+      let busy = false;
+      let probing = false;
+      let closed = false;
+      let done = false;
+      let closeFn = null;
+      let modalBox = null;
+      let activeController = null;
+      let previewCleanup = null;
+      let selectionSeq = 0;
+
+      const setError = (message) => {
+        errorBox.replaceChildren(message ? el('div', { class: 'form-error', role: 'alert', text: message }) : '');
+      };
+      const showProgress = (visible, percent = 0, text = '') => {
+        progressWrap.hidden = !visible;
+        if (!visible) return;
+        const clamped = Math.max(0, Math.min(100, Math.round(percent || 0)));
+        progressFill.style.width = `${clamped}%`;
+        progressText.textContent = text;
+      };
+      const updateTitleCount = () => {
+        titleCount.textContent = `${[...titleInput.value].length}/80`;
+      };
+      const invalidatePrepared = () => {
+        prepared = null;
+        resultBox.hidden = true;
+        resultText.textContent = '';
+        resultNote.hidden = true;
+        resultNote.textContent = '';
+        useOriginalBtn.hidden = true;
+      };
+      const updateCompressUi = () => {
+        if (!support.supported) {
+          compressInput.disabled = true;
+          compressInput.checked = false;
+          compressWarn.hidden = false;
+          compressWarn.textContent = t('station.compressUnsupported');
+          return;
+        }
+        compressInput.disabled = busy || probing || !selected;
+        if (!selected) { compressWarn.hidden = true; return; }
+        if (selected.file.size > MAX_STATION_VIDEO_BYTES) {
+          compressWarn.hidden = false;
+          compressWarn.textContent = t('station.compressNeeded');
+        } else {
+          compressWarn.hidden = true;
+        }
+      };
+      const setBusy = (next, nextPhase = '') => {
+        busy = next;
+        const currentPhase = next ? nextPhase : '';
+        if (modalBox) modalBox.classList.toggle('is-busy', busy);
+        drop.setAttribute('aria-disabled', String(busy || probing));
+        drop.classList.toggle('is-disabled', busy || probing);
+        changeBtn.disabled = busy || probing;
+        removeBtn.disabled = busy || probing;
+        titleInput.disabled = busy;
+        compressInput.disabled = busy || probing || !selected || !support.supported;
+        saveBtn.disabled = busy || probing || !selected;
+        saveBtn.replaceChildren(...(busy
+          ? [el('span', { class: 'spinner sm', 'aria-hidden': 'true' }), el('span', { text: currentPhase === 'compress' ? t('station.compressing') : t('songs.uploading') })]
+          : [icon('upload', 'sm'), el('span', { text: t('station.uploadVideo') })]));
+        if (!busy) updateCompressUi();
+      };
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        selectionSeq += 1;
+        if (activeController) {
+          try { activeController.abort(); } catch { /* ignore */ }
+          activeController = null;
+        }
+        if (previewCleanup) {
+          try { previewCleanup(); } catch { /* ignore */ }
+          previewCleanup = null;
+        }
+        try { previewEl.pause(); } catch { /* ignore */ }
+        try { previewEl.removeAttribute('src'); previewEl.load(); } catch { /* ignore */ }
+        if (selected && selected.url) {
+          try { URL.revokeObjectURL(selected.url); } catch { /* ignore */ }
+          selected.url = null;
+        }
+      };
+      const requestClose = () => {
+        if (closed) return;
+        cleanup();
+        if (closeFn) closeFn();
+      };
+      const clearSelection = () => {
+        if (busy) return;
+        selectionSeq += 1;
+        probing = false;
+        if (previewCleanup) { try { previewCleanup(); } catch { /* ignore */ } previewCleanup = null; }
+        try { previewEl.pause(); } catch { /* ignore */ }
+        try { previewEl.removeAttribute('src'); previewEl.load(); } catch { /* ignore */ }
+        if (selected && selected.url) { try { URL.revokeObjectURL(selected.url); } catch { /* ignore */ } }
+        selected = null;
+        invalidatePrepared();
+        selectedBox.hidden = true;
+        drop.hidden = false;
+        titleInput.value = '';
+        updateTitleCount();
+        compressInput.checked = false;
+        compressWarn.hidden = true;
+        setError('');
+        showProgress(false);
+        setBusy(false);
+      };
+
+      const handleFile = async (file) => {
+        if (!file || busy || probing || closed) return;
+        setError('');
+        const name = String(file.name || 'video');
+        const lower = name.toLowerCase();
+        const ext = lower.includes('.') ? lower.split('.').pop() : '';
+        const type = String(file.type || '').toLowerCase();
+        const mp4 = ext === 'mp4' || type === 'video/mp4';
+        const webm = ext === 'webm' || type === 'video/webm';
+        const mov = ext === 'mov' || ext === 'qt' || type === 'video/quicktime';
+        if (!file.size) { setError(t('video.errEmpty')); return; }
+        if (!mp4 && !webm && !mov) { setError(t('video.errType')); return; }
+        if (file.size > MAX_STATION_VIDEO_SOURCE_BYTES) { setError(t('station.videoSourceTooLarge')); return; }
+        const seq = ++selectionSeq;
+        probing = true;
+        setError('');
+        changeBtn.disabled = true;
+        drop.setAttribute('aria-disabled', 'true');
+        drop.classList.add('is-disabled');
+        saveBtn.disabled = true;
+        updateCompressUi();
+        try {
+          if (await fileLooksLikeHevc(file)) throw new Error(t('video.errHevc'));
+          if (seq !== selectionSeq || closed) return;
+          const meta = await probeStationVideo(file);
+          if (seq !== selectionSeq || closed) return;
+          if (previewCleanup) { try { previewCleanup(); } catch { /* ignore */ } previewCleanup = null; }
+          try { previewEl.pause(); } catch { /* ignore */ }
+          if (selected && selected.url) { try { URL.revokeObjectURL(selected.url); } catch { /* ignore */ } }
+          invalidatePrepared();
+          const url = URL.createObjectURL(file);
+          selected = { file, url, name, kind: mov ? 'mov' : webm ? 'webm' : 'mp4', meta };
+          previewEl.src = url;
+          const baseTitle = name.replace(/\.[^.]+$/, '').trim().slice(0, 80) || name.slice(0, 80);
+          titleInput.value = baseTitle;
+          updateTitleCount();
+          metaName.textContent = name;
+          metaInfo.textContent = `${formatVideoClock(meta.duration)} · ${meta.width}×${meta.height} · ${formatBytes(file.size)}`;
+          selectedBox.hidden = false;
+          drop.hidden = true;
+          compressInput.checked = false;
+          if (file.size > MAX_STATION_VIDEO_BYTES && support.supported) compressInput.checked = true;
+          probing = false;
+          setBusy(false);
+          setError('');
+          previewCleanup = wirePreviewSound(previewEl, `stv-preview-${id}-${seq}`);
+          if (!support.supported && file.size > MAX_STATION_VIDEO_BYTES) {
+            setError(t('station.compressUnsupported'));
+          }
+          if (window.matchMedia('(pointer: fine)').matches) {
+            setTimeout(() => {
+              if (!closed && document.body.contains(titleInput)) {
+                titleInput.focus();
+                titleInput.select();
+              }
+            }, 0);
+          }
+        } catch (error) {
+          if (seq !== selectionSeq || closed) return;
+          probing = false;
+          setError(error && error.message ? error.message : t('video.errDecode'));
+          setBusy(false);
+        }
+      };
+
+      const save = async ({ useOriginal = false } = {}) => {
+        if (busy || probing || closed) return;
+        if (!selected) { setError(t('station.chooseVideoFirst')); return; }
+        const title = titleInput.value.trim().slice(0, 80);
+        if (!title) { setError(t('station.videoNeedTitle')); titleInput.focus(); return; }
+        if (useOriginal) {
+          compressInput.checked = false;
+          invalidatePrepared();
+        }
+        const wantCompress = compressInput.checked;
+        if (wantCompress && !support.supported) {
+          setError(t('station.compressUnsupported'));
+          return;
+        }
+        if (!wantCompress && selected.file.size > MAX_STATION_VIDEO_BYTES) {
+          if (support.supported) {
+            compressInput.checked = true;
+            updateCompressUi();
+            setError(t('station.compressNeeded'));
+          } else {
+            setError(t('station.compressUnsupported'));
+          }
+          return;
+        }
+        setError('');
+        useOriginalBtn.hidden = true;
+        try { previewEl.pause(); } catch { /* ignore */ }
+        const cacheKey = `${selected.name}|${selected.file.size}|${selected.file.lastModified}|${wantCompress ? 'compress' : 'original'}`;
+        let finalBlob;
+        let finalName;
+        let finalMeta;
+        let failedPhase = '';
+        try {
+          if (prepared && prepared.key === cacheKey) {
+            finalBlob = prepared.blob;
+            finalName = prepared.name;
+            finalMeta = prepared.meta;
+          } else if (wantCompress) {
+            failedPhase = 'compress';
+            setBusy(true, 'compress');
+            showProgress(true, 0, t('station.compressingVideo', { percent: formatNumber(0) }));
+            const controller = new AbortController();
+            activeController = controller;
+            let lastPercent = -1;
+            let result;
+            try {
+              result = await compressVideo(selected.file, {
+                maxBytes: MAX_STATION_VIDEO_BYTES,
+                maxLongSide: 1280,
+                maxShortSide: 720,
+                signal: controller.signal,
+                onProgress: ({ ratio }) => {
+                  if (closed || activeController !== controller) return;
+                  const percent = Math.max(0, Math.min(99, Math.round((ratio || 0) * 100)));
+                  if (percent === lastPercent) return;
+                  lastPercent = percent;
+                  showProgress(true, percent, t('station.compressingVideo', { percent: formatNumber(percent) }));
+                },
+              });
+            } catch (error) {
+              if (error instanceof CompressionError) throw error;
+              if (error && error.name === 'AbortError') throw error;
+              throw new CompressionError('failed');
+            }
+            if (closed) return;
+            activeController = null;
+            if (!result || !result.blob || !result.blob.size) throw new CompressionError('failed');
+            if (result.blob.size > MAX_STATION_VIDEO_BYTES) throw new CompressionError('too-large', String(result.blob.size));
+            let outMeta;
+            try {
+              outMeta = await probeStationVideo(result.blob);
+            } catch {
+              throw new CompressionError('failed');
+            }
+            if (closed) return;
+            const outType = String(result.blob.type || result.type || '').split(';')[0].trim().toLowerCase();
+            if (outType && !outType.startsWith('video/')) throw new CompressionError('failed');
+            finalBlob = result.blob;
+            finalName = result.ext === 'mp4' ? 'station.mp4' : 'station.webm';
+            finalMeta = outMeta;
+            prepared = { key: cacheKey, blob: finalBlob, name: finalName, meta: finalMeta };
+            resultText.textContent = t('station.compressResult', {
+              original: formatBytes(selected.file.size),
+              result: formatBytes(finalBlob.size),
+            });
+            const notSmaller = finalBlob.size >= selected.file.size;
+            resultNote.textContent = notSmaller ? t('station.compressNotSmaller') : '';
+            resultNote.hidden = !notSmaller;
+            resultBox.hidden = false;
+          } else {
+            finalBlob = selected.file;
+            finalName = selected.kind === 'mov' ? 'station.mov' : selected.kind === 'webm' ? 'station.webm' : 'station.mp4';
+            finalMeta = selected.meta;
+            prepared = { key: cacheKey, blob: finalBlob, name: finalName, meta: finalMeta };
+          }
+          failedPhase = 'upload';
+          setBusy(true, 'upload');
+          const controller = new AbortController();
+          activeController = controller;
+          showProgress(true, 0, t('station.uploading', { percent: formatNumber(0) }));
+          const form = new FormData();
+          form.append('video', finalBlob, finalName);
+          form.append('title', title);
+          if (finalMeta.posterBlob) form.append('poster', finalMeta.posterBlob, 'poster.jpg');
+          if (finalMeta.duration) form.append('duration', String(finalMeta.duration));
+          if (finalMeta.width) form.append('width', String(finalMeta.width));
+          if (finalMeta.height) form.append('height', String(finalMeta.height));
+          let lastUpload = -1;
+          const uploadResult = await api.uploadStationMedia(form, (ratio) => {
+            if (closed || activeController !== controller) return;
+            const percent = Math.max(0, Math.min(100, Math.round((ratio || 0) * 100)));
+            if (percent === lastUpload) return;
+            lastUpload = percent;
+            showProgress(true, percent, t('station.uploading', { percent: formatNumber(percent) }));
+          }, { signal: controller.signal });
+          if (closed) return;
+          activeController = null;
+          setBusy(false);
+          toast(t('station.uploaded'), 'success');
+          if (panel) {
+            applyUploadResult(uploadResult);
+            paintPanel();
+          }
+          done = true;
+          const finalInfo = `${formatVideoClock(finalMeta.duration || 0)} · ${finalMeta.width || 0}×${finalMeta.height || 0} · ${formatBytes(finalBlob.size)}`;
+          successMeta.textContent = wantCompress
+            ? `${t('station.compressResult', { original: formatBytes(selected.file.size), result: formatBytes(finalBlob.size) })} · ${finalInfo}`
+            : `${t('songs.originalSize', { size: formatBytes(finalBlob.size) })} · ${finalInfo}`;
+          successBox.hidden = false;
+          selectedBox.hidden = true;
+          drop.hidden = true;
+          progressWrap.hidden = true;
+          errorBox.replaceChildren();
+          cancelBtn.hidden = true;
+          useOriginalBtn.hidden = true;
+          saveBtn.disabled = false;
+          saveBtn.replaceChildren(icon('check', 'sm'), el('span', { text: t('action.done') }));
+          await refresh({ silent: true });
+        } catch (error) {
+          if (closed) return;
+          activeController = null;
+          setBusy(false);
+          showProgress(false);
+          if (error && error.name === 'AbortError') {
+            setError(t(failedPhase === 'compress' ? 'station.compressCancelled' : 'station.uploadCancelled'));
+            return;
+          }
+          if (error instanceof CompressionError) {
+            if (error.code === 'unsupported') setError(t('station.compressUnsupported'));
+            else if (error.code === 'too-large') setError(t('station.compressTooLarge'));
+            else setError(t('station.compressFailed'));
+            if (failedPhase === 'compress' && selected && selected.file.size <= MAX_STATION_VIDEO_BYTES) {
+              useOriginalBtn.hidden = false;
+            }
+            return;
+          }
+          setError(error && error.message ? error.message : t('station.uploadFailed'));
+        }
+      };
+
+      drop.addEventListener('click', () => { if (!busy && !probing) fileInput.click(); });
+      drop.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          if (!busy && !probing) fileInput.click();
+        }
+      });
+      drop.addEventListener('dragover', (event) => { event.preventDefault(); });
+      drop.addEventListener('drop', (event) => {
+        event.preventDefault();
+        const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+        if (file) handleFile(file);
+      });
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = '';
+        if (file) handleFile(file);
+      });
+      changeBtn.addEventListener('click', () => { if (!busy && !probing) fileInput.click(); });
+      removeBtn.addEventListener('click', clearSelection);
+      titleInput.addEventListener('input', () => {
+        updateTitleCount();
+      });
+      compressInput.addEventListener('change', () => {
+        if (busy) return;
+        invalidatePrepared();
+        setError('');
+        showProgress(false);
+        updateCompressUi();
+      });
+      cancelBtn.addEventListener('click', () => {
+        if (busy && activeController) {
+          try { activeController.abort(); } catch { /* ignore */ }
+          return;
+        }
+        requestClose();
+      });
+      useOriginalBtn.addEventListener('click', () => {
+        if (busy || !selected) return;
+        compressInput.checked = false;
+        invalidatePrepared();
+        setError('');
+        save({ useOriginal: true });
+      });
+      saveBtn.addEventListener('click', () => {
+        if (done) {
+          requestClose();
+          return;
+        }
+        save();
+      });
+
+      openModal((box, close) => {
+        modalBox = box;
+        box.classList.add('stv-modal');
+        closeFn = close;
+        box.append(
+          el('div', { class: 'modal-head' },
+            el('h2', { text: t('station.uploadVideo') }),
+            el('button', {
+              class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), title: t('action.close'),
+              onClick: () => requestClose(),
+            }, icon('close')),
+          ),
+          el('p', { class: 'hint stv-hint', text: t('station.videoUploadHint') }),
+          drop,
+          fileInput,
+          selectedBox,
+          progressWrap,
+          errorBox,
+          successBox,
+          el('div', { class: 'modal-actions' }, cancelBtn, useOriginalBtn, saveBtn),
+        );
+        setBusy(false);
+        updateTitleCount();
+      }, { onClose: () => { cleanup(); } });
     };
 
     const deleteStationMedia = async (media) => {
@@ -1229,40 +2130,20 @@ export function stationSection(source) {
       ));
 
       /* Uploads: videos and audio tracks go straight into the Station library. */
-      const uploading = panel.uploading;
-      const locked = panel.busy || !!uploading;
-      const videoInput = el('input', {
-        type: 'file', accept: 'video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.qt',
-        class: 'sr-only', 'aria-label': t('station.uploadVideo'), tabindex: '-1',
-      });
-      videoInput.addEventListener('change', () => {
-        const file = videoInput.files && videoInput.files[0];
-        if (file) uploadVideoFile(file);
-      });
+      const locked = panel.busy;
       const uploadRow = el('div', { class: 'station-upload' },
         el('p', { class: 'hint', text: t('station.uploadHint') }),
         el('div', { class: 'station-upload-actions' },
           el('button', {
             class: 'btn sm', type: 'button', disabled: locked,
-            onClick: () => { if (!locked) videoInput.click(); },
+            onClick: () => { if (!locked) openStationVideoUpload(); },
           }, icon('video', 'sm'), t('station.uploadVideo')),
           el('button', {
             class: 'btn sm', type: 'button', disabled: locked,
             onClick: () => { if (!locked) openStationAudioUpload(); },
           }, icon('music', 'sm'), t('station.uploadAudio')),
-          videoInput,
         ),
       );
-      if (uploading) {
-        uploadRow.appendChild(el('div', { class: 'station-upload-progress', role: 'status' },
-          el('span', { class: 'spinner sm', 'aria-hidden': 'true' }),
-          el('span', {
-            class: 'station-upload-progress-text',
-            text: t('station.uploading', { percent: formatNumber(uploading.percent || 0) }),
-          }),
-          el('span', { class: 'station-upload-progress-name', dir: 'auto', text: uploading.name || '' }),
-        ));
-      }
       box.appendChild(uploadRow);
 
       if (panel.error) box.appendChild(el('div', { class: 'form-error', role: 'alert', text: panel.error }));
