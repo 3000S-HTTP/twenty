@@ -970,9 +970,6 @@ body {
 [data-theme='iron'] .st .label { background: #20262f; }
 [data-theme='iron'] .pm .pm-label::after { background: #ffffff; box-shadow: 0 0 0 1px #161a21; }
 [data-theme='iron'] .st .label::after { background: #ffffff; box-shadow: 0 0 0 2px #161a21; }
-[data-theme='iron'] .pm .pm-fill { background: #3b4350; }
-[data-theme='iron'] .pm .pm-thumb { background: #ffffff; border-color: #161a21; }
-[data-theme='iron'] .pm .pm-track { background: #dce3ec; border-color: #4d5664; }
 [data-theme='iron'] .pm .pm-head-btn { border-color: #4d5664; }
 [data-theme='iron'] .pm .pm-play.is-error {
   color: var(--danger); background: #e6d3d2; border-color: var(--danger);
@@ -3556,7 +3553,7 @@ body.chat-open .messages-layout .bubbles {
 
 .msg-audio {
   display: flex; align-items: center; flex-wrap: wrap; gap: .4rem;
-  min-width: 230px; max-width: 330px; padding: .2rem 0;
+  min-width: 0; max-width: 100%; padding: .2rem 0;
 }
 .audio-play {
   flex: none; width: 2rem; height: 2rem; padding: 0; cursor: pointer;
@@ -3565,14 +3562,6 @@ body.chat-open .messages-layout .bubbles {
   border-radius: 50%;
 }
 .audio-play:hover { background: rgba(0, 0, 0, .08); }
-.audio-bars {
-  flex: 1 1 110px; min-width: 70px; height: 2rem; display: flex; align-items: center;
-  gap: 2px; overflow: hidden; opacity: .7;
-}
-.audio-bar { width: 3px; min-width: 2px; height: var(--h, 40%); background: currentColor; }
-.audio-seek {
-  flex: 1 1 100%; width: 100%; margin: 0; accent-color: var(--accent); cursor: pointer;
-}
 .audio-time {
   font-size: .68rem; font-variant-numeric: tabular-nums; opacity: .8; white-space: nowrap;
 }
@@ -3780,7 +3769,6 @@ body.chat-open .messages-layout .bubbles {
   .bubble-row.has-attachment .msg { max-width: 86%; }
   .msg { max-width: 84%; }
   .msg-menu { opacity: .62; }
-  .msg-audio { min-width: 190px; max-width: 300px; }
   .msg-file { min-width: 190px; max-width: 300px; }
   .msg-file-name { max-width: 170px; }
   .video-note { width: min(208px, 100%); }
@@ -3799,8 +3787,6 @@ body.chat-open .messages-layout .bubbles {
 
 @media (max-width: 380px) {
   .msg { max-width: 88%; }
-  .msg-audio { min-width: 170px; }
-  .audio-bars { display: none; }
   .video-note { width: min(188px, 100%); }
   .voice-msg { width: 100%; }
   .voice-mic { display: none; }
@@ -4052,50 +4038,15 @@ body.chat-open .messages-layout .bubbles {
 .song-eq.is-playing i:nth-child(4) { animation-delay: -.6s; }
 @keyframes song-eq { 0%, 100% { height: 30%; } 50% { height: 100%; } }
 
-.song-progress-row,
-.music-progress-row {
-  grid-area: progress; display: flex; align-items: center;
-  gap: .5rem; min-width: 0; direction: ltr;
-}
-.song-time,
-.music-time {
-  flex: none; min-width: 4.8ch;
+.music-time-row {
+  display: inline-flex; align-self: flex-start; align-items: baseline; gap: .22rem;
+  min-width: 0; direction: ltr;
   font-size: .7rem; line-height: 1.2; color: var(--muted);
-  font-variant-numeric: tabular-nums; direction: ltr;
 }
-.song-elapsed, .music-elapsed { text-align: end; }
-.song-total, .music-total { text-align: start; }
-.song-progress,
-.music-progress {
-  position: relative; flex: 1 1 auto; min-width: 0; height: 1.1rem;
-  cursor: pointer; overflow: hidden; touch-action: manipulation;
-  background: var(--card); border: 2px solid var(--line);
-  transition: border-color .12s ease;
+.music-time {
+  font-variant-numeric: tabular-nums; white-space: nowrap; direction: ltr;
 }
-.song-rail, .music-rail {
-  position: relative; display: block; width: 100%; height: 100%;
-  overflow: hidden;
-}
-.song-progress-bar,
-.music-progress-bar {
-  display: block; height: 100%; width: 0;
-  background-color: var(--accent);
-  background-image: linear-gradient(90deg,
-    color-mix(in srgb, var(--accent-2) 52%, transparent), transparent 48%);
-  transition: width .12s linear;
-}
-/* While real audio is loading/buffering, a pixel scan crosses the timeline. */
-.song-card:is([data-state='loading'], [data-state='buffering']) .song-rail::after,
-.music-player:is([data-state='loading'], [data-state='buffering']) .music-rail::after {
-  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 36%;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent,
-    color-mix(in srgb, var(--accent) 55%, transparent), transparent);
-  animation: rail-scan 1.05s steps(6, end) infinite;
-}
-@keyframes rail-scan { from { transform: translateX(-115%); } to { transform: translateX(300%); } }
-.song-progress:focus-visible,
-.music-progress:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.music-time-sep { opacity: .6; }
 
 .song-play {
   grid-area: play; align-self: center; justify-self: end;
@@ -4146,7 +4097,6 @@ body.chat-open .messages-layout .bubbles {
 .song-status .pixel-icon { width: .95rem; height: .95rem; margin-top: .15rem; color: var(--danger); }
 .song-card.is-error { border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
 .song-card.is-error .song-cover { border-color: color-mix(in srgb, var(--danger) 42%, var(--line)); }
-.song-card.is-error .song-progress { cursor: default; }
 
 @media (min-width: 720px) {
   .song-card {
@@ -4168,16 +4118,12 @@ body.chat-open .messages-layout .bubbles {
   .song-card { --song-cover: 52px; --song-play: 42px; gap: .45rem .5rem; padding: .55rem .5rem .5rem; }
   .song-title { font-size: .92rem; }
   .profile-music-replace { font-size: .72rem; padding-inline: .45rem; }
-  .song-time, .music-time { font-size: .66rem; }
-  .song-progress-row, .music-progress-row { gap: .4rem; }
+  .music-time { font-size: .66rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .song-eq.is-playing i { animation: none; }
-  .song-progress-bar, .music-progress-bar, .song-play, .music-play, .music-chip-play,
-  .profile-music-delete { transition: none; }
-  .song-card:is([data-state='loading'], [data-state='buffering']) .song-rail::after,
-  .music-player:is([data-state='loading'], [data-state='buffering']) .music-rail::after { display: none; }
+  .song-play, .music-play, .music-chip-play, .profile-music-delete { transition: none; }
 }
 
 @media (max-width: 640px) {
@@ -4188,7 +4134,6 @@ body.chat-open .messages-layout .bubbles {
 
 @media (prefers-reduced-motion: reduce) {
   .song-eq.is-playing i { animation: none; height: 70%; }
-  .song-progress-bar { transition: none; }
   .music-eq { transition: none; }
   .music-player:is([data-state='playing'], [data-state='buffering']) .music-eq i { animation: none; }
   .music-player:is([data-state='playing'], [data-state='buffering']) .music-eq i:nth-child(1) { height: 45%; }
@@ -4808,9 +4753,7 @@ body.chat-open .messages-layout .bubbles {
 .context-story { margin: 0 0 .5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .context-meta { display: flex; flex-wrap: wrap; gap: .4rem; }
 .context-chip { display: inline-flex; align-items: center; gap: .3rem; font-size: .82rem; color: var(--muted); }
-.context-music { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; flex-wrap: wrap; }
-.context-music audio { height: 34px; max-width: 100%; }
-.context-song { font-size: .85rem; }
+.context-music { margin-top: .5rem; }
 
 .post-extras { display: flex; flex-direction: column; gap: .6rem; margin-top: .8rem; }
 .extras-disclosure { border: 2px solid var(--line); border-radius: var(--radius); padding: .2rem .6rem; background: var(--card-2); }
@@ -6147,28 +6090,26 @@ body.chat-open .messages-layout .bubbles {
 
 /* ---------- Music player ------------------------------------------ */
 /* One layout serves the profile song, the standalone Music Post player and the
-   image-post chip. Art / text / play sit on one row; the timeline always takes
-   a full-width row beneath, so the same markup stays legible from 320px up. */
+   image-post chip. Art / text / play sit on one row and the plain elapsed /
+   total clock lives inside the text column, so the same markup stays legible
+   from 320px up. */
 
 .music-player {
   --player-art: 68px;
   --player-play: 2.9rem;
   position: relative; display: grid; align-items: center;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "art info play"
-    "progress progress progress";
+  grid-template-areas: "art info play";
   gap: .6rem .8rem; min-width: 0;
   padding: .68rem .72rem .62rem;
   border: 2px solid var(--line); background: var(--card-2);
   text-align: start;
 }
-/* Reserve a third row only when the error status is actually shown, so an
-   idle player has no empty track adding gap below the timeline. */
+/* Reserve a second row only when the error status is actually shown, so an
+   idle player has no empty track adding gap beneath it. */
 .music-player.is-error {
   grid-template-areas:
     "art info play"
-    "progress progress progress"
     "status status status";
 }
 .music-art {
@@ -6262,7 +6203,6 @@ body.chat-open .messages-layout .bubbles {
 
 .music-player.is-error { border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
 .music-player.is-error .music-art { border-color: color-mix(in srgb, var(--danger) 42%, var(--line)); }
-.music-player.is-error .music-progress { cursor: default; }
 
 .music-player.compact {
   --player-art: 46px; --player-play: 2.1rem;
@@ -6293,7 +6233,6 @@ body.chat-open .messages-layout .bubbles {
 .music-post .music-title { font-size: 1.1rem; line-height: 1.3; }
 .music-post .music-meta-text { font-size: .82rem; }
 .music-post .music-time { font-size: .72rem; }
-.music-post .music-progress { height: 1.2rem; }
 .music-post .weather-layer { opacity: .8; }
 
 /* The compact music mark in an image post's header, beside the username. It
@@ -6421,7 +6360,6 @@ body.chat-open .messages-layout .bubbles {
   }
   .music-post .music-title { font-size: 1rem; }
   .music-meta-text { font-size: .76rem; }
-  .music-progress-row, .song-progress-row { gap: .42rem; }
   .music-chip { font-size: .72rem; padding-inline: .12rem .45rem; }
   .music-chip-text { gap: .22rem; }
   .weather-chip { font-size: .72rem; }
@@ -6561,7 +6499,6 @@ input[type='date'], input[type='url'], input[type='number'] {
   .music-chip { min-height: 2.75rem; }
   .music-chip-play { width: 2.25rem; height: 2.25rem; }
   .music-play, .song-play { width: 2.75rem; height: 2.75rem; }
-  .song-progress, .music-progress { min-height: 1.6rem; }
   .profile-music-delete { width: 2.75rem; height: 2.75rem; }
 }
 
@@ -7317,7 +7254,7 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
 .pm .pm-delete .pixel-icon { width: 1rem; height: 1rem; }
 .pm .pm-deck {
   border: 2px solid var(--line); border-inline-start-color: var(--pm-trim);
-  background: var(--card-2); padding: 10px 10px 6px; min-width: 0;
+  background: var(--card-2); padding: 10px; min-width: 0;
 }
 .pm .pm-top { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 12px; align-items: center; }
 .pm .pm-turn {
@@ -7390,28 +7327,28 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
 .pm .pm-play .spinner { margin: 0; }
 .pm .pm-play .pixel-icon { width: 1rem; height: 1rem; }
 .pm .pm-repeat[aria-pressed='true'] { background: var(--pm-trim); color: var(--card); }
-.pm .pm-seek {
-  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px;
-  direction: ltr; font-size: 11px; color: var(--muted); margin-top: 4px;
+.pm .pm-time {
+  display: flex; align-items: baseline; gap: 5px; margin-top: 5px;
+  direction: ltr; font-size: 11px; line-height: 1.25; color: var(--muted);
 }
-.pm .pm-now, .pm .pm-total { min-width: 3.2ch; font-variant-numeric: tabular-nums; direction: ltr; }
-.pm .pm-track {
-  position: relative; height: 12px; cursor: pointer; touch-action: manipulation;
-  background: var(--card); border: 2px solid var(--line);
-}
-.pm .pm-rail { display: block; width: 100%; height: 100%; overflow: hidden; }
-.pm .pm-fill { display: block; height: 100%; width: 0; background: var(--accent); transition: width .12s linear; }
-.pm .pm-thumb {
-  position: absolute; top: 50%; left: var(--p, 0%); width: 8px; height: 18px;
-  transform: translate(-50%, -50%); pointer-events: none;
-  background: var(--pm-trim); border: 1px solid var(--ink);
-}
-.pm .pm-track:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
-.pm .pm-deck.is-busy .pm-rail::after {
-  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 36%;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 55%, transparent), transparent);
-  animation: rail-scan 1.05s steps(6, end) infinite;
+.pm .pm-now, .pm .pm-total { flex: none; font-variant-numeric: tabular-nums; direction: ltr; white-space: nowrap; }
+.pm .pm-sep { opacity: .6; }
+/* RTL mobile rows: mirror the LTR grouping so controls and clock sit beside
+   the title (next to the turntable). Buttons keep their LTR order. */
+[dir='rtl'] .pm .pm-ctrl,
+[dir='rtl'] .pm .pm-time { justify-content: flex-end; }
+/* Wide decks: stretch the song info across the card and park the controls and
+   their clock at the inline end, so the row reads as a full-width player. */
+@media (min-width: 600px) {
+  .pm .pm-info {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title ctrl" "sub time";
+    align-items: center; column-gap: 12px;
+  }
+  .pm .pm-title { grid-area: title; }
+  .pm .pm-sub { grid-area: sub; }
+  .pm .pm-ctrl { grid-area: ctrl; justify-self: end; align-self: end; margin-top: 0; }
+  .pm .pm-time { grid-area: time; justify-self: end; align-self: start; margin-top: 4px; }
 }
 .pm .pm-deck.is-error { border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); }
 .pm .pm-status {
@@ -7551,6 +7488,10 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
   margin-top: 10px; font-size: 11px; color: var(--muted); direction: ltr;
 }
 .st .bar .el, .st .bar .du { font-variant-numeric: tabular-nums; min-width: 3.2ch; }
+/* Audio items have no timeline bar: keep just the plain elapsed / total clock. */
+.st.audio .bar { grid-template-columns: auto auto; justify-content: start; gap: 4px; }
+.st.audio .bar .rail { display: none; }
+.st.audio .bar .du::before { content: '/'; margin-inline-end: 4px; opacity: .6; }
 .st .rail { height: 12px; border: 2px solid var(--line); background: var(--card); }
 .st .fill { height: 100%; width: 0; background: var(--accent); }
 .st .queue { margin-top: 10px; border: 2px solid var(--line); }
@@ -7617,7 +7558,7 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
   .pm .pm-head-btn { font-size: 11px; padding: 0 6px; height: 32px; }
   .pm .pm-delete { width: 32px; padding: 0; }
   .pm .pm-top { grid-template-columns: 100px minmax(0, 1fr); gap: 8px; }
-  .pm .pm-deck { padding: 8px 8px 6px; }
+  .pm .pm-deck { padding: 8px; }
   .pm .pm-title { font-size: 15px; }
   .st { padding: 8px; }
   .st .stage { padding: 8px; min-height: 0; }
@@ -7633,10 +7574,8 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
   .pm .pm-deck.is-playing .pm-eq i,
   .st.playing .disc,
   .st.playing .eq i,
-  .st .air i,
-  .pm .pm-deck.is-busy .pm-rail::after { animation: none !important; }
+  .st .air i { animation: none !important; }
   .pm .needle, .st .needle, .st summary b { transition: none !important; }
-  .pm .pm-fill { transition: none; }
 }
 
 /* ================================================================== */
@@ -7678,14 +7617,13 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
 .st .st-retry:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .st .st-retry[hidden] { display: none; }
 
-/* Profile music loading/buffering note and touch seeking */
+/* Profile music loading/buffering note */
 .pm .pm-loading {
   display: flex; align-items: center; gap: 6px; margin-top: 4px;
   font-size: 11px; color: var(--muted);
 }
 .pm .pm-loading[hidden] { display: none; }
 .pm .pm-loading .spinner { margin: 0; }
-.pm .pm-track, .music-progress { touch-action: pan-y; }
 .pm .pm-loading-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Station video upload modal */

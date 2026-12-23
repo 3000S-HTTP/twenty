@@ -162,9 +162,12 @@ function contextBlock(post) {
   if (meta.childNodes.length) details.appendChild(meta);
   if (ctx.song && ctx.song.audio) {
     details.appendChild(el('div', { class: 'context-music' },
-      icon('music', 'sm'),
-      el('span', { class: 'context-song', text: [ctx.song.title, ctx.song.artist].filter(Boolean).join(' — ') || t('context.music') }),
-      el('audio', { controls: 'controls', preload: 'none', src: ctx.song.audio }),
+      musicPlayer({
+        title: ctx.song.title || t('context.music'),
+        artist: ctx.song.artist || '',
+        audio: ctx.song.audio,
+        cover: ctx.song.cover || '',
+      }, { compact: true, onError: () => toast(t('music.playError'), 'error') }),
     ));
   }
   const toggle = el('button', { class: 'context-toggle', type: 'button', 'aria-expanded': 'false' },

@@ -1039,53 +1039,6 @@ export function buildMusicComposer({ ownSong = null, standalone = false, initial
 }
 
 /**
- * Pointer scrubbing + keyboard seeking for a progress slider. `readProgress`
- * returns the latest `{ elapsed, total }` in clip-relative seconds. The row is
- * laid out left-to-right even in RTL UI, so clientX maps straight to a ratio.
- */
-export function bindSeekControl(track, controller, readProgress) {
-  const seekFromPointer = (event) => {
-    const rect = track.getBoundingClientRect();
-    if (!rect.width) return;
-    controller.seekRatio((event.clientX - rect.left) / rect.width);
-  };
-  let pointerId = null;
-  track.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    pointerId = event.pointerId;
-    try { track.setPointerCapture(pointerId); } catch { /* ignore */ }
-    seekFromPointer(event);
-  });
-  track.addEventListener('pointermove', (event) => {
-    if (pointerId !== null && event.pointerId === pointerId) seekFromPointer(event);
-  });
-  const stopScrub = (event) => {
-    if (pointerId === null) return;
-    if (event && event.pointerId !== undefined && event.pointerId !== pointerId) return;
-    try { if (track.hasPointerCapture(pointerId)) track.releasePointerCapture(pointerId); } catch { /* ignore */ }
-    pointerId = null;
-  };
-  track.addEventListener('pointerup', stopScrub);
-  track.addEventListener('pointercancel', stopScrub);
-  track.addEventListener('lostpointercapture', () => { pointerId = null; });
-  track.addEventListener('click', seekFromPointer);
-  track.addEventListener('keydown', (event) => {
-    const progress = readProgress();
-    const total = progress.total;
-    let ratio = null;
-    const forward = event.key === 'ArrowRight' || event.key === 'ArrowUp';
-    const backward = event.key === 'ArrowLeft' || event.key === 'ArrowDown';
-    if ((forward || backward) && total > 0) {
-      ratio = (progress.elapsed + (forward ? 5 : -5)) / total;
-    } else if (event.key === 'Home') ratio = 0;
-    else if (event.key === 'End' && total > 0) ratio = 1;
-    if (ratio === null) return;
-    event.preventDefault();
-    controller.seekRatio(ratio);
-  });
-}
-
-/**
  * The compact player used on every Music Post and image-post clip. Honors the
  * stored clip window and never autoplays; only one player sounds at a time.
  * Every time readout is clip-relative: the length of what the listener hears,
@@ -1108,15 +1061,10 @@ export function musicPlayer(music, { compact = false, onError } = {}) {
     el('span', { class: 'music-eq', 'aria-hidden': 'true' }, el('i'), el('i'), el('i'), el('i')),
   );
 
-  const bar = el('span', { class: 'music-progress-bar' });
-  const rail = el('span', { class: 'music-rail' }, bar);
-  const track = el('span', {
-    class: 'music-progress', role: 'slider', tabindex: '0',
-    'aria-label': t('music.seek'), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0',
-    'aria-valuetext': '0:00',
-  }, rail);
   const elapsedEl = el('span', { class: 'music-time music-elapsed', text: '0:00' });
-  const totalEl = el('span', { class: 'music-time music-total', text: knownLength ? formatClock(knownLength) : '' });
+  const totalEl = el('span', { class: 'music-time music-total', text: knownLength ? formatClock(knownLength) : '0:00' });
+  const timeRow = el('span', { class: 'music-time-row', dir: 'ltr' },
+    elapsedEl, el('span', { class: 'music-time-sep', text: '/' }), totalEl);
   const live = el('span', { class: 'sr-only', 'aria-live': 'polite' });
   const status = el('div', { class: 'music-status', hidden: true },
     icon('volumeOff', 'sm'), el('span', { class: 'music-status-text', text: t('music.playError') }));
@@ -1130,6 +1078,7 @@ export function musicPlayer(music, { compact = false, onError } = {}) {
             endAt !== null ? el('span', { class: 'music-tag', text: t('music.clipBadge') }) : null)
         : null,
     ),
+    timeRow,
   );
 
   const playBtn = el('button', {
@@ -1140,25 +1089,13 @@ export function musicPlayer(music, { compact = false, onError } = {}) {
   const root = el('div', {
     class: `music-player${compact ? ' compact' : ''}${data.isPrimary ? ' is-post' : ''}`,
     role: 'group', 'aria-label': `${t('music.playerLabel')} — ${fullName}`, 'data-state': 'idle',
-  }, art, infoEl, playBtn,
-    el('div', { class: 'music-progress-row', dir: 'ltr' }, elapsedEl, track, totalEl),
-    status, live);
-
-  let progress = { elapsed: 0, total: knownLength, ratio: 0 };
+  }, art, infoEl, playBtn, status, live);
 
   const paintProgress = (next) => {
-    progress = {
-      elapsed: Number.isFinite(next.elapsed) ? next.elapsed : 0,
-      total: Number.isFinite(next.total) ? next.total : 0,
-      ratio: Number.isFinite(next.ratio) ? next.ratio : 0,
-    };
-    bar.style.width = `${(progress.ratio * 100).toFixed(2)}%`;
-    elapsedEl.textContent = formatClock(progress.elapsed);
-    if (progress.total > 0) totalEl.textContent = formatClock(progress.total);
-    track.setAttribute('aria-valuenow', String(Math.round(progress.ratio * 100)));
-    track.setAttribute('aria-valuetext', progress.total > 0
-      ? `${formatClock(progress.elapsed)} / ${formatClock(progress.total)}`
-      : formatClock(progress.elapsed));
+    const elapsed = Number.isFinite(next.elapsed) ? next.elapsed : 0;
+    const total = Number.isFinite(next.total) ? next.total : 0;
+    elapsedEl.textContent = formatClock(elapsed);
+    if (total > 0) totalEl.textContent = formatClock(total);
   };
 
   const paintState = (state) => {
@@ -1200,11 +1137,10 @@ export function musicPlayer(music, { compact = false, onError } = {}) {
   });
   onRouteCleanup(() => controller.dispose());
 
-  paintProgress(progress);
+  paintProgress({ elapsed: 0, total: knownLength });
   paintState('idle');
 
   playBtn.addEventListener('click', () => controller.toggle());
-  bindSeekControl(track, controller, () => progress);
 
   return root;
 }

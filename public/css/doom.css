@@ -155,8 +155,6 @@
   background: var(--doom-error); color: var(--danger); border-color: var(--danger);
 }
 [data-theme='doom'] :is(.song-play, .music-play).is-error:hover { background: var(--danger); color: var(--danger-ink); }
-[data-theme='doom'] .song-progress-bar,
-[data-theme='doom'] .music-progress-bar { box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 34%, transparent); }
 [data-theme='doom'] .music-player {
   background: linear-gradient(115deg, var(--doom-music), var(--card-2) 65%);
   border-color: var(--line);
@@ -517,9 +515,6 @@
 }
 [data-theme='doom'] .pm .pm-play:hover { background: var(--doom-corner-gold); color: var(--bg); }
 [data-theme='doom'] .pm .pm-repeat[aria-pressed='true'] { background: var(--doom-corner-gold); color: var(--bg); }
-[data-theme='doom'] .pm .pm-track { background: var(--doom-metal-inset); border-color: var(--doom-corner-silver); }
-[data-theme='doom'] .pm .pm-fill { background: linear-gradient(90deg, var(--accent), var(--accent-2)); box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 30%, transparent); }
-[data-theme='doom'] .pm .pm-thumb { background: var(--doom-corner-gold); border-color: var(--doom-engrave); }
 [data-theme='doom'] .pm .pm-loading { color: var(--doom-corner-silver); }
 [data-theme='doom'] .pm .pm-status {
   background: var(--doom-error); border: 1px solid color-mix(in srgb, var(--danger) 55%, var(--line));

@@ -1211,17 +1211,8 @@ export function audioPlayer(attachment) {
   if (attachment.kind === 'voice') return voicePlayer(attachment);
   const box = el('div', { class: 'msg-audio' });
   const audio = el('audio', { preload: 'metadata', src: attachment.url });
-  const bars = el('div', { class: 'audio-bars', 'aria-hidden': 'true' });
-  const levels = pseudoWave(attachment.url || attachment.name || 'audio');
-  for (const level of levels) {
-    bars.appendChild(el('span', { class: 'audio-bar', style: { '--h': `${Math.round(level * 100)}%` } }));
-  }
   const play = el('button', { class: 'audio-play', type: 'button', 'aria-label': t('messages.play') }, icon('play', 'sm'));
-  const seek = el('input', {
-    class: 'audio-seek', type: 'range', min: '0', max: '1000', value: '0',
-    'aria-label': t('messages.seek'),
-  });
-  const time = el('span', { class: 'audio-time', text: formatDuration(attachment.duration || 0) });
+  const time = el('span', { class: 'audio-time', dir: 'ltr', text: `0:00 / ${formatDuration(attachment.duration || 0)}` });
   const speed = el('button', { class: 'audio-speed', type: 'button', text: '1x', title: t('messages.speed') });
   const download = el('a', {
     class: 'audio-download', href: attachment.url, download: attachment.name || '',
@@ -1233,9 +1224,6 @@ export function audioPlayer(attachment) {
       ? audio.duration
       : (attachment.duration || 0);
     if (duration) time.textContent = formatDuration(audio.currentTime) + ' / ' + formatDuration(duration);
-    const ratio = duration ? audio.currentTime / duration : 0;
-    seek.value = String(Math.round(ratio * 1000));
-    bars.style.setProperty('--progress', `${Math.round(ratio * 100)}%`);
     play.replaceChildren(icon(audio.paused ? 'play' : 'pause', 'sm'));
   };
 
@@ -1252,17 +1240,13 @@ export function audioPlayer(attachment) {
   audio.addEventListener('timeupdate', paint);
   audio.addEventListener('loadedmetadata', paint);
   audio.addEventListener('ended', () => { audio.currentTime = 0; paint(); });
-  seek.addEventListener('input', () => {
-    const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-    if (duration) audio.currentTime = (Number(seek.value) / 1000) * duration;
-  });
   const speeds = [1, 1.5, 2];
   speed.addEventListener('click', () => {
     const next = speeds[(speeds.indexOf(audio.playbackRate) + 1) % speeds.length];
     audio.playbackRate = next;
     speed.textContent = `${next}x`;
   });
-  box.append(play, bars, seek, time, speed, download);
+  box.append(play, time, speed, download);
   queueMicrotask(paint);
   return box;
 }

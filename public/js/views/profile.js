@@ -15,7 +15,7 @@ import { openReportDialog } from '../report-center.js';
 import { openIdCardDialog, presenceBadge, presenceDot } from '../v10-ui.js';
 import { stationSection } from '../station.js';
 import {
-  createTrackController, stopPlayback, formatClock, bindSeekControl,
+  createTrackController, stopPlayback, formatClock,
 } from '../music.js';
 
 /* Songs may be up to 5 MB; the hosted backend splits larger clips into parts. */
@@ -600,6 +600,11 @@ function songCard(song, user, trackMusic) {
     html: PIXEL_REPEAT,
   });
 
+  const elapsed = el('span', { class: 'pm-now', text: '0:00' });
+  const total = el('span', { class: 'pm-total', text: knownDuration ? formatClock(knownDuration) : '0:00' });
+  const time = el('div', { class: 'pm-time', dir: 'ltr' },
+    elapsed, el('span', { class: 'pm-sep', text: '/' }), total);
+
   const info = el('div', { class: 'pm-info' },
     el('h2', { class: 'pm-title', title }, el('bdi', { dir: 'auto', text: title })),
     el('div', { class: 'pm-sub' },
@@ -607,19 +612,10 @@ function songCard(song, user, trackMusic) {
       equalizer,
     ),
     el('div', { class: 'pm-ctrl' }, playBtn, repeatBtn),
+    time,
   );
 
   const top = el('div', { class: 'pm-top' }, turn, info);
-
-  const fill = el('span', { class: 'pm-fill' });
-  const thumb = el('span', { class: 'pm-thumb', 'aria-hidden': 'true' });
-  const track = el('div', {
-    class: 'pm-track', role: 'slider', tabindex: '0',
-    'aria-label': t('songs.seek'), 'aria-valuemin': '0', 'aria-valuemax': '100',
-    'aria-valuenow': '0', 'aria-valuetext': '0:00',
-  }, el('span', { class: 'pm-rail' }, fill), thumb);
-  const elapsed = el('span', { class: 'pm-now', text: '0:00' });
-  const total = el('span', { class: 'pm-total', text: knownDuration ? formatClock(knownDuration) : '0:00' });
 
   const statusText = el('span', { class: 'pm-status-text', text: t('songs.playError') });
   const retryBtn = el('button', { class: 'pm-retry', type: 'button' }, icon('retry', 'sm'), t('music.retry'));
@@ -636,33 +632,21 @@ function songCard(song, user, trackMusic) {
     'data-state': 'idle',
   },
     top,
-    el('div', { class: 'pm-seek', dir: 'ltr' }, elapsed, track, total),
     loadingRow,
     status,
     live,
   );
 
-  let progress = { elapsed: 0, total: knownDuration, ratio: 0 };
   let repeat = false;
   let controller = null;
   let disposed = false;
   let restartQueued = false;
 
   const paintProgress = (next) => {
-    progress = {
-      elapsed: Number.isFinite(next.elapsed) ? next.elapsed : 0,
-      total: Number.isFinite(next.total) ? next.total : 0,
-      ratio: Number.isFinite(next.ratio) ? next.ratio : 0,
-    };
-    const percent = `${(progress.ratio * 100).toFixed(2)}%`;
-    fill.style.width = percent;
-    track.style.setProperty('--p', percent);
-    elapsed.textContent = formatClock(progress.elapsed);
-    if (progress.total > 0) total.textContent = formatClock(progress.total);
-    track.setAttribute('aria-valuenow', String(Math.round(progress.ratio * 100)));
-    track.setAttribute('aria-valuetext', progress.total > 0
-      ? `${formatClock(progress.elapsed)} / ${formatClock(progress.total)}`
-      : formatClock(progress.elapsed));
+    const elapsedTime = Number.isFinite(next.elapsed) ? next.elapsed : 0;
+    const totalTime = Number.isFinite(next.total) ? next.total : 0;
+    elapsed.textContent = formatClock(elapsedTime);
+    if (totalTime > 0) total.textContent = formatClock(totalTime);
   };
 
   const paintState = (state) => {
@@ -682,7 +666,7 @@ function songCard(song, user, trackMusic) {
     playBtn.title = labelText;
     playBtn.setAttribute('aria-label', `${labelText} — ${fullName}`);
     if (busy) playBtn.innerHTML = '<span class="spinner sm" aria-hidden="true"></span>';
-    else if (failed) playBtn.innerHTML = icon('retry', 'sm');
+    else if (failed) playBtn.replaceChildren(icon('retry', 'sm'));
     else playBtn.innerHTML = active ? PIXEL_PAUSE : PIXEL_PLAY;
     status.hidden = !failed;
     loadingRow.hidden = !busy;
@@ -727,7 +711,7 @@ function songCard(song, user, trackMusic) {
     controller.dispose();
   });
 
-  paintProgress(progress);
+  paintProgress({ elapsed: 0, total: knownDuration });
   paintState('idle');
   controller.prepare();
 
@@ -738,7 +722,6 @@ function songCard(song, user, trackMusic) {
     repeatBtn.setAttribute('aria-pressed', String(repeat));
     if (repeat && deck.dataset.state === 'ended') restartAfterEnd();
   });
-  bindSeekControl(track, controller, () => progress);
 
   return deck;
 }

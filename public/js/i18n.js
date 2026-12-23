@@ -696,7 +696,6 @@ const en = {
   'profile.arrangeSaved': 'Profile order saved.',
   'songs.artistLabel': 'Artist (optional)',
   'songs.artistPlaceholder': 'Who performs it?',
-  'songs.seek': 'Seek',
 };
 
 const fa = {
@@ -1981,7 +1980,6 @@ Object.assign(fa, {
   'profile.arrangeSaved': 'ترتیب پروفایل ذخیره شد.',
   'songs.artistLabel': 'هنرمند (اختیاری)',
   'songs.artistPlaceholder': 'اجراکننده کیست؟',
-  'songs.seek': 'جابهجایی',
 });
 
 Object.assign(fr, {
@@ -2075,7 +2073,6 @@ Object.assign(fr, {
   'profile.arrangeSaved': 'Ordre du profil enregistré.',
   'songs.artistLabel': 'Artiste (facultatif)',
   'songs.artistPlaceholder': 'Qui l\'interprète ?',
-  'songs.seek': 'Déplacer',
 });
 
 /* ---- Creator dashboard, moderation, warnings, appeals & announcements ---- */
@@ -6177,7 +6174,6 @@ Object.assign(en, {
   'music.useClip': 'Use this clip',
   'music.play': 'Play',
   'music.pause': 'Pause',
-  'music.seek': 'Seek',
   'music.playError': 'This track cannot be played right now.',
   'music.untitled': 'Untitled track',
   'music.postHint': 'Share a track: artwork, title and artist with a playable preview.',
@@ -6261,7 +6257,6 @@ Object.assign(fa, {
   'music.useClip': 'استفاده از این کلیپ',
   'music.play': 'پخش',
   'music.pause': 'مکث',
-  'music.seek': 'جابه‌جایی',
   'music.playError': 'این قطعه همین حالا پخش نمی‌شود.',
   'music.untitled': 'قطعه بدون نام',
   'music.postHint': 'یک قطعه به اشتراک بگذار: جلد، نام و هنرمند با پیش‌نمایش پخش.',
@@ -6345,7 +6340,6 @@ Object.assign(fr, {
   'music.useClip': 'Utiliser cet extrait',
   'music.play': 'Lire',
   'music.pause': 'Pause',
-  'music.seek': 'Naviguer',
   'music.playError': 'Cette piste ne peut pas être lue pour le moment.',
   'music.untitled': 'Piste sans titre',
   'music.postHint': 'Partagez une piste : pochette, titre et artiste avec un aperçu lisible.',
