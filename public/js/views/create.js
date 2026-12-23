@@ -16,6 +16,7 @@ import { weatherSelectOptions, weatherLabel } from '../weather.js';
 import { buildMusicComposer } from '../music.js';
 import { quoteCard, quoteSnapshotFromPost, postHasVideo, locationField } from '../v10-ui.js';
 import { formatVideoClock, fileLooksLikeHevc } from '../post-video.js';
+import { buildVideoThumbnailPicker } from '../video-thumbnail.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
 const MAX_CAROUSEL_IMAGES = 10;
@@ -439,7 +440,7 @@ export async function renderCreate(mount, { query } = {}) {
 
   /* ---- creator video mode ---- */
   const MAX_POST_VIDEO_BYTES = 15 * 1024 * 1024;
-  /** @type {null | {file: File, url: string, posterUrl: string|null, posterBlob: Blob|null, name: string, size: number, duration: number, width: number|null, height: number|null}} */
+  /** @type {null | {file: File, url: string, posterUrl: string|null, posterBlob: Blob|null, posterPreviewUrl: string, picker: any, name: string, size: number, duration: number, width: number|null, height: number|null}} */
   let videoItem = null;
   let videoLoading = false;
   let videoBusy = false;
@@ -486,11 +487,30 @@ export async function renderCreate(mount, { query } = {}) {
 
   function clearVideoItem() {
     if (!videoItem) return;
+    if (videoItem.picker) {
+      try { videoItem.picker.destroy(); } catch { /* ignore */ }
+    }
     try { URL.revokeObjectURL(videoItem.url); } catch { /* ignore */ }
     if (videoItem.posterUrl) {
       try { URL.revokeObjectURL(videoItem.posterUrl); } catch { /* ignore */ }
     }
     videoItem = null;
+  }
+
+  /** Reflect the picker's chosen thumbnail in the file row and video preview. */
+  function paintVideoPoster(previewUrl) {
+    if (!videoItem) return;
+    videoItem.posterPreviewUrl = previewUrl || '';
+    const thumb = stage.querySelector('.video-poster-thumb');
+    if (thumb) {
+      if (videoItem.posterPreviewUrl) thumb.src = videoItem.posterPreviewUrl;
+      else thumb.removeAttribute('src');
+    }
+    const previewEl = stage.querySelector('.video-preview-el');
+    if (previewEl) {
+      if (videoItem.posterPreviewUrl) previewEl.poster = videoItem.posterPreviewUrl;
+      else previewEl.removeAttribute('poster');
+    }
   }
 
   /** Read duration/dimensions and grab one poster frame, entirely in the browser. */
@@ -534,7 +554,7 @@ export async function renderCreate(mount, { query } = {}) {
             ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
             canvas.toBlob((blob) => {
               if (!blob) { fail(); return; }
-              finish(resolve, { duration, width, height, posterBlob: blob });
+              finish(resolve, { duration, width, height, posterBlob: blob, posterWidth: canvas.width, posterHeight: canvas.height });
             }, 'image/jpeg', 0.86);
           } catch {
             fail();
@@ -591,11 +611,29 @@ export async function renderCreate(mount, { query } = {}) {
         if (info.posterBlob) { /* released with the blob */ }
         return;
       }
+      let pendingPreview = '';
+      const picker = buildVideoThumbnailPicker({
+        videoUrl: url,
+        autoPoster: {
+          blob: info.posterBlob, filename: 'poster.jpg',
+          width: info.posterWidth, height: info.posterHeight,
+        },
+        duration: info.duration,
+        width: info.width || 0,
+        height: info.height || 0,
+        initialMode: 'auto',
+        onPreview: (previewUrl) => {
+          pendingPreview = previewUrl || '';
+          if (videoItem && videoItem.picker === picker) paintVideoPoster(pendingPreview);
+        },
+      });
       videoItem = {
         file, url, name, size: file.size,
         duration: info.duration, width: info.width, height: info.height,
         posterBlob: info.posterBlob,
-        posterUrl: URL.createObjectURL(info.posterBlob),
+        posterUrl: null,
+        posterPreviewUrl: pendingPreview,
+        picker,
       };
     } catch {
       URL.revokeObjectURL(url);
@@ -612,7 +650,14 @@ export async function renderCreate(mount, { query } = {}) {
     const isWebm = videoItem.file.type === 'video/webm' || lower.endsWith('.webm');
     const isMov = videoItem.file.type === 'video/quicktime' || lower.endsWith('.mov') || lower.endsWith('.qt');
     form.append('video', videoItem.file, isWebm ? 'video.webm' : isMov ? 'video.mov' : 'video.mp4');
-    form.append('image', videoItem.posterBlob, 'poster.jpg');
+    const selection = videoItem.picker ? videoItem.picker.getSelection() : null;
+    if (selection && selection.status === 'ready' && selection.blob) {
+      form.append('image', selection.blob, selection.filename || 'poster.jpg');
+      if (selection.width) form.append('width', String(selection.width));
+      if (selection.height) form.append('height', String(selection.height));
+    } else if (videoItem.posterBlob) {
+      form.append('image', videoItem.posterBlob, 'poster.jpg');
+    }
     form.append('caption', videoCaption.value);
     form.append('previewDisabled', String(previewDisabled));
     form.append('videoDuration', String(videoItem.duration));
@@ -639,7 +684,16 @@ export async function renderCreate(mount, { query } = {}) {
       videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: t('video.needFile') }));
       return;
     }
-    if (!videoItem.posterBlob) {
+    const selection = videoItem.picker ? videoItem.picker.getSelection() : null;
+    if (selection && selection.status === 'pending') {
+      videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: selection.message || t('video.thumbNeedImage') }));
+      return;
+    }
+    if (selection && selection.status === 'ready' && !selection.blob) {
+      videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: t('video.thumbFailed') }));
+      return;
+    }
+    if (!videoItem.posterBlob && !(selection && selection.blob)) {
       videoErrorBox.replaceChildren(el('div', { class: 'form-error', text: t('video.errDecode') }));
       return;
     }
@@ -707,7 +761,7 @@ export async function renderCreate(mount, { query } = {}) {
       el('video', {
         class: 'video-preview-el',
         src: videoItem.url,
-        poster: videoItem.posterUrl || undefined,
+        poster: videoItem.posterPreviewUrl || undefined,
         controls: true,
         playsInline: true,
         preload: 'metadata',
@@ -715,7 +769,7 @@ export async function renderCreate(mount, { query } = {}) {
     );
     stage.append(
       el('div', { class: 'video-file-row' },
-        el('img', { class: 'video-poster-thumb', src: videoItem.posterUrl, alt: '' }),
+        el('img', { class: 'video-poster-thumb', src: videoItem.posterPreviewUrl || undefined, alt: '' }),
         el('div', { class: 'video-file-copy' },
           el('strong', { class: 'video-file-name', text: videoItem.name }),
           el('span', { class: 'hint', text: `${formatVideoClock(videoItem.duration)} · ${formatBytes(videoItem.size)}` }),
@@ -724,6 +778,10 @@ export async function renderCreate(mount, { query } = {}) {
       ),
       preview,
       videoInput,
+      el('div', { class: 'field mt video-thumb-field' },
+        el('label', { text: t('edit.thumbnail') }),
+        videoItem.picker ? videoItem.picker.node : null,
+      ),
       el('div', { class: 'field mt' },
         el('label', { text: t('video.caption') }),
         videoCaption,

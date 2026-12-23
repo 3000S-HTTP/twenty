@@ -1,6 +1,6 @@
 import { el, icon, avatar, timeAgo, fullDate, toast, confirmDialog, creatorBadge, openModal, clear, authorName } from './ui.js';
 import { api } from './api.js';
-import { state, navigate } from './store.js';
+import { state, navigate, emit } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
 import { t, formatNumber } from './i18n.js';
 import { getReaction, reactionIcon, reactionFills } from './reactions.js';
@@ -18,6 +18,7 @@ import { musicPlayer, musicHeaderChip, buildMusicComposer } from './music.js';
 import { postDnaPanel } from './postdna.js';
 import { quoteCard, locationChip, locationField, postHasVideo } from './v10-ui.js';
 import { postVideoPlayer, videoGridBadge } from './post-video.js';
+import { buildVideoThumbnailPicker } from './video-thumbnail.js';
 
 /** Copy text to the clipboard with a fallback for older/insecure contexts. */
 async function copyText(text) {
@@ -447,6 +448,7 @@ function editPostDialog(post) {
   return new Promise((resolve) => {
     const isNote = !post.image;
     const hasCarousel = Array.isArray(post.media) && post.media.length > 1;
+    const isVideoPost = !!(post.video && post.video.url);
     // A mutable working copy of the slides so crops/order can be previewed
     // before saving. Original ids are kept so reordering never re-creates them.
     let working = (hasCarousel ? post.media : []).map((slide) => ({
@@ -542,15 +544,35 @@ function editPostDialog(post) {
     let busy = false;
     let settled = false;
 
+    let videoPicker = null;
+    let saveBtnRef = null;
+    const syncVideoThumbPending = () => {
+      if (!videoPicker) return;
+      const sel = videoPicker.getSelection();
+      const pending = sel.status === 'pending';
+      if (saveBtnRef) saveBtnRef.disabled = pending || busy;
+      if (pending) {
+        errorBox.replaceChildren(el('div', { class: 'hint', text: sel.message || t('video.thumbNeedImage') }));
+        errorBox.dataset.videoPending = '1';
+      } else if (errorBox.dataset.videoPending === '1') {
+        errorBox.replaceChildren();
+        delete errorBox.dataset.videoPending;
+      }
+    };
+
     const finish = (value) => {
       if (settled) return;
       settled = true;
+      if (videoPicker) {
+        try { videoPicker.destroy(); } catch { /* ignore */ }
+        videoPicker = null;
+      }
       resolve(value);
     };
 
     // ---- single photo: replace or adjust the crop -----------------------
     let singlePicker = null;
-    if (!isNote && !hasCarousel) {
+    if (!isNote && !hasCarousel && !isVideoPost) {
       const fileInput = el('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
       const picked = el('span', { class: 'muted', text: t('edit.noChange') });
 
@@ -600,7 +622,20 @@ function editPostDialog(post) {
       singlePicker = el('div', { class: 'row wrap' }, chooseBtn, adjustBtn, picked, fileInput);
     }
 
-    const previewImg = (!isNote && !hasCarousel)
+    // ---- video post: replace the thumbnail (never the video itself) -------
+    if (isVideoPost) {
+      videoPicker = buildVideoThumbnailPicker({
+        videoUrl: post.video.url,
+        posterUrl: post.image || '',
+        duration: post.video.duration || 0,
+        width: post.video.width || 0,
+        height: post.video.height || 0,
+        initialMode: 'current',
+        onPreview: () => syncVideoThumbPending(),
+      });
+    }
+
+    const previewImg = (!isNote && !hasCarousel && !isVideoPost)
       ? applyCrop(el('img', { src: post.image, alt: '' }), singleCrop)
       : null;
 
@@ -677,6 +712,7 @@ function editPostDialog(post) {
       }
       if (carouselBlock) box.appendChild(carouselBlock);
       if (singlePicker) box.appendChild(el('div', { class: 'field' }, el('label', { text: t('edit.photo') }), singlePicker));
+      if (videoPicker) box.appendChild(el('div', { class: 'field video-thumb-field' }, el('label', { text: t('edit.thumbnail') }), videoPicker.node));
       // ---- spoiler cover + "story behind this post" -------------------------
       const spoilerState = {
         enabled: !!(post.spoiler && post.spoiler.enabled),
@@ -764,12 +800,19 @@ function editPostDialog(post) {
       box.appendChild(errorBox);
 
       const saveBtn = el('button', { class: 'btn btn-primary', type: 'button' }, t('edit.save'));
+      saveBtnRef = saveBtn;
+      syncVideoThumbPending();
       saveBtn.addEventListener('click', async () => {
         if (busy) return;
         const text = textarea.value;
         const keepsQuote = !!(post.quote && !quoteRemoved);
         if (isNote && !text.trim() && !keepsQuote) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: t('err.noteEmpty') }));
+          return;
+        }
+        const videoSelection = videoPicker ? videoPicker.getSelection() : { status: 'unchanged' };
+        if (videoSelection.status === 'pending') {
+          errorBox.replaceChildren(el('div', { class: 'form-error', text: videoSelection.message || t('video.thumbNeedImage') }));
           return;
         }
         busy = true;
@@ -788,16 +831,26 @@ function editPostDialog(post) {
             });
             errorBox.replaceChildren();
           }
-          const needForm = (replaced && !hasCarousel) || sendMusic || removingMusic;
+          const sendVideoThumb = isVideoPost && videoSelection.status === 'ready' && !!videoSelection.blob;
+          const needForm = (replaced && !hasCarousel) || sendMusic || removingMusic || sendVideoThumb;
           if (needForm) {
             payload = new FormData();
             payload.append('caption', text);
-            if (replaced && !hasCarousel) {
+            if (sendVideoThumb) {
+              payload.append('image', videoSelection.blob, videoSelection.filename || 'thumbnail.jpg');
+              if (videoSelection.width) payload.append('width', String(videoSelection.width));
+              if (videoSelection.height) payload.append('height', String(videoSelection.height));
+              // A new thumbnail is already framed at the video's aspect ratio;
+              // the previous crop no longer applies to it.
+              payload.append('imageCrop', '');
+              payload.append('coverCrop', '');
+              payload.append('coverMediaId', '');
+            } else if (replaced && !hasCarousel) {
               payload.append('image', replaced.blob, replaced.name);
               if (replaced.width) payload.append('width', String(replaced.width));
               if (replaced.height) payload.append('height', String(replaced.height));
               payload.append('imageCrop', cropPayload(replacedCrop));
-            } else if (!hasCarousel) {
+            } else if (!hasCarousel && !isVideoPost) {
               payload.append('imageCrop', cropPayload(singleCrop));
             }
             if (hasCarousel) {
@@ -833,7 +886,7 @@ function editPostDialog(post) {
               coverCrop: cropPayload(chosen ? chosen.crop : coverCrop),
               ...meta,
             };
-          } else if (!isNote) {
+          } else if (!isNote && !isVideoPost) {
             payload = { caption: text, imageCrop: cropPayload(singleCrop), ...meta };
           } else {
             payload = { caption: text, ...meta };
@@ -844,8 +897,10 @@ function editPostDialog(post) {
           close();
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
+          delete errorBox.dataset.videoPending;
           busy = false;
           saveBtn.disabled = false;
+          syncVideoThumbPending();
         }
       });
 
@@ -1123,8 +1178,18 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         media.replaceWith(next);
         media = next;
       }
+      if (isVideo) {
+        // The video bytes never change; only the poster/thumbnail does.
+        if (updated.video) post.video = updated.video;
+        if (post.video) post.video.poster = updated.image || null;
+        const videoEl = card.querySelector('video.pvp-video');
+        if (videoEl && updated.image) videoEl.poster = updated.image;
+        if (updated.width !== undefined) post.width = updated.width;
+        if (updated.height !== undefined) post.height = updated.height;
+      }
       paintCaption();
     }
+    emit('post:updated', { id: post.id, post: updated });
   };
 
   const ownerActions = () => el('div', { class: 'owner-actions' }, commentsToggle(), editButton(), deleteButton(), ownerMenu());

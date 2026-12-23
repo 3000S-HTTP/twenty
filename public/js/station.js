@@ -17,7 +17,7 @@
  */
 import { el, icon, clear, toast, timeAgo, openModal, confirmDialog } from './ui.js';
 import { api } from './api.js';
-import { state, navigate } from './store.js';
+import { state, navigate, on } from './store.js';
 import { t, formatNumber } from './i18n.js';
 import { formatVideoClock, fileLooksLikeHevc } from './post-video.js';
 import { stopPlayback as stopMusicPlayback } from './music.js';
@@ -1290,7 +1290,7 @@ export function stationSection(source) {
         const receivedAt = Date.now();
         if (disposed) return;
         const prevKeys = items.map((item) => item.key).join(',');
-        const prevShape = items.map((item) => `${item.key}~${item.url}~${Number(item.duration) || 0}`).join('|');
+        const prevShape = items.map((item) => `${item.key}~${item.url}~${Number(item.duration) || 0}~${item.poster || item.image || ''}`).join('|');
         const prevStarted = payload ? payload.startedAt : undefined;
         const prevEnabled = payload ? payload.enabled : undefined;
         // Estimate the server clock at the midpoint of the request so latency
@@ -1304,7 +1304,7 @@ export function stationSection(source) {
           return;
         }
         const keys = items.map((item) => item.key).join(',');
-        const shape = items.map((item) => `${item.key}~${item.url}~${Number(item.duration) || 0}`).join('|');
+        const shape = items.map((item) => `${item.key}~${item.url}~${Number(item.duration) || 0}~${item.poster || item.image || ''}`).join('|');
         const changed = keys !== prevKeys || shape !== prevShape || data.startedAt !== prevStarted || data.enabled !== prevEnabled;
         renderStage({ forceSeek: changed });
       } catch (error) {
@@ -1354,6 +1354,47 @@ export function stationSection(source) {
     errorRetryTimer = null;
     haltMedia();
   });
+
+  /* A Video Post thumbnail edit arrives as a local event, so every Station on
+     the page (profile or Home) swaps its poster without waiting for a poll. */
+  let paintPanelRef = null;
+  const onPostUpdated = (event) => {
+    if (disposed || !event || !event.post) return;
+    const id = String(event.id ?? event.post.id ?? '');
+    if (!id) return;
+    const hasImage = event.post.image !== undefined;
+    const poster = hasImage ? (event.post.image || '') : '';
+    const caption = event.post.caption;
+    for (const item of items) {
+      if (item.source !== 'post' || String(item.postId) !== id) continue;
+      if (hasImage) { item.poster = poster || null; item.image = poster || null; }
+      if (caption !== undefined) { item.caption = caption; item.title = caption; }
+      if (hasImage && currentKey === item.key) videoEl.poster = poster;
+    }
+    if (payload && Array.isArray(payload.videos)) {
+      for (const video of payload.videos) {
+        if (String(video.id) !== id) continue;
+        if (hasImage) video.poster = poster || null;
+        if (caption !== undefined) video.caption = caption;
+      }
+    }
+    if (panel && Array.isArray(panel.videos)) {
+      for (const video of panel.videos) {
+        if (String(video.id) !== id) continue;
+        if (hasImage) video.poster = poster || null;
+        if (caption !== undefined) video.caption = caption;
+      }
+      if (paintPanelRef) paintPanelRef();
+    }
+    infoSignature = '';
+    if (payload && items.length) {
+      const pos = computePosition();
+      if (pos) paintNow(pos);
+      else if (index >= 0) paintNow({ index, offset: Number(videoEl.currentTime) || 0 });
+    }
+  };
+  cleanups.push(on('post:updated', onPostUpdated));
+  cleanups.push(() => { paintPanelRef = null; });
 
   /* ---- creator controls (profile owner only) ---- */
   let panel = null;
@@ -2419,6 +2460,7 @@ export function stationSection(source) {
       ));
       panelSlot.appendChild(box);
     };
+    paintPanelRef = paintPanel;
 
     const savePanel = async ({ includeSelection = true } = {}) => {
       if (!panel || panel.busy) return;

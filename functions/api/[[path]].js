@@ -132,6 +132,9 @@ const PBKDF2_ITERATIONS = 100000;
 // D1 caps a single row (and therefore a BLOB) at 2,000,000 bytes. Uploads are
 // stored in D1, so keep a little headroom for the row's other columns.
 const MAX_IMAGE_BYTES = 1_800_000;
+// Video Post thumbnails follow the same cap in both backends so a composer
+// upload works identically on Node and Cloudflare.
+const MAX_VIDEO_POSTER_BYTES = 1_800_000;
 const MAX_AVATAR_BYTES = 1_800_000;
 const MAX_AUDIO_BYTES = 5_000_000;
 // D1 caps one row at 2 MB, so bigger clips are stored as ordered parts.
@@ -5744,9 +5747,10 @@ async function createPost(request, env, { user }) {
   // so a failed carousel never leaves orphaned bytes behind.
   const keys = [];
   let videoKey = null;
+  const posterLimit = videoFile ? MAX_VIDEO_POSTER_BYTES : MAX_IMAGE_BYTES;
   try {
     for (const file of files) {
-      keys.push(await saveUpload(env, file, 'post', MAX_IMAGE_BYTES));
+      keys.push(await saveUpload(env, file, 'post', posterLimit));
     }
     if (videoFile && videoInfo && videoBuffer) {
       videoKey = await savePostVideoBuffer(env, videoBuffer, videoInfo);
@@ -6190,6 +6194,8 @@ async function updatePost(request, env, { user, params }) {
   const row = await env.DB.prepare('SELECT * FROM posts WHERE id = ?').bind(id).first();
   if (!row || await postIsRemoved(env, id)) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+  // A Video Post's thumbnail is creator-only; refuse before storing any bytes.
+  const isVideoPost = !!(await env.DB.prepare('SELECT 1 AS x FROM post_videos WHERE post_id = ?').bind(id).first());
 
   const contentType = request.headers.get('content-type') || '';
   let caption = row.caption || '';
@@ -6203,6 +6209,7 @@ async function updatePost(request, env, { user, params }) {
   let mediaOrder = null;
   let mediaCrops = null;
   let imageCropSet = false;
+  let videoPosterReplaced = false;
   let previewDisabled = !!Number(row.preview_disabled || 0);
   // Existing spoiler/context metadata, so an edit that only changes the caption
   // never disturbs it. Any provided metadata field turns `metaTouched` on.
@@ -6312,7 +6319,13 @@ async function updatePost(request, env, { user, params }) {
     const form = await request.formData();
     const file = form.get('image');
     if (file && typeof file !== 'string' && file.size > 0) {
-      replaced = await saveUpload(env, file, 'post', MAX_IMAGE_BYTES);
+      if (isVideoPost) {
+        requireCreator(user, 'Only the creator can change a video thumbnail.');
+        replaced = await saveUpload(env, file, 'post', MAX_VIDEO_POSTER_BYTES);
+        videoPosterReplaced = true;
+      } else {
+        replaced = await saveUpload(env, file, 'post', MAX_IMAGE_BYTES);
+      }
       image = replaced;
       width = Number(form.get('width')) || null;
       height = Number(form.get('height')) || null;
@@ -6320,6 +6333,14 @@ async function updatePost(request, env, { user, params }) {
     if (form.has('caption')) caption = clampText(form.get('caption'), 500);
     if (form.has('previewDisabled')) previewDisabled = String(form.get('previewDisabled')) === 'true';
     await applyPresentation((key) => (form.has(key) ? form.get(key) : undefined));
+    if (videoPosterReplaced) {
+      // A replacement thumbnail is already framed for the video, so the old
+      // thumbnail's crop must not carry over.
+      imageCrop = '';
+      coverCrop = '';
+      coverMediaId = null;
+      imageCropSet = true;
+    }
     if (String(form.get('musicPresent')) === 'true') {
       musicTouched = true;
       musicMeta = musicMetaFromForm(form);
@@ -6359,7 +6380,7 @@ async function updatePost(request, env, { user, params }) {
   const hasQuote = quoteTouched
     ? quotedPostId !== null
     : !!(await env.DB.prepare('SELECT 1 AS x FROM post_quotes WHERE post_id = ?').bind(id).first());
-  const hasVideo = !!(await env.DB.prepare('SELECT 1 AS x FROM post_videos WHERE post_id = ?').bind(id).first());
+  const hasVideo = isVideoPost;
   if (!image && !caption && !articleBody && !hasMusic && !hasQuote && !hasVideo) throw new HttpError(400, 'A note cannot be empty.');
 
   const mediaRows = await env.DB.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC')

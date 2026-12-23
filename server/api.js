@@ -143,6 +143,7 @@ const RESTRICTED_HANDLERS = new Set([
   'uploadStationInit', 'uploadStationPart', 'uploadStationComplete', 'uploadStationCancel',
 ]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_POSTER_BYTES = 1_800_000;
 const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5_000_000; // Songs are stored as files on the dev server.
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // Hard cap for every Direct attachment.
@@ -5460,8 +5461,9 @@ async function createPost(req, res, { user }) {
 
   const keys = [];
   let videoKey = null;
+  const posterLimit = videoFile ? MAX_VIDEO_POSTER_BYTES : MAX_IMAGE_BYTES;
   try {
-    for (const file of files) keys.push(saveUpload(file, 'post', MAX_IMAGE_BYTES));
+    for (const file of files) keys.push(saveUpload(file, 'post', posterLimit));
     if (videoFile && videoInfo) videoKey = savePostVideoFile(videoFile, videoInfo);
   } catch (error) {
     for (const key of keys) removeUpload(key);
@@ -5898,6 +5900,10 @@ async function updatePost(req, res, { user, params }) {
   const row = db.prepare('SELECT * FROM posts WHERE id = ?').get(id);
   if (!row || postIsRemoved(id)) throw new HttpError(404, 'That post is gone.');
   if (row.user_id !== user.id) throw new HttpError(403, 'That is not your post.');
+  // A Video Post's thumbnail is a creator-only field. Only the author who is
+  // also the creator may replace it, and the check happens before any bytes
+  // are stored. Caption/metadata edits by the author keep working as before.
+  const isVideoPost = !!db.prepare('SELECT 1 FROM post_videos WHERE post_id = ?').get(id);
 
   const contentType = req.headers['content-type'] || '';
   let caption = row.caption || '';
@@ -5911,6 +5917,7 @@ async function updatePost(req, res, { user, params }) {
   let mediaOrder = null;
   let mediaCrops = null;
   let imageCropSet = false;
+  let videoPosterReplaced = false;
   let previewDisabled = !!Number(row.preview_disabled || 0);
   // Existing spoiler/context metadata, so an edit that only changes the caption
   // never disturbs it. Any provided metadata field turns `metaTouched` on.
@@ -6008,7 +6015,13 @@ async function updatePost(req, res, { user, params }) {
     const { fields, files } = parseMultipart(raw, contentType);
     const file = files.find((f) => f.name === 'image');
     if (file && file.data && file.data.length) {
-      replaced = saveUpload(file, 'post', MAX_IMAGE_BYTES);
+      if (isVideoPost) {
+        requireCreator(user, 'Only the creator can change a video thumbnail.');
+        replaced = saveUpload(file, 'post', MAX_VIDEO_POSTER_BYTES);
+        videoPosterReplaced = true;
+      } else {
+        replaced = saveUpload(file, 'post', MAX_IMAGE_BYTES);
+      }
       image = replaced;
       width = Number(fields.width) || null;
       height = Number(fields.height) || null;
@@ -6016,6 +6029,15 @@ async function updatePost(req, res, { user, params }) {
     if (fields.caption !== undefined) caption = clampText(fields.caption, 500);
     if (fields.previewDisabled !== undefined) previewDisabled = String(fields.previewDisabled) === 'true';
     applyPresentation(fields);
+    if (videoPosterReplaced) {
+      // The new thumbnail is a fresh frame/picture, so any crop chosen for the
+      // previous thumbnail no longer applies. Force a reset even if the client
+      // sent crop fields.
+      imageCrop = '';
+      coverCrop = '';
+      coverMediaId = null;
+      imageCropSet = true;
+    }
     if (String(fields.musicPresent) === 'true') {
       musicTouched = true;
       musicMeta = musicMetaFromFields(fields);
@@ -6053,7 +6075,7 @@ async function updatePost(req, res, { user, params }) {
   const hasQuote = quoteTouched
     ? quotedPostId !== null
     : !!db.prepare('SELECT 1 FROM post_quotes WHERE post_id = ?').get(id);
-  const hasVideo = !!db.prepare('SELECT 1 FROM post_videos WHERE post_id = ?').get(id);
+  const hasVideo = isVideoPost;
   if (!image && !caption && !articleBody && !hasMusic && !hasQuote && !hasVideo) throw new HttpError(400, 'A note cannot be empty.');
 
   const media = db.prepare('SELECT id, image FROM post_media WHERE post_id = ? ORDER BY position ASC, id ASC').all(id);

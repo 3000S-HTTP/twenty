@@ -12,6 +12,7 @@
 
 import { el, icon, openModal, toast } from './ui.js';
 import { t, locale, getLang } from './i18n.js';
+import { on } from './store.js';
 
 /* ------------------------------------------------------------------ */
 /* Palettes + templates                                                */
@@ -429,6 +430,7 @@ export function openPostToCard(post) {
   };
 
   let cardCanvas = null;
+  let offUpdate = null;
 
   openModal((box, close) => {
     box.classList.add('cardgen-modal');
@@ -606,7 +608,22 @@ export function openPostToCard(post) {
       ),
     );
 
+    // If the creator edits this post while the card dialog is open (for
+    // example changing a video thumbnail), redraw with the fresh post data.
+    offUpdate = on('post:updated', (payload) => {
+      if (!payload || payload.id !== post.id || !payload.post) return;
+      const fresh = { ...post, ...payload.post };
+      if (Array.isArray(payload.post.media)) fresh.media = payload.post.media;
+      Object.assign(data, buildData(fresh));
+      refreshSegs();
+      render();
+    });
+
     refreshSegs();
     render();
+  }, {
+    onClose: () => {
+      if (offUpdate) { offUpdate(); offUpdate = null; }
+    },
   });
 }
