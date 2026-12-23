@@ -1,10 +1,14 @@
 import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { PUBLIC_DIR, UPLOAD_DIR } from './db.js';
 import { handleApi } from './api.js';
 
 const PORT = Number(process.env.PORT) || 3000;
+/** Uploaded media Range responses are clamped to this size; full responses
+ *  stream in chunks of this size instead of buffering the whole file. */
+const MEDIA_RANGE_BYTES = 1024 * 1024;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -56,11 +60,13 @@ function parseRange(header, total) {
   if (!match[1] && !match[2]) return { type: 'unsatisfiable' };
   let start;
   let end;
+  let suffix = false;
   if (!match[1]) {
-    const suffix = Number(match[2]);
-    if (!Number.isFinite(suffix) || suffix <= 0) return { type: 'unsatisfiable' };
-    start = Math.max(0, total - suffix);
+    const value = Number(match[2]);
+    if (!Number.isFinite(value) || value <= 0) return { type: 'unsatisfiable' };
+    start = Math.max(0, total - value);
     end = total - 1;
+    suffix = true;
   } else {
     start = Number(match[1]);
     end = match[2] ? Number(match[2]) : total - 1;
@@ -68,7 +74,16 @@ function parseRange(header, total) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= total) {
     return { type: 'unsatisfiable' };
   }
-  return { type: 'range', start, end: Math.min(end, total - 1) };
+  return { type: 'range', start, end: Math.min(end, total - 1), suffix };
+}
+
+function clampRange(parsed, maxBytes) {
+  if (parsed.type !== 'range' || !maxBytes) return parsed;
+  if (parsed.end - parsed.start + 1 <= maxBytes) return parsed;
+  if (parsed.suffix) {
+    return { type: 'range', start: parsed.end - maxBytes + 1, end: parsed.end, suffix: true };
+  }
+  return { type: 'range', start: parsed.start, end: parsed.start + maxBytes - 1, suffix: false };
 }
 
 /** Read only the requested slice of a file from disk. */
@@ -88,7 +103,7 @@ async function readSlice(filePath, start, length) {
   }
 }
 
-async function serveFile(res, filePath, { immutable = false, range = '', method = 'GET' } = {}) {
+async function serveFile(res, filePath, { immutable = false, range = '', method = 'GET', maxRangeBytes = 0 } = {}) {
   let info;
   try {
     info = await stat(filePath);
@@ -105,7 +120,7 @@ async function serveFile(res, filePath, { immutable = false, range = '', method 
     'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
     ...SECURITY_HEADERS,
   };
-  const parsed = parseRange(range, total);
+  const parsed = clampRange(parseRange(range, total), maxRangeBytes);
   if (parsed.type === 'unsatisfiable') {
     res.writeHead(416, { ...baseHeaders, 'content-range': `bytes */${total}`, 'content-length': '0' });
     res.end();
@@ -121,6 +136,23 @@ async function serveFile(res, filePath, { immutable = false, range = '', method 
   if (method === 'HEAD' || length === 0) {
     res.writeHead(status, headers);
     res.end();
+    return true;
+  }
+  if (parsed.type === 'full' && length > MEDIA_RANGE_BYTES) {
+    const stream = createReadStream(filePath, { start, end, highWaterMark: MEDIA_RANGE_BYTES });
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
+        res.end('Server error.');
+      } else {
+        res.destroy();
+      }
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    res.writeHead(status, headers);
+    stream.pipe(res);
     return true;
   }
   try {
@@ -150,7 +182,9 @@ const server = createServer(async (req, res) => {
       const filePath = join(UPLOAD_DIR, name);
       if (
         !withinDir(UPLOAD_DIR, filePath)
-        || !(await serveFile(res, filePath, { immutable: true, range: req.headers.range, method: req.method }))
+        || !(await serveFile(res, filePath, {
+          immutable: true, range: req.headers.range, method: req.method, maxRangeBytes: MEDIA_RANGE_BYTES,
+        }))
       ) {
         res.writeHead(404, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
         res.end(req.method === 'HEAD' ? undefined : 'Not found');

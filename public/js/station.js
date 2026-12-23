@@ -73,6 +73,9 @@ const MAX_STATION_MEDIA_BYTES = 100 * 1024 * 1024;
  *  still capped at 25 MB). Keeps memory use bounded on phones and desktops. */
 const MAX_STATION_VIDEO_SOURCE_BYTES = 100 * 1024 * 1024;
 const VIDEO_READY_TIMEOUT_MS = 20000;
+const VIDEO_RANGE_BYTES = 1024 * 1024;
+const VIDEO_RANGE_RETRIES = 3;
+const VIDEO_RANGE_RETRY_BASE_MS = 400;
 
 const PIXEL_COVER = '<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1a1b3c" d="M0 0h16v16H0z"/><path fill="#f4c877" d="M9 2h4v4H9z"/><path fill="#4a3f6b" d="M0 11h3V9h3v2h2V9h3V8h3v1h2v7H0z"/><path fill="#f0875f" d="M0 13h16v1H0z"/></svg>';
 const STATION_ARM = '<svg viewBox="0 0 212 212" aria-hidden="true"><g class="needle"><path d="M186 26V96L160 134" fill="none" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/><path d="M159 126l12 8-12 19-12-8z" fill="var(--st-trim)" stroke="var(--ink)" stroke-width="2"/></g><circle cx="186" cy="26" r="13" fill="var(--card)" stroke="var(--ink)" stroke-width="3"/><circle cx="186" cy="26" r="4" fill="var(--st-trim)"/></svg>';
@@ -853,60 +856,215 @@ export function stationSection(source) {
     paintLoading(true, 0);
     const controller = new AbortController();
     videoAbort = controller;
+    const signal = controller.signal;
+    const stale = () => disposed || token !== loadToken || signal.aborted;
+    const abortError = () => {
+      const error = new Error('Aborted');
+      error.name = 'AbortError';
+      return error;
+    };
+    const rangeError = (code, userMessage, retryable = true) => {
+      const error = new Error(code);
+      error.code = code;
+      error.userMessage = userMessage;
+      error.retryable = retryable;
+      return error;
+    };
+    const wait = (ms) => new Promise((resolve, reject) => {
+      if (signal.aborted) { reject(abortError()); return; }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        reject(abortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    const readLength = (value, required) => {
+      const text = value == null ? '' : String(value).trim();
+      if (!text) {
+        if (required) throw rangeError('incomplete', t('station.videoLoadError'));
+        return null;
+      }
+      if (!/^\d+$/.test(text)) throw rangeError('incomplete', t('station.videoLoadError'));
+      const length = Number(text);
+      if (!Number.isSafeInteger(length)) throw rangeError('incomplete', t('station.videoLoadError'));
+      return length;
+    };
+    const parseContentRange = (value) => {
+      const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(String(value || '').trim());
+      if (!match) return null;
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const total = Number(match[3]);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total)) return null;
+      if (total <= 0 || start < 0 || end < start || end >= total) return null;
+      return { start, end, total };
+    };
+    const requestRange = async (rangeStart, rangeEnd, knownTotal, onBytes) => {
+      if (stale()) throw abortError();
+      const response = await fetch(item.url, {
+        credentials: 'same-origin',
+        signal,
+        headers: { Range: `bytes=${rangeStart}-${rangeEnd}` },
+      });
+      if (stale()) {
+        try { if (response.body && typeof response.body.cancel === 'function') await response.body.cancel(); } catch { /* ignore */ }
+        throw abortError();
+      }
+      const cancelBody = async () => {
+        try {
+          if (response.body && typeof response.body.cancel === 'function') await response.body.cancel();
+        } catch { /* ignore */ }
+      };
+      let reader = null;
+      try {
+        if (!response.ok) {
+          if (response.status === 404) throw rangeError('missing', t('video.unavailable'), false);
+          throw rangeError('network', t('station.videoLoadError'));
+        }
+        if (response.status !== 200 && response.status !== 206) {
+          throw rangeError('network', t('station.videoLoadError'));
+        }
+        const encoding = String(response.headers.get('content-encoding') || '').trim().toLowerCase();
+        if (encoding && encoding !== 'identity') {
+          throw rangeError('incomplete', t('station.videoLoadError'));
+        }
+        const type = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (!type.startsWith('video/')) {
+          throw rangeError('type', t('station.videoLoadError'));
+        }
+        if (response.status === 200 && (rangeStart !== 0 || knownTotal !== null)) {
+          throw rangeError('incomplete', t('station.videoLoadError'));
+        }
+        const declaredLength = readLength(response.headers.get('content-length'), true);
+        if (declaredLength <= 0) throw rangeError('incomplete', t('station.videoLoadError'));
+        let range = null;
+        let expectedLength = declaredLength;
+        if (response.status === 206) {
+          range = parseContentRange(response.headers.get('content-range'));
+          if (!range || range.start !== rangeStart || range.end > rangeEnd) {
+            throw rangeError('incomplete', t('station.videoLoadError'));
+          }
+          if (knownTotal !== null && range.total !== knownTotal) {
+            throw rangeError('incomplete', t('station.videoLoadError'));
+          }
+          expectedLength = range.end - range.start + 1;
+          if (expectedLength <= 0 || declaredLength !== expectedLength) {
+            throw rangeError('incomplete', t('station.videoLoadError'));
+          }
+        }
+        const progressTotal = range ? range.total : declaredLength;
+        const chunks = [];
+        let bytes = 0;
+        const onChunk = () => {
+          if (typeof onBytes === 'function' && progressTotal) onBytes(bytes, progressTotal);
+        };
+        if (response.body && typeof response.body.getReader === 'function') {
+          reader = response.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (stale()) {
+              try { await reader.cancel(); } catch { /* ignore */ }
+              reader = null;
+              throw abortError();
+            }
+            if (value && value.byteLength) {
+              chunks.push(value);
+              bytes += value.byteLength;
+              onChunk();
+            }
+          }
+          reader = null;
+        } else {
+          const buffer = await response.arrayBuffer();
+          if (stale()) throw abortError();
+          if (buffer.byteLength) {
+            chunks.push(new Uint8Array(buffer));
+            bytes = buffer.byteLength;
+            onChunk();
+          }
+        }
+        if (stale()) throw abortError();
+        if (!bytes || bytes !== expectedLength) {
+          throw rangeError('incomplete', t('station.videoLoadError'));
+        }
+        if (response.status === 200 && bytes !== declaredLength) {
+          throw rangeError('incomplete', t('station.videoLoadError'));
+        }
+        return { status: response.status, type, range, chunks, bytes };
+      } catch (error) {
+        if (reader) {
+          try { await reader.cancel(); } catch { /* ignore */ }
+        } else {
+          await cancelBody();
+        }
+        throw error;
+      }
+    };
     try {
-      const response = await fetch(item.url, { credentials: 'same-origin', signal: controller.signal });
-      if (disposed || token !== loadToken) return;
-      if (!response.ok) {
-        throw { code: response.status === 404 ? 'missing' : 'network', userMessage: response.status === 404 ? t('video.unavailable') : t('station.videoLoadError') };
-      }
-      if (response.status !== 200) {
-        throw { code: 'network', userMessage: t('station.videoLoadError') };
-      }
-      const type = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!type.startsWith('video/')) {
-        throw { code: 'type', userMessage: t('station.videoLoadError') };
-      }
-      const lengthHeader = response.headers.get('content-length');
-      const encoding = String(response.headers.get('content-encoding') || '').trim().toLowerCase();
-      const expected = !encoding && lengthHeader && /^\d+$/.test(lengthHeader.trim()) ? Number(lengthHeader.trim()) : null;
-      if (expected !== null && expected <= 0) {
-        throw { code: 'incomplete', userMessage: t('station.videoLoadError') };
-      }
       const chunks = [];
       let received = 0;
-      if (response.body && typeof response.body.getReader === 'function') {
-        const reader = response.body.getReader();
+      let total = null;
+      let mediaType = '';
+      let nextStart = 0;
+      let done = false;
+      while (!done) {
+        if (stale()) return;
+        const rangeEnd = nextStart + VIDEO_RANGE_BYTES - 1;
+        let result = null;
+        let retry = 0;
         for (;;) {
-          const { done, value } = await reader.read();
-          if (disposed || token !== loadToken) {
-            try { await reader.cancel(); } catch { /* ignore */ }
-            return;
-          }
-          if (done) break;
-          if (value && value.byteLength) {
-            chunks.push(value);
-            received += value.byteLength;
-            const percent = expected ? Math.min(99, Math.floor((received / expected) * 100)) : null;
-            paintLoading(true, percent);
+          try {
+            result = await requestRange(nextStart, rangeEnd, total, (localBytes, progressTotal) => {
+              if (stale()) return;
+              const percent = Math.min(99, Math.floor(((received + localBytes) / progressTotal) * 100));
+              paintLoading(true, percent);
+            });
+            break;
+          } catch (error) {
+            if (stale() || (error && error.name === 'AbortError')) throw abortError();
+            if (error && error.retryable === false) throw error;
+            if (retry >= VIDEO_RANGE_RETRIES) throw error;
+            retry += 1;
+            if (total) paintLoading(true, Math.min(99, Math.floor((received / total) * 100)));
+            await wait(VIDEO_RANGE_RETRY_BASE_MS * (2 ** (retry - 1)));
+            if (stale()) throw abortError();
           }
         }
-      } else {
-        const buffer = await response.arrayBuffer();
-        if (disposed || token !== loadToken) return;
-        if (buffer.byteLength) {
-          chunks.push(new Uint8Array(buffer));
-          received = buffer.byteLength;
+        if (stale()) return;
+        if (!mediaType) mediaType = result.type;
+        if (result.status === 200) {
+          for (const chunk of result.chunks) chunks.push(chunk);
+          received += result.bytes;
+          total = result.bytes;
+          done = true;
+        } else {
+          const range = result.range;
+          if (total === null) total = range.total;
+          else if (total !== range.total) {
+            throw rangeError('incomplete', t('station.videoLoadError'));
+          }
+          for (const chunk of result.chunks) chunks.push(chunk);
+          received += result.bytes;
+          const percent = total ? Math.min(99, Math.floor((received / total) * 100)) : null;
+          paintLoading(true, percent);
+          if (range.end >= total - 1) done = true;
+          else nextStart = range.end + 1;
         }
       }
-      if (disposed || token !== loadToken) return;
-      if (!received) throw { code: 'incomplete', userMessage: t('station.videoLoadError') };
-      if (expected !== null && received !== expected) {
-        throw { code: 'incomplete', userMessage: t('station.videoLoadError') };
+      if (stale()) return;
+      if (!received || total === null || received !== total) {
+        throw rangeError('incomplete', t('station.videoLoadError'));
       }
-      const blob = new Blob(chunks, { type });
+      const blob = new Blob(chunks, { type: mediaType || 'video/mp4' });
       chunks.length = 0;
       videoAbort = null;
-      if (disposed || token !== loadToken) return;
+      if (stale()) return;
       const objectUrl = URL.createObjectURL(blob);
       videoObjectUrl = objectUrl;
       paintLoading(true, 100, 'preparing');
