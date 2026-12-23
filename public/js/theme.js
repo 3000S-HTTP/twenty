@@ -1,7 +1,7 @@
 /**
  * Theme switching. Twelve explicit choices — light, dark, monochrome,
- * monochrome-dark, amber (a warm retro-terminal look), Iron Silver (a
- * gothic-knight pixel-chrome theme), Christmas (a cozy evergreen palette),
+ * monochrome-dark, amber (a warm retro-terminal look), Chrome Silver (a
+ * glossy pixel-chrome theme), Christmas (a cozy evergreen palette),
  * Persian Vintage (aged parchment, lapis and terracotta), Pride White (a clean,
  * bright white surface), Pride Black (a true-black surface) and '94-'98 (a bold
  * cobalt woodcut/linocut print in blue and ivory), and DOOM (engraved armor,
@@ -83,11 +83,11 @@ export const THEMES = [
   {
     id: 'iron',
     labelKey: 'settings.theme.iron',
-    colors: ['#3b414a', '#e8eef5', '#ccd4dd', '#b23a4a'],
-    meta: '#3b414a',
+    colors: ['#a6b0be', '#dce3ec', '#4d5664', '#161a21'],
+    meta: '#a6b0be',
     preview: {
-      bg: '#3b414a', card: '#4b525c', ink: '#f4f7fa', muted: '#d6dee7',
-      line: '#737e8a', accent: '#e8eef5', accent2: '#b23a4a', accentInk: '#1b2026',
+      bg: '#a6b0be', card: '#dce3ec', ink: '#161a21', muted: '#3b4350',
+      line: '#4d5664', accent: '#eef2f7', accent2: '#4d5664', accentInk: '#161a21',
       font: PIXEL_FONT,
     },
   },

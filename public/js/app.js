@@ -8,7 +8,7 @@ import { initDensity } from './density.js';
 import { initContentTypography } from './text.js';
 import { initSounds, playSound } from './sounds.js';
 import { loadNotificationCategories, categoryEnabled, resetNotificationCategories } from './notif-prefs.js';
-import { themeCrest, themeBand, themePersianBand, themeWoodcutBand, themeDoomBand } from './decor.js';
+import { themeCrest, themePersianBand, themeWoodcutBand, themeDoomBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderNotFound } from './views/notfound.js';
 import { renderDeactivated } from './views/deactivated.js';
@@ -117,7 +117,6 @@ function renderShell() {
         }, avatar(state.user, 26)),
       ),
     ),
-    themeBand(),
     themePersianBand(),
     themeWoodcutBand(),
     themeDoomBand(),

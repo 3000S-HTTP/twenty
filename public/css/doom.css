@@ -3,14 +3,14 @@
 [data-theme='doom'] {
   color-scheme: dark;
   background-color: var(--bg);
-  --bg: #101719;
-  --bg-2: #162221;
-  --card: #202a2e;
-  --card-2: #293638;
-  --ink: #e5ece9;
-  --muted: #aebebb;
-  --line: #718783;
-  --shadow: #070e10;
+  --bg: #121518;
+  --bg-2: #1b1f22;
+  --card: #23282b;
+  --card-2: #2c3236;
+  --ink: #e9eceb;
+  --muted: #b3bbbc;
+  --line: #788285;
+  --shadow: #080b0d;
   --accent: #54d9a0;
   --accent-2: #85ebbe;
   --accent-ink: #0c2119;
@@ -23,17 +23,17 @@
   --doom-silver: #b8c6c7;
   --doom-gold: #cbb577;
   --doom-crimson: #853f4c;
-  --doom-emerald: #1b4435;
-  --doom-bar: #172123;
-  --doom-input: #162123;
-  --doom-ambient: #21413366;
+  --doom-emerald: #2a3134;
+  --doom-bar: #1a1e21;
+  --doom-input: #191d20;
+  --doom-ambient: #b8c6c733;
   --doom-brush: #b8c6c708;
   --doom-edge: #b8c6c72b;
-  --doom-strong-edge: #e5ece966;
-  --doom-music: #162b24;
-  --doom-unread: #19382e;
-  --doom-empty: #192528;
-  --doom-overlay: #070e10d9;
+  --doom-strong-edge: #e9eceb66;
+  --doom-music: #23292c;
+  --doom-unread: #2a3033;
+  --doom-empty: #1c2023;
+  --doom-overlay: #080a0bd9;
   --doom-error: #301e27;
   --doom-citadel: url('../assets/doom/citadel.svg');
   --bw: 2px;
@@ -45,10 +45,10 @@
   --bg: #fbf4e4;
   --bg-2: #f3e8cf;
   --card: #f8f6ef;
-  --card-2: #d9dcd5;
-  --ink: #17231d;
-  --muted: #4e5e54;
-  --line: #69786e;
+  --card-2: #dddcd4;
+  --ink: #1d2320;
+  --muted: #565e59;
+  --line: #707873;
   --shadow: #b9bfb4;
   --accent: #174d35;
   --accent-2: #236840;
@@ -59,29 +59,24 @@
   --danger: #973b4b;
   --danger-ink: #fffaf2;
   --ring: #174d35;
-  --doom-silver: #334b41;
+  --doom-silver: #3c4643;
   --doom-gold: #896e32;
   --doom-crimson: #973b4b;
-  --doom-emerald: #d4e3d7;
-  --doom-bar: #d9dcd5;
+  --doom-emerald: #e6e2d7;
+  --doom-bar: #dddcd4;
   --doom-input: #fffdf6;
   --doom-ambient: #b9bfb426;
   --doom-brush: #8a7a560a;
   --doom-edge: #ffffffb3;
   --doom-strong-edge: #ffffff66;
-  --doom-music: #e1e9dc;
-  --doom-unread: #e0ecdf;
+  --doom-music: #ece8df;
+  --doom-unread: #ebe5d6;
   --doom-empty: #f0eee4;
-  --doom-overlay: #18291db3;
+  --doom-overlay: #141a18b3;
   --doom-error: #f8e6e8;
   --doom-citadel: url('../assets/doom/citadel-day.svg');
 }
 
-[data-theme='doom'] body {
-  background-color: var(--bg);
-  background-image: radial-gradient(ellipse at 50% 0, var(--doom-ambient), transparent 680px),
-    repeating-linear-gradient(90deg, transparent 0 95px, var(--doom-brush) 95px 96px);
-}
 [data-theme='doom'] ::selection { background: var(--doom-gold); color: var(--bg); }
 [data-theme='doom'] .topbar {
   background: linear-gradient(180deg, var(--card-2), var(--doom-bar));
@@ -91,7 +86,7 @@
 [data-theme='doom'] .brand-name { color: var(--doom-silver); text-shadow: 1px 1px 0 var(--shadow); }
 [data-theme='doom'] .logo-badge { background: var(--doom-emerald); border-color: var(--doom-gold); color: var(--ink); }
 [data-theme='doom'] .brand-mark { filter: hue-rotate(-75deg) saturate(.9) brightness(1.35); }
-[data-theme='doom'] .brand .logo-badge { box-shadow: 0 0 0 1px var(--doom-silver), 0 0 9px #54d9a022; }
+[data-theme='doom'] .brand .logo-badge { box-shadow: 0 0 0 1px var(--doom-silver), 0 0 9px #b8c6c722; }
 [data-theme='doom'][data-doom-mode='light'] .brand-mark { filter: hue-rotate(-75deg) saturate(1.1) brightness(.88); }
 [data-theme='doom'] .doom-band {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; justify-content: center; gap: 18px;
@@ -103,7 +98,7 @@
 [data-theme='doom'] .doom-band-rule {
   width: min(26vw, 250px); height: 5px; border-block: 1px solid var(--doom-gold);
   pointer-events: none; position: relative;
-  background: linear-gradient(90deg, transparent, #54d9a040, transparent);
+  background: linear-gradient(90deg, transparent, #cbb57740, transparent);
 }
 [data-theme='doom'] .doom-band-rule:first-child { justify-self: end; }
 [data-theme='doom'] .doom-band-rule:last-child { justify-self: start; }
@@ -192,7 +187,7 @@
 [data-theme='doom'] .mobile-nav { background: var(--doom-bar); border-top-color: var(--doom-gold); }
 [data-theme='doom'] .bubble-row.mine .msg {
   background: var(--doom-emerald); color: var(--ink); border-color: var(--accent);
-  box-shadow: inset 0 1px 0 #54d9a033;
+  box-shadow: inset 0 1px 0 #b8c6c733;
 }
 [data-theme='doom'] .bubble-row.mine .msg :is(a, .mention) { color: var(--accent-2); }
 [data-theme='doom'] .notif-item.unread { background: var(--doom-unread); border-inline-start-color: var(--accent); }
@@ -219,7 +214,7 @@
   width: 22px; height: 26px; border: 0; background: url('../assets/doom/sovereign.svg') center / contain no-repeat;
 }
 .theme-option[data-theme-id='doom'] .pv-avatar {
-  background: #162b24 url('../assets/doom/sovereign.svg') center / contain no-repeat;
+  background: #23282b url('../assets/doom/sovereign.svg') center / contain no-repeat;
   border-color: #cbb577;
 }
 .theme-option[data-theme-id='doom'] .pv-card { border-top-color: #cbb577; }
@@ -297,8 +292,8 @@
 @keyframes doom-regalia { 0%, 100% { filter: brightness(1); } 35% { filter: brightness(1.2); } }
 .doom-energy-wave {
   position: fixed; width: 320px; height: 320px; z-index: 10000; border-radius: 50%; pointer-events: none;
-  border: 2px solid #54d9a099;
-  background: radial-gradient(circle, transparent 45%, #54d9a011 65%, #54d9a033 85%, transparent 95%);
+  border: 2px solid #cbb57799;
+  background: radial-gradient(circle, transparent 45%, #cbb57711 65%, #cbb57733 85%, transparent 95%);
   contain: strict; will-change: transform, opacity;
 }
 @media (max-width: 560px) {
@@ -361,38 +356,37 @@
 
 /* ---------- Latverian engravings: refined metallic layer (10.0.0.3) ------ */
 [data-theme='doom'] {
-  --doom-metal: linear-gradient(180deg, #344548 0%, #222e31 46%, #161f21 100%);
-  --doom-metal-soft: linear-gradient(140deg, #28383b, #1a2527 68%);
-  --doom-metal-inset: linear-gradient(180deg, #0d1517, #162326);
-  --doom-ivory-line: #e5ece930;
-  --doom-glow: #54d9a01c;
-  --doom-glow-strong: #54d9a02e;
+  --doom-metal: linear-gradient(180deg, #3a4346 0%, #252c2f 46%, #181e21 100%);
+  --doom-metal-soft: linear-gradient(140deg, #2c3336, #1d2326 68%);
+  --doom-metal-inset: linear-gradient(180deg, #0e1214, #181f22);
+  --doom-ivory-line: #e9eceb30;
+  --doom-glow: #b8c6c714;
+  --doom-glow-strong: #b8c6c724;
   --doom-frieze: repeating-linear-gradient(90deg, transparent 0 23px, #b8c6c70a 23px 24px), repeating-linear-gradient(0deg, transparent 0 23px, #b8c6c707 23px 24px);
   --doom-corner-gold: #cbb577;
   --doom-corner-silver: #b8c6c7a6;
-  --doom-engrave: #081012b8;
-  --doom-banner: linear-gradient(180deg, #1d4a39, #123326);
+  --doom-engrave: #080c0eb8;
+  --doom-banner: linear-gradient(180deg, #343d40, #20272a);
 }
 [data-theme='doom'][data-doom-mode='light'] {
-  --doom-metal: linear-gradient(180deg, #fffdf6 0%, #edeae0 52%, #d3d8d0 100%);
-  --doom-metal-soft: linear-gradient(140deg, #fcfaf3, #e3e6df 70%);
-  --doom-metal-inset: linear-gradient(180deg, #d5dad2, #efeee6);
+  --doom-metal: linear-gradient(180deg, #fffdf6 0%, #edeae0 52%, #d6d7d2 100%);
+  --doom-metal-soft: linear-gradient(140deg, #fcfaf3, #e6e5de 70%);
+  --doom-metal-inset: linear-gradient(180deg, #d9d9d2, #efeee6);
   --doom-ivory-line: #ffffffd9;
   --doom-glow: #cbb5771c;
   --doom-glow-strong: #cbb5772e;
   --doom-frieze: repeating-linear-gradient(90deg, transparent 0 23px, #8a7a5612 23px 24px), repeating-linear-gradient(0deg, transparent 0 23px, #8a7a560e 23px 24px);
   --doom-corner-gold: #896e32;
-  --doom-corner-silver: #5f7369b3;
+  --doom-corner-silver: #66706db3;
   --doom-engrave: #ffffffcc;
   --doom-banner: linear-gradient(180deg, #f4edd9, #ded4b4);
 }
 
+/* Both DOOM modes keep a uniform canvas built from the theme's own neutral
+   metal tones — no green wash or patch behind the content while scrolling. */
 [data-theme='doom'] body {
   background-color: var(--bg);
   background-image:
-    radial-gradient(ellipse at 50% -12%, var(--doom-glow-strong), transparent 640px),
-    radial-gradient(circle at 10% 32%, var(--doom-glow), transparent 420px),
-    radial-gradient(circle at 90% 74%, var(--doom-glow), transparent 460px),
     var(--doom-frieze),
     repeating-linear-gradient(90deg, transparent 0 95px, var(--doom-brush) 95px 96px);
 }

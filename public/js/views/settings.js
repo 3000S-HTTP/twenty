@@ -61,7 +61,7 @@ export function renderSettings(mount) {
     const themeGrid = el('div', { class: 'theme-grid' });
     for (const theme of THEMES) {
       const active = getTheme() === theme.id;
-      const glyph = theme.id === 'doom' ? 'shield' : theme.id === 'iron' ? 'sword'
+      const glyph = theme.id === 'doom' ? 'shield' : theme.id === 'iron' ? 'sparkle'
         : theme.id === 'pride-white' ? 'sun'
           : theme.id === 'pride-black' ? 'moon'
             : theme.id === 'bluecut' ? 'theme'
@@ -133,7 +133,7 @@ export function renderSettings(mount) {
         ? el('p', { class: 'hint christmas-hint' }, icon('snowflake', 'sm'), t('settings.christmasHint'))
         : null,
       getTheme() === 'iron'
-        ? el('p', { class: 'hint iron-hint' }, icon('sword', 'sm'), t('settings.ironHint'))
+        ? el('p', { class: 'hint iron-hint' }, icon('sparkle', 'sm'), t('settings.ironHint'))
         : null,
       getTheme() === 'persian'
         ? el('p', { class: 'hint persian-hint' }, icon('ornament', 'sm'), t('settings.persianHint'))
@@ -1081,7 +1081,7 @@ export function renderSettings(mount) {
 
     /* ---- about ---- */
     const aboutBrand = el('div', { class: 'about-brand' },
-      el('img', { class: 'about-brand-mark', src: 'icons/icon-192.png', alt: '', width: '44', height: '44', decoding: 'async' }),
+      el('img', { class: 'about-brand-mark', src: 'icons/icon-192.png?v=49', alt: '', width: '44', height: '44', decoding: 'async' }),
       el('span', { class: 'about-brand-name', text: '.twenty' }),
     );
     body.appendChild(card('sparkle', 'settings.about', [

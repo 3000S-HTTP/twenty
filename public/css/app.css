@@ -215,48 +215,39 @@ html[lang='fa'] {
   --like: #d94a5c;
 }
 
-/* IRON SILVER — a gothic-knight metal theme that sits between Light and Dark:
-   medium graphite and gunmetal fields, lighter steel plates, brushed silver,
-   polished chrome and restrained cherry accents. No gold or warm metal is used
-   anywhere; silver stays dominant and cherry is only a jewellery-like accent.
-   The palette never leaks into other themes. */
+/* CHROME SILVER — glossy pixel chrome: brushed silver fields, bright chrome
+   frames with a 1px white top edge, banded chrome buttons and dark steel
+   screens. The palette never leaks into other themes. */
 [data-theme='iron'] {
-  color-scheme: dark;
-  --bg: #3b414a;         /* medium graphite field */
-  --bg-2: #464d57;       /* graphite grid */
-  --card: #4b525c;       /* gunmetal plate */
-  --card-2: #565e69;     /* raised plate */
-  --ink: #f4f7fa;        /* bright silver text */
-  --muted: #d6dee7;      /* light gunmetal text */
-  --line: #737e8a;       /* bright steel edge */
-  --shadow: #22262c;     /* soft armour shadow */
-  --accent: #e8eef5;     /* polished chrome */
-  --accent-2: #cfd8e2;   /* brushed steel */
-  --accent-ink: #1b2026; /* dark ink on chrome */
-  --green: #8fd0ae;
-  --blue: #9dc2e4;
-  --yellow: #e58a97;     /* shared warm token, remapped to soft cherry */
-  --danger: #ffb6bf;
-  --danger-ink: #1b2026;
-  --ring: #eef4fa;
-  --glow: #eef4fa;
-  --like: #e05263;       /* cherry-red filled like */
-  /* Metal-only tokens. Gradients use hard stops so the metal reads as flat,
-     banded pixel shading rather than a smooth photograph. */
-  --steel-sheen: rgba(255, 255, 255, .42);
-  --steel-edge: rgba(255, 255, 255, .22);
-  --steel-raise: linear-gradient(180deg, #727d8a 0 45%, #5a636f 45% 78%, #474e58 78% 100%);
-  --steel-sunken: linear-gradient(180deg, #343a42 0 55%, #3e454e 55% 100%);
-  --chrome: linear-gradient(180deg, #ffffff 0 32%, #e5ecf3 32% 56%, #b0bbc7 56% 80%, #f6fafd 80% 100%);
-  --chrome-soft: linear-gradient(180deg, #eef4f9 0 40%, #c3ced9 40% 72%, #99a5b2 72% 100%);
-  /* Cherry is the only non-silver accent: deep, muted and jewellery-sized. */
-  --cherry: #b23a4a;
-  --cherry-deep: #7e2735;
-  --cherry-soft: rgba(178, 58, 74, .2);
-  --cherry-bright: #d4556a;
-  --gothic-cross: #dfe7ef;
-  /* A stepped heraldic-shield silhouette reused by watermark ornaments. */
-  --shield-clip: polygon(25% 8%, 75% 8%, 75% 12%, 94% 12%, 94% 52%, 75% 52%, 75% 66%, 62% 66%, 62% 80%, 50% 88%, 38% 80%, 38% 66%, 25% 66%, 25% 52%, 6% 52%, 6% 12%, 25% 12%);
+  color-scheme: light;
+  --bg: #a6b0be;         /* brushed silver field */
+  --bg-2: #c3ccd8;       /* light silver band */
+  --card: #dce3ec;       /* bright silver plate */
+  --card-2: #c3ccd8;     /* darker silver plate */
+  --ink: #161a21;        /* dark steel text */
+  --muted: #3b4350;      /* muted steel text */
+  --line: #4d5664;       /* steel edge */
+  --shadow: #161a21;     /* hard dark drop shadow */
+  --accent: #20262f;     /* dark steel accent */
+  --accent-2: #4d5664;   /* steel hover */
+  --accent-ink: #ffffff; /* light ink on dark steel */
+  --green: #0f4a32;      /* deep green, readable on silver */
+  --blue: #173a5e;       /* deep steel blue */
+  --yellow: #5c3508;     /* dark amber, readable on silver */
+  --danger: #7f1812;     /* restrained red */
+  --danger-ink: #ffffff;
+  --ring: #161a21;
+  --glow: #ffffff;
+  --like: #7f1812;       /* restrained red filled like */
+  --link: #173a5e;
+  --link-on-accent: #173a5e;
+  /* Banded chrome gradients use hard stops only — no blur, no smooth metal. */
+  --chrome: linear-gradient(180deg, #ffffff 0 30%, #dce3ec 30% 54%, #a6b0be 54% 74%, #f7f9fc 74% 88%, #c3ccd8 88% 100%);
+  --chrome-hover: linear-gradient(180deg, #ffffff 0 34%, #e6ebf2 34% 58%, #b3bdcb 58% 78%, #ffffff 78% 92%, #cdd5e0 92% 100%);
+  --chrome-plate: linear-gradient(180deg, #ffffff 0 44%, #dce3ec 44% 70%, #b8c2cf 70% 100%);
+  --chrome-screen: linear-gradient(180deg, #161a21 0 46%, #20262f 46% 100%);
+  --chrome-rim: linear-gradient(180deg, #ffffff 0 14%, #dce3ec 14% 38%, #a6b0be 38% 58%, #f7f9fc 58% 74%, #c0c9d6 74% 88%, #8993a2 88% 100%);
+  --chrome-glass: linear-gradient(128deg, #ffffff 0 12%, #dce3ec 12% 32%, #a6b0be 32% 44%, #ffffff 44% 52%, #c3ccd8 52% 70%, #7f8998 70% 78%, #f7f9fc 78% 90%, #c3ccd8 90% 100%);
 }
 
 /* Persian Vintage — an aged-manuscript mood: warm parchment and sepia ink lit
@@ -539,191 +530,211 @@ body {
   }
 }
 
-/* ---------- IRON SILVER visual language --------------------------------- */
+/* ---------- CHROME SILVER visual language -------------------------------- */
 
-/* A medium-graphite field with a fine 4px pixel dither and the shared grid.
-   Flat blocks keep the pixel-art feel and cost almost nothing to paint. */
+/* A brushed-silver field with soft diagonal bands and a fine brushed grain.
+   The bands stay in the light half of the palette so dark steel text and muted
+   text keep AA contrast everywhere on the page. */
 [data-theme='iron'] body {
   background-color: var(--bg);
   background-image:
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, .028) 0 2px, transparent 2px 4px),
-    repeating-linear-gradient(90deg, rgba(12, 15, 19, .06) 0 2px, transparent 2px 4px),
-    linear-gradient(var(--bg-2) 1px, transparent 1px),
-    linear-gradient(90deg, var(--bg-2) 1px, transparent 1px);
-  background-size: 4px 4px, 4px 4px, 32px 32px, 32px 32px;
-  background-position: 0 0, 0 0, -1px -1px, -1px -1px;
+    repeating-linear-gradient(118deg,
+      rgba(255, 255, 255, .22) 0 2px, transparent 2px 7px,
+      rgba(77, 86, 100, .07) 7px 8px, transparent 8px 15px),
+    linear-gradient(112deg,
+      #a6b0be 0%, #c3ccd8 18%, #dce3ec 36%, #c3ccd8 52%,
+      #a6b0be 68%, #cdd5e0 86%, #a6b0be 100%);
+  background-size: auto, 100% 100%;
+  background-position: 0 0, 0 0;
 }
 [data-theme='iron'] ::selection { background: var(--accent); color: var(--accent-ink); }
 
-/* Panels: flat gunmetal plates with a 2px chrome top bevel, a 2px dark base and
-   a hard pixel drop-shadow. No soft gradients, no blur. */
+/* Cards and frames: a bright chrome frame with a 1px white top edge and a hard
+   dark drop shadow, like the photo frame in the chrome "20" emblem. */
 [data-theme='iron'] .frame,
 [data-theme='iron'] .modal,
 [data-theme='iron'] .toast {
   background-color: var(--card);
-  background-image: repeating-linear-gradient(0deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 4px);
-  border-color: var(--line);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .35), rgba(255, 255, 255, 0) 36%);
+  border: var(--bw) solid #a6b0be;
+  border-image: var(--chrome-rim) 1;
   box-shadow:
-    inset 0 2px 0 var(--steel-sheen),
-    inset 0 -2px 0 rgba(0, 0, 0, .32),
-    0 0 0 2px rgba(0, 0, 0, .22),
+    0 -1px 0 0 #ffffff,
+    0 0 0 1px #3b4350,
     calc(var(--shadow-off) * var(--shadow-dir)) var(--shadow-off) 0 0 var(--shadow);
 }
+[data-theme='iron'] .danger-card,
+[data-theme='iron'] .toast.error { border-image: none; border-color: var(--danger); }
+[data-theme='iron'] .toast.success { border-image: none; border-color: var(--green); }
 
-/* Major plates get stepped pixel corner brackets with a tiny cherry rivet —
-   like the riveted edge of an armour panel. Decorative only, never over text. */
-[data-theme='iron'] .post,
-[data-theme='iron'] .settings-card,
-[data-theme='iron'] .profile-head,
-[data-theme='iron'] .auth-card,
-[data-theme='iron'] .songs-section,
-[data-theme='iron'] .empty-state,
-[data-theme='iron'] .modal { position: relative; }
-[data-theme='iron'] .post::after,
-[data-theme='iron'] .settings-card::after,
-[data-theme='iron'] .profile-head::after,
-[data-theme='iron'] .auth-card::after,
-[data-theme='iron'] .songs-section::after,
-[data-theme='iron'] .empty-state::after,
-[data-theme='iron'] .modal::after {
-  content: ''; position: absolute; inset: 6px; pointer-events: none; opacity: .6;
-  background:
-    linear-gradient(var(--accent), var(--accent)) left top / 8px 2px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) left top / 2px 8px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) right top / 8px 2px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) right top / 2px 8px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) left bottom / 8px 2px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) left bottom / 2px 8px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) right bottom / 8px 2px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) right bottom / 2px 8px no-repeat,
-    linear-gradient(var(--cherry), var(--cherry)) left 12px top 12px / 2px 2px no-repeat,
-    linear-gradient(var(--cherry), var(--cherry)) right 12px top 12px / 2px 2px no-repeat,
-    linear-gradient(var(--cherry), var(--cherry)) left 12px bottom 12px / 2px 2px no-repeat,
-    linear-gradient(var(--cherry), var(--cherry)) right 12px bottom 12px / 2px 2px no-repeat;
-}
-
-/* A small engraved pixel cross beside section headings: silver arms with a
-   single cherry pixel at the heart. */
+/* Small pixel "+" sparkle beside section headings, always in dark steel so it
+   reads on silver. Used sparingly; never placed over content. */
 [data-theme='iron'] .settings-card h2::after,
 [data-theme='iron'] .grid-title::after,
-[data-theme='iron'] .section-title::after {
-  content: ''; width: .7rem; height: .7rem; flex: none; margin-inline-start: .5rem;
+[data-theme='iron'] .section-title::after,
+[data-theme='iron'] .modal-head h2::after {
+  content: ''; flex: none; display: inline-block; vertical-align: middle;
+  width: 8px; height: 8px; margin-inline-start: .45rem;
   background:
-    linear-gradient(var(--cherry), var(--cherry)) center / 2px 2px no-repeat,
-    linear-gradient(var(--accent), var(--accent)) center / 2px 100% no-repeat,
-    linear-gradient(var(--accent), var(--accent)) center / 100% 2px no-repeat;
-  opacity: .95;
+    linear-gradient(#4d5664, #4d5664) center / 2px 100% no-repeat,
+    linear-gradient(#4d5664, #4d5664) center / 100% 2px no-repeat;
 }
+[data-theme='iron'] .page-title .pixel-icon,
+[data-theme='iron'] .grid-title .pixel-icon,
+[data-theme='iron'] .section-title .pixel-icon,
+[data-theme='iron'] .settings-card h2 .pixel-icon,
+[data-theme='iron'] .modal-head h2 .pixel-icon { color: #3b4350; }
 
-/* Header: a flat gunmetal plate with a 2px chrome top bevel and a dashed pixel
-   rule underneath. */
+/* Header: a banded chrome bar with a 1px white top edge and a dark base. */
 [data-theme='iron'] .topbar {
-  background-color: #2c323a;
+  background-color: #dce3ec;
   background-image:
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, .05) 0 2px, transparent 2px 4px),
-    linear-gradient(180deg, #3a414a 0 55%, #2c323a 55% 100%);
-  border-bottom-color: #1a1e23;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .14), 0 2px 0 #1a1e23;
+    linear-gradient(180deg, #ffffff 0 1px, transparent 1px),
+    repeating-linear-gradient(115deg, rgba(255, 255, 255, .35) 0 2px, transparent 2px 8px),
+    linear-gradient(180deg, #eef2f7 0 46%, #dce3ec 46% 68%, #c3ccd8 68% 86%, #a6b0be 86% 100%);
+  border-bottom-color: #4d5664;
+  box-shadow: inset 0 1px 0 #ffffff, 0 2px 0 #20262f;
 }
 [data-theme='iron'] .topbar::after {
   content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
-  height: 2px; pointer-events: none; opacity: .8;
-  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 12px);
-}
-/* Cherry end-caps turn the header rule into a piece of jewellery. */
-[data-theme='iron'] .topbar::before {
-  content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
-  height: 2px; pointer-events: none; opacity: .9;
-  background:
-    linear-gradient(var(--cherry), var(--cherry)) left center / 8px 2px no-repeat,
-    linear-gradient(var(--cherry), var(--cherry)) right center / 8px 2px no-repeat;
+  height: 2px; pointer-events: none;
+  background: linear-gradient(90deg,
+    #4d5664 0 8px, #ffffff 8px 12px, #a6b0be 12px calc(100% - 12px),
+    #ffffff calc(100% - 12px) calc(100% - 8px), #4d5664 calc(100% - 8px) 100%);
 }
 [data-theme='iron'] .brand .logo-badge {
-  position: relative;
   background: var(--chrome);
-  color: var(--accent-ink); border-color: #5a6470;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .8), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
-}
-[data-theme='iron'] .brand .logo-badge::after {
-  content: ''; position: absolute; inset-inline-end: -3px; bottom: -3px;
-  width: 4px; height: 4px; pointer-events: none;
-  background: var(--cherry); box-shadow: 0 0 0 2px #2c323a;
+  color: #161a21; border-color: #4d5664;
+  box-shadow: inset 0 1px 0 #ffffff, calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
 [data-theme='iron'] .brand-name { color: var(--ink); letter-spacing: .04em; }
 
-/* Navigation: quiet gunmetal by default; the active tab is a raised plate with
-   a cherry lower edge and a square pixel finial. */
+/* Navigation: quiet silver by default; the active tab is a raised chrome plate
+   with a dark lower edge and pixel pip. */
 [data-theme='iron'] .nav-item { color: var(--muted); }
-[data-theme='iron'] .nav-item:hover { background: rgba(232, 238, 245, .1); color: var(--ink); }
-[data-theme='iron'] .nav-item:hover .pixel-icon { color: var(--accent); }
+[data-theme='iron'] .nav-item:hover { background: rgba(255, 255, 255, .5); color: var(--ink); }
+[data-theme='iron'] .nav-item:hover .pixel-icon { color: #161a21; }
 [data-theme='iron'] .nav-item.active {
-  background: #3f4650;
-  border-color: #5d6874; color: var(--ink);
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .16), inset 0 -3px 0 var(--cherry);
+  background: var(--chrome);
+  border-color: #4d5664; color: #161a21;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    inset 0 -3px 0 #7f8998,
+    calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
-[data-theme='iron'] .nav-item.active .pixel-icon { color: var(--accent); }
+[data-theme='iron'] .nav-item.active .pixel-icon { color: #161a21; }
 [data-theme='iron'] .nav-item.active::after {
-  content: ''; position: absolute; left: 50%; bottom: -.35rem;
+  content: ''; position: absolute; left: 50%; bottom: -.38rem;
   width: .4rem; height: .4rem; transform: translateX(-50%);
-  background: var(--cherry); box-shadow: 0 0 0 2px #2c323a;
+  background: #3b4350; box-shadow: 0 0 0 2px var(--card);
 }
+[data-theme='iron'] .mobile-nav .nav-item.active::after { display: none; }
+[data-theme='iron'] .mobile-nav { background: var(--card); border-top-color: #4d5664; }
 
-/* Buttons: raised steel plates with a 2px bevel; primary actions are banded
-   chrome with dark ink. Press states sink into the armour. */
+/* Buttons: raised silver plates with a 1px white edge; primary actions are
+   banded chrome with dark ink and sink on press. */
 [data-theme='iron'] .btn,
 [data-theme='iron'] .icon-btn {
-  background: var(--steel-raise); color: var(--ink); border-color: #4a535e;
+  background: var(--chrome-plate);
+  color: #161a21; border-color: #4d5664;
   box-shadow:
-    inset 0 2px 0 var(--steel-sheen),
-    inset 0 -2px 0 rgba(0, 0, 0, .45),
+    inset 0 1px 0 #ffffff,
+    inset 0 -2px 0 rgba(77, 86, 100, .38),
     calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
 [data-theme='iron'] .btn:hover,
 [data-theme='iron'] .icon-btn:hover {
-  background: linear-gradient(180deg, #7d8894 0 45%, #5f6975 45% 78%, #4a535e 78% 100%);
-  border-color: #6d7783; color: #ffffff;
+  background: linear-gradient(180deg, #ffffff 0 46%, #dce3ec 46% 70%, #b3bdcb 70% 100%);
+  border-color: #3b4350; color: #0d1015;
 }
 [data-theme='iron'] .btn:active,
 [data-theme='iron'] .icon-btn:active {
-  background: var(--steel-sunken);
-  box-shadow: inset 0 3px 0 rgba(0, 0, 0, .45);
+  transform: translate(calc(3px * var(--shadow-dir)), 3px);
+  background: linear-gradient(180deg, #a6b0be 0 55%, #c3ccd8 55% 100%);
+  box-shadow: inset 0 3px 0 rgba(22, 26, 33, .28);
 }
 [data-theme='iron'] .btn[disabled],
 [data-theme='iron'] .icon-btn[disabled] {
-  color: #8f9aa6; background: #3a414a; border-color: #4a535e; box-shadow: none;
+  color: #4d5664; background: #c3ccd8; border-color: #7f8998;
+  box-shadow: none; opacity: .7;
 }
-[data-theme='iron'] .btn[disabled]:hover { background: #3a414a; color: #8f9aa6; }
+[data-theme='iron'] .btn[disabled]:hover { background: #c3ccd8; color: #4d5664; }
 [data-theme='iron'] .btn-primary {
-  background: var(--chrome); color: var(--accent-ink); border-color: #6d7783;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, .35);
+  background: var(--chrome); color: #161a21; border-color: #4d5664;
+  text-shadow: none;
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, .85),
-    inset 0 -2px 0 rgba(0, 0, 0, .22),
+    inset 0 1px 0 #ffffff,
+    inset 0 -2px 0 #7f8998,
     calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
-[data-theme='iron'] .btn-primary:hover {
-  background: linear-gradient(180deg, #ffffff 0 34%, #e7eef5 34% 60%, #c0cbd6 60% 82%, #f7fbff 82% 100%);
-  color: #050608;
-}
+[data-theme='iron'] .btn-primary:hover { background: var(--chrome-hover); color: #0d1015; }
 [data-theme='iron'] .btn-primary:active {
-  background: linear-gradient(180deg, #9aa6b3 0 55%, #cdd6df 55% 100%);
-  box-shadow: inset 0 3px 0 rgba(0, 0, 0, .3);
+  transform: translate(calc(3px * var(--shadow-dir)), 3px);
+  background: linear-gradient(180deg, #8f9aa8 0 55%, #c3ccd8 55% 100%);
+  box-shadow: inset 0 3px 0 rgba(22, 26, 33, .3);
 }
-[data-theme='iron'] .btn-ghost { background: transparent; box-shadow: none; border-color: #4a535e; color: var(--ink); }
-[data-theme='iron'] .btn-ghost:hover { background: rgba(232, 238, 245, .1); }
+[data-theme='iron'] .btn-ghost {
+  background: transparent; box-shadow: none; border-color: #7f8998; color: #161a21;
+}
+[data-theme='iron'] .btn-ghost:hover { background: rgba(255, 255, 255, .5); border-color: #4d5664; color: #0d1015; }
+[data-theme='iron'] .btn-ghost:active {
+  transform: translate(calc(2px * var(--shadow-dir)), 2px);
+  background: #c3ccd8; box-shadow: none;
+}
 [data-theme='iron'] .btn-danger {
-  background: var(--steel-raise); color: #ffc9ce; border-color: var(--cherry-deep);
-  box-shadow: inset 0 2px 0 var(--steel-sheen), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  background: #dce3ec; color: var(--danger); border-color: var(--danger);
+  box-shadow: inset 0 1px 0 #ffffff, calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
-[data-theme='iron'] .btn-danger:hover { background: linear-gradient(180deg, #a83b4b 0 55%, #7e2735 55% 100%); color: #fff0f1; }
-[data-theme='iron'] .icon-btn.plain { background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
-[data-theme='iron'] .icon-btn.plain:hover { background: rgba(232, 238, 245, .12); color: var(--ink); }
+[data-theme='iron'] .btn-danger:hover { background: #7f1812; color: #ffffff; border-color: #5c100c; }
+[data-theme='iron'] .btn-danger:active {
+  transform: translate(calc(3px * var(--shadow-dir)), 3px);
+  background: #5c100c; color: #ffffff; box-shadow: inset 0 3px 0 rgba(0, 0, 0, .3);
+}
+[data-theme='iron'] .icon-btn.plain {
+  background: transparent; border-color: transparent; box-shadow: none; color: #3b4350;
+}
+[data-theme='iron'] .icon-btn.plain:hover { background: rgba(255, 255, 255, .5); color: #161a21; }
+[data-theme='iron'] .icon-btn.plain:active {
+  box-shadow: none; transform: translate(calc(1px * var(--shadow-dir)), 1px);
+}
 [data-theme='iron'] .icon-btn.active {
-  background: var(--chrome); color: var(--accent-ink); border-color: #6d7783;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .8), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  background: var(--chrome); color: #161a21; border-color: #4d5664;
+  box-shadow: inset 0 1px 0 #ffffff, calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
 
-/* Inputs are machined slots: flat, slightly sunken, 2px inner bevel. */
+/* Primary player controls share the banded chrome finish. */
+[data-theme='iron'] .music-play,
+[data-theme='iron'] .music-chip-play,
+[data-theme='iron'] .song-play,
+[data-theme='iron'] .pm .pm-play,
+[data-theme='iron'] .st .sound,
+[data-theme='iron'] .st .st-tap,
+[data-theme='iron'] .voice-play,
+[data-theme='iron'] .record-mic {
+  background: var(--chrome); color: #161a21; border-color: #4d5664;
+  box-shadow: inset 0 1px 0 #ffffff, calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+}
+[data-theme='iron'] .music-play:hover,
+[data-theme='iron'] .music-chip-play:hover,
+[data-theme='iron'] .song-play:hover,
+[data-theme='iron'] .pm .pm-play:hover,
+[data-theme='iron'] .st .sound:hover,
+[data-theme='iron'] .st .st-tap:hover,
+[data-theme='iron'] .voice-play:hover,
+[data-theme='iron'] .record-mic:hover { background: var(--chrome-hover); color: #0d1015; }
+[data-theme='iron'] .music-play:active,
+[data-theme='iron'] .music-chip-play:active,
+[data-theme='iron'] .song-play:active,
+[data-theme='iron'] .pm .pm-play:active,
+[data-theme='iron'] .st .sound:active,
+[data-theme='iron'] .st .st-tap:active,
+[data-theme='iron'] .voice-play:active {
+  transform: translate(calc(2px * var(--shadow-dir)), 2px);
+  background: linear-gradient(180deg, #8f9aa8 0 55%, #c3ccd8 55% 100%);
+  box-shadow: inset 0 2px 0 rgba(22, 26, 33, .28);
+}
+
+/* Inputs and screens are dark steel, with light text and a pale placeholder. */
 [data-theme='iron'] input[type='text'],
 [data-theme='iron'] input[type='email'],
 [data-theme='iron'] input[type='password'],
@@ -731,142 +742,356 @@ body {
 [data-theme='iron'] input[type='file'],
 [data-theme='iron'] textarea,
 [data-theme='iron'] select {
-  background: var(--steel-sunken); color: var(--ink); border-color: #3a424d;
-  box-shadow: inset 0 3px 0 rgba(0, 0, 0, .35), inset 0 -2px 0 rgba(255, 255, 255, .06);
+  background: var(--chrome-screen);
+  color: #f4f7fa; border-color: #3b4350;
+  box-shadow: inset 0 2px 0 rgba(0, 0, 0, .45), inset 0 -1px 0 rgba(255, 255, 255, .08);
+  caret-color: #ffffff;
 }
+[data-theme='iron'] select option { background: #20262f; color: #f4f7fa; }
 [data-theme='iron'] input:focus,
 [data-theme='iron'] textarea:focus,
 [data-theme='iron'] select:focus {
-  border-color: var(--accent);
-  box-shadow: inset 0 3px 0 rgba(0, 0, 0, .35), 0 0 0 2px var(--accent);
+  border-color: #ffffff;
+  box-shadow: inset 0 2px 0 rgba(0, 0, 0, .45), 0 0 0 2px #161a21;
 }
 [data-theme='iron'] input::placeholder,
-[data-theme='iron'] textarea::placeholder { color: #aeb8c3; opacity: .9; }
+[data-theme='iron'] textarea::placeholder { color: #a6b0be; opacity: 1; }
+/* The search glyph sits inside the dark steel search field, so it switches to
+   a pale silver that clears AA on the dark screen. */
+[data-theme='iron'] .search-field .pixel-icon { color: #a6b0be; }
 
-/* Avatars and identity marks get a stepped chrome ring with a cherry pip. */
+/* Avatars: dark-steel well with a chrome ring. */
 [data-theme='iron'] .avatar {
-  border-color: #6d7783; background: #3a414a;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .14);
+  border-color: #4d5664; background: #20262f;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4);
 }
-[data-theme='iron'] .avatar.is-fallback { background: var(--chrome); color: var(--accent-ink); }
+[data-theme='iron'] .avatar.is-fallback { background: var(--chrome); color: #161a21; }
 
-/* Feed cards: a flat plate with a dashed pixel rule under the author row. */
+/* Feed cards. */
 [data-theme='iron'] .post { background-color: var(--card); }
 [data-theme='iron'] .post-head {
-  position: relative;
-  background: rgba(232, 238, 245, .05);
-  border-bottom-color: #3a424d;
+  background: rgba(255, 255, 255, .32);
+  border-bottom-color: #7f8998;
 }
-[data-theme='iron'] .post-head::after {
-  content: ''; position: absolute; inset-inline: 10%; bottom: -2px; height: 2px;
-  pointer-events: none; opacity: .4;
-  background: repeating-linear-gradient(90deg, var(--accent) 0 4px, transparent 4px 8px);
-}
-[data-theme='iron'] .post-media { background: #2c323a; }
-[data-theme='iron'] .post-head .who a:hover { color: var(--accent); }
+[data-theme='iron'] .post-head .who a:hover { color: #173a5e; }
+[data-theme='iron'] .post-media .pixel-icon,
+[data-theme='iron'] .carousel-frame .pixel-icon { color: #f4f7fa; }
 
-/* Profiles: a stepped heraldic-shield watermark with a cherry cross behind the
-   header. It is a silhouette only, so it never competes with the avatar. */
-[data-theme='iron'] .profile-head {
-  overflow: hidden;
-  background-color: var(--card);
-  background-image: repeating-linear-gradient(0deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 4px);
+/* Photo frames: the chrome border carries the diagonal glass reflection, so
+   it never sits over or obscures the photo itself. */
+[data-theme='iron'] .post-media,
+[data-theme='iron'] .carousel-frame,
+[data-theme='iron'] .post-grid .grid-item,
+[data-theme='iron'] .music-art,
+[data-theme='iron'] .song-cover,
+[data-theme='iron'] .crop-stage-frame,
+[data-theme='iron'] .msg-image {
+  border: 3px solid #dce3ec;
+  border-image: var(--chrome-glass) 1;
+  background-color: #161a21;
+  box-shadow: calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
-[data-theme='iron'] .profile-head::before {
-  content: ''; position: absolute; inset-inline-end: -1.5rem; top: -2.5rem;
-  width: 10rem; height: 10rem; pointer-events: none; opacity: .09;
-  background:
-    linear-gradient(var(--cherry), var(--cherry)) center / 6% 12% no-repeat,
-    linear-gradient(#8f9aa6, #8f9aa6) center / 12% 46% no-repeat,
-    linear-gradient(#8f9aa6, #8f9aa6) center / 46% 12% no-repeat,
-    var(--accent);
-  clip-path: var(--shield-clip);
+[data-theme='iron'] .post-media { background-color: #161a21; }
+[data-theme='iron'] .carousel-slide img { background-color: #161a21; }
+[data-theme='iron'] .msg-image img { border: 0; background-color: #161a21; }
+[data-theme='iron'] .msg-image:hover { border-image: var(--chrome-rim) 1; }
+/* Grid hover overlay: solid dark steel keeps the white counts readable over
+   any photo beneath. */
+[data-theme='iron'] .post-grid .grid-item .grid-overlay { background: rgba(22, 26, 33, .9); color: #ffffff; }
+[data-theme='iron'] .crop-stage.is-round .crop-stage-frame { border-radius: 50%; }
+
+/* Profile header: horizontal banded chrome, no diagonal glass sheen (that
+   reflection belongs to photo frames and turntables only). */
+[data-theme='iron'] .profile-head {
+  background-color: #dce3ec;
+  background-image:
+    linear-gradient(180deg, #ffffff 0 2px, transparent 2px),
+    linear-gradient(180deg, #eef2f7 0 30%, #dce3ec 30% 58%, #cdd5e0 58% 80%, #c3ccd8 80% 93%, #a6b0be 93% 100%);
 }
 [data-theme='iron'] .profile-head .avatar {
-  border-color: #6d7783;
-  box-shadow: 0 0 0 2px #2c323a, 0 0 0 4px rgba(232, 238, 245, .16), inset 0 2px 0 rgba(255, 255, 255, .2);
+  border-color: #4d5664;
+  box-shadow: 0 0 0 2px #dce3ec, 0 0 0 4px #7f8998, calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
 [data-theme='iron'] .profile-pronouns,
 [data-theme='iron'] .follows-you {
-  border-color: #4a535e; background: rgba(232, 238, 245, .08); color: var(--muted);
+  border-color: #7f8998; background: rgba(255, 255, 255, .45); color: var(--muted);
 }
-[data-theme='iron'] .section-divider { border-top-color: #4a535e; }
+[data-theme='iron'] .section-divider { border-top-color: #7f8998; }
 
 /* Settings plates and selectable controls. */
 [data-theme='iron'] .settings-card { background-color: var(--card); }
 [data-theme='iron'] .theme-option,
 [data-theme='iron'] .choice-option,
 [data-theme='iron'] .reaction-option {
-  background: #3a414a;
-  border-color: #4a535e;
+  background: #dce3ec;
+  border-color: #7f8998;
 }
 [data-theme='iron'] .theme-option:hover,
 [data-theme='iron'] .choice-option:hover,
 [data-theme='iron'] .reaction-option:hover {
-  background: #444c57;
-  border-color: #6d7783;
+  background: #eef2f7;
+  border-color: #4d5664;
 }
 [data-theme='iron'] .theme-option.active,
 [data-theme='iron'] .choice-option.active,
 [data-theme='iron'] .reaction-option.active {
-  background: #444c57;
-  border-color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--cherry), inset 0 2px 0 rgba(255, 255, 255, .18), calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  background: #eef2f7;
+  border-color: #161a21;
+  box-shadow: inset 3px 0 0 #3b4350, calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
 }
-[data-theme='iron'] .theme-option[data-theme-id='iron'] .theme-label .pixel-icon { color: var(--cherry-bright); }
+[data-theme='iron'] .theme-option[data-theme-id='iron'] .theme-label .pixel-icon { color: #3b4350; }
 [data-theme='iron'] .iron-hint { display: flex; align-items: center; gap: .4rem; color: var(--muted); }
-[data-theme='iron'] .iron-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; color: var(--cherry-bright); }
+[data-theme='iron'] .iron-hint .pixel-icon { width: 1rem; height: 1rem; flex: none; color: #3b4350; }
 
-/* Carousel controls: flat machined plates with chrome glyphs. */
-[data-theme='iron'] .carousel-frame { background: #2c323a; }
-[data-theme='iron'] .carousel-slide img { background: #2c323a; }
+/* Carousel controls: chrome keys on the dark screen. */
+[data-theme='iron'] .carousel-frame { background-color: #161a21; }
+[data-theme='iron'] .carousel-slide img { background-color: #161a21; }
 [data-theme='iron'] .carousel-nav,
 [data-theme='iron'] .carousel-count {
-  background: #3a414a;
-  border-color: #4a535e; color: var(--accent);
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .14), calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+  background: var(--chrome);
+  border-color: #4d5664; color: #161a21;
+  box-shadow: inset 0 1px 0 #ffffff, calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
 }
-[data-theme='iron'] .carousel-nav:hover { background: var(--chrome); color: var(--accent-ink); }
-[data-theme='iron'] .carousel-nav[disabled] { color: #6d7783; }
-[data-theme='iron'] .carousel-dot { background: #4a535e; }
-[data-theme='iron'] .carousel-dot.active { background: var(--cherry); }
+[data-theme='iron'] .carousel-nav:hover { background: var(--chrome-hover); color: #0d1015; }
+[data-theme='iron'] .carousel-nav[disabled] { color: #4d5664; opacity: .55; }
+[data-theme='iron'] .carousel-dot { background: #7f8998; }
+[data-theme='iron'] .carousel-dot.active { background: #161a21; }
+[data-theme='iron'] .carousel-dots,
+[data-theme='iron'] .carousel-badge,
+[data-theme='iron'] .post-grid .grid-carousel-badge,
+[data-theme='iron'] .post-grid .grid-repost-flag {
+  border-color: #4d5664; background: #dce3ec; color: #161a21;
+}
 
 /* Menus and modals open with a short, restrained pixel step. */
-[data-theme='iron'] .modal-overlay { background: rgba(14, 17, 21, .72); }
-[data-theme='iron'] .modal { border-color: #4a535e; animation: iron-modal-in .16s steps(2, end); }
-@keyframes iron-modal-in {
+[data-theme='iron'] .modal-overlay { background: rgba(22, 26, 33, .72); }
+[data-theme='iron'] .modal { border-color: #4d5664; animation: chrome-modal-in .16s steps(2, end); }
+@keyframes chrome-modal-in {
   from { transform: translateY(6px); opacity: 0; }
   to { transform: none; opacity: 1; }
 }
 
 /* Empty and loading states. */
-[data-theme='iron'] .empty-state { background-color: var(--card); overflow: hidden; }
-[data-theme='iron'] .empty-state::before {
-  content: ''; position: absolute; top: 50%; left: 50%; width: 6.5rem; height: 6.5rem;
-  transform: translate(-50%, -50%); pointer-events: none; opacity: .1;
-  background:
-    linear-gradient(var(--cherry), var(--cherry)) center / 6% 12% no-repeat,
-    linear-gradient(#8f9aa6, #8f9aa6) center / 12% 46% no-repeat,
-    linear-gradient(#8f9aa6, #8f9aa6) center / 46% 12% no-repeat,
-    var(--accent);
-  clip-path: var(--shield-clip);
-}
-[data-theme='iron'] .empty-state .pixel-icon { color: #8f9aa6; }
+[data-theme='iron'] .empty-state { background-color: var(--card); }
+[data-theme='iron'] .empty-state .pixel-icon { color: #4d5664; }
 [data-theme='iron'] .skeleton {
-  background: repeating-linear-gradient(0deg, #3f4650 0 2px, #39404a 2px 4px);
-  border-color: #4a535e;
+  background: repeating-linear-gradient(0deg, #dce3ec 0 2px, #cdd5e0 2px 4px);
+  border-color: #7f8998;
 }
 
 /* A brief pixel pop when a reaction is chosen. Motion is opt-out and filter
    free so it stays cheap on low-end devices. */
 @media (prefers-reduced-motion: no-preference) {
-  [data-theme='iron'] .action-btn.pop .pixel-icon { animation: iron-pop .24s steps(2, end); }
-  @keyframes iron-pop {
+  [data-theme='iron'] .action-btn.pop .pixel-icon { animation: chrome-pop .24s steps(2, end); }
+  @keyframes chrome-pop {
     0% { transform: scale(1); }
     50% { transform: scale(1.28); }
     100% { transform: scale(1); }
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='iron'] .modal { animation: none; }
+  [data-theme='iron'] .action-btn.pop .pixel-icon { animation: none; }
+}
+
+/* Music player, profile song card and music chips. */
+[data-theme='iron'] .music-player {
+  background: var(--card-2);
+  border-color: #7f8998;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55);
+}
+[data-theme='iron'] .music-post .music-player {
+  background: var(--card);
+  border-color: #4d5664;
+  box-shadow: inset 0 1px 0 #ffffff, calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .music-post .music-art { box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow); }
+[data-theme='iron'] .music-art { color: #3b4350; }
+[data-theme='iron'] .music-art-fallback {
+  background: repeating-linear-gradient(135deg, #dce3ec 0 6px, #c3ccd8 6px 8px);
+  color: #3b4350;
+}
+[data-theme='iron'] .music-tag {
+  color: #20262f;
+  background: rgba(255, 255, 255, .45);
+  border-color: #7f8998;
+}
+[data-theme='iron'] .music-chip {
+  border-color: #7f8998;
+  background: #cbd4df;
+}
+[data-theme='iron'] .music-chip:is([data-state='playing'], [data-state='buffering']) {
+  border-color: #4d5664;
+  background: #dce3ec;
+}
+[data-theme='iron'] .song-cover { color: #3b4350; }
+[data-theme='iron'] .song-card {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, .42), transparent 48%),
+    var(--card-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55);
+}
+
+/* Profile turntable and Station player: chrome frames with the glass
+   reflection on the turntable rim, dark steel decks, silver trim. */
+[data-theme='iron'] .profile-music.pm {
+  --pm-trim: #3b4350;
+  background: var(--card);
+  border: 3px solid #a6b0be;
+  border-image: var(--chrome-rim) 1;
+  box-shadow:
+    0 -1px 0 0 #ffffff,
+    0 0 0 1px #3b4350,
+    calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .pm .pm-deck {
+  background: var(--card-2);
+  border-color: #7f8998;
+  border-inline-start-color: #3b4350;
+}
+[data-theme='iron'] .pm .pm-turn,
+[data-theme='iron'] .st .turn {
+  border: 3px solid #dce3ec;
+  border-image: var(--chrome-glass) 1;
+  background: #20262f;
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+[data-theme='iron'] .pm .pm-disc {
+  background:
+    radial-gradient(circle, transparent 0 40%, #c3ccd8 41% 44%, transparent 45%),
+    repeating-radial-gradient(circle, #15181e 0 2px, #262c36 2px 3px);
+}
+[data-theme='iron'] .st .disc {
+  background:
+    radial-gradient(circle, transparent 0 37%, #c3ccd8 38% 40%, transparent 41%),
+    repeating-radial-gradient(circle, #15181e 0 2px, #262c36 2px 3px, #15181e 3px 5px);
+}
+[data-theme='iron'] .pm .pm-label,
+[data-theme='iron'] .st .label { background: #20262f; }
+[data-theme='iron'] .pm .pm-label::after { background: #ffffff; box-shadow: 0 0 0 1px #161a21; }
+[data-theme='iron'] .st .label::after { background: #ffffff; box-shadow: 0 0 0 2px #161a21; }
+[data-theme='iron'] .pm .pm-fill { background: #3b4350; }
+[data-theme='iron'] .pm .pm-thumb { background: #ffffff; border-color: #161a21; }
+[data-theme='iron'] .pm .pm-track { background: #dce3ec; border-color: #4d5664; }
+[data-theme='iron'] .pm .pm-head-btn { border-color: #4d5664; }
+[data-theme='iron'] .pm .pm-play.is-error {
+  color: var(--danger); background: #e6d3d2; border-color: var(--danger);
+}
+[data-theme='iron'] .st {
+  --st-trim: #3b4350;
+  background: var(--card);
+  border: 3px solid #a6b0be;
+  border-image: var(--chrome-rim) 1;
+  box-shadow:
+    0 -1px 0 0 #ffffff,
+    0 0 0 1px #3b4350,
+    calc(4px * var(--shadow-dir)) 4px 0 0 var(--shadow);
+}
+[data-theme='iron'] .st .stage {
+  background: var(--card-2);
+  border-color: #7f8998;
+  border-inline-start-color: #3b4350;
+}
+[data-theme='iron'] .st .screen {
+  border-color: #4d5664; background: #161a21;
+  box-shadow: calc(4px * var(--shadow-dir)) 4px 0 0 var(--shadow);
+}
+[data-theme='iron'] .st .st-video { background: #161a21; }
+[data-theme='iron'] .st .screen b { background: #dce3ec; color: #161a21; border-color: #4d5664; }
+[data-theme='iron'] .st .rail { background: #dce3ec; border-color: #4d5664; }
+[data-theme='iron'] .st .fill { background: #3b4350; }
+[data-theme='iron'] .st .queue { border-color: #4d5664; background: var(--card); }
+[data-theme='iron'] .st .st-list li + li { border-top-color: #a6b0be; }
+[data-theme='iron'] .st .st-list li .mini {
+  background: radial-gradient(circle, #c3ccd8 0 25%, #15181e 28% 45%, #343b46 48% 55%, #15181e 58%);
+}
+[data-theme='iron'] .st .st-msg { background: rgba(220, 227, 236, .9); color: #3b4350; }
+[data-theme='iron'] .st .st-load { background: rgba(220, 227, 236, .88); color: #161a21; }
+[data-theme='iron'] .station-head { background: var(--card-2); border-bottom-color: #7f8998; }
+[data-theme='iron'] .station-controls { border-top-color: #7f8998; }
+[data-theme='iron'] .station-upload,
+[data-theme='iron'] .station-video-row,
+[data-theme='iron'] .station-controls-empty,
+[data-theme='iron'] .station-switch { background: var(--card-2); border-color: #7f8998; }
+[data-theme='iron'] .station-switch-track { background: #dce3ec; border-color: #4d5664; }
+[data-theme='iron'] .station-switch.is-on .station-switch-track { background: #dce3ec; border-color: #3b4350; }
+[data-theme='iron'] .station-switch.is-on .station-switch-thumb { background: #3b4350; }
+[data-theme='iron'] .station-switch.is-on .station-switch-text { color: #3b4350; }
+[data-theme='iron'] .station-empty-icon { background: var(--card-2); color: #3b4350; border-color: #7f8998; }
+[data-theme='iron'] .station-title .pixel-icon,
+[data-theme='iron'] .station-controls-title .pixel-icon { color: #3b4350; }
+[data-theme='iron'] .station-usage-track { background: #dce3ec; border-color: #4d5664; }
+[data-theme='iron'] .station-usage-fill { background: #3b4350; }
+
+/* Chat and media: dark text bubbles on silver, sent bubbles on banded chrome,
+   restrained red for errors and recording only. */
+[data-theme='iron'] .chat-head { position: relative; background: var(--card-2); border-bottom-color: #7f8998; }
+[data-theme='iron'] .chat-footer { position: relative; background: var(--card); border-top-color: #7f8998; }
+[data-theme='iron'] .conv-item { position: relative; background: var(--card); border-bottom-color: #a6b0be; }
+[data-theme='iron'] .conv-item:hover { background: var(--card-2); }
+[data-theme='iron'] .conv-item.active {
+  background: var(--card-2);
+  box-shadow: inset calc(4px * var(--shadow-dir)) 0 0 0 #3b4350;
+}
+[data-theme='iron'] .msg {
+  background: var(--card-2);
+  border-color: #7f8998;
+  color: #161a21;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5);
+}
+[data-theme='iron'] .bubble-row.mine .msg {
+  background: var(--chrome);
+  color: #161a21; border-color: #4d5664;
+  box-shadow: inset 0 1px 0 #ffffff, calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow);
+}
+[data-theme='iron'] .bubble-row.mine .msg .stamp { color: #20262f; opacity: .92; }
+[data-theme='iron'] .msg-menu { color: #3b4350; }
+[data-theme='iron'] .bubble-row.mine .msg-menu { color: #20262f; }
+[data-theme='iron'] .reply-quote { background: rgba(22, 26, 33, .08); border-inline-start-color: currentColor; }
+[data-theme='iron'] .reply-bar,
+[data-theme='iron'] .select-bar { border-bottom-color: #7f8998; }
+[data-theme='iron'] .select-bar { background: var(--card-2); }
+[data-theme='iron'] .day-sep { color: var(--muted); }
+[data-theme='iron'] .chat-form { background: transparent; border-top-color: #7f8998; }
+[data-theme='iron'] .composer-tool,
+[data-theme='iron'] .msg-file,
+[data-theme='iron'] .attach-preview,
+[data-theme='iron'] .recorder-stage {
+  border-color: #7f8998;
+  background-color: var(--card-2);
+  color: #161a21;
+}
+[data-theme='iron'] .msg-video video { border-color: #4d5664; box-shadow: calc(2px * var(--shadow-dir)) 2px 0 0 var(--shadow); }
+[data-theme='iron'] .audio-play,
+[data-theme='iron'] .audio-speed { border-color: #7f8998; }
+[data-theme='iron'] .video-note { filter: drop-shadow(3px 3px 0 #20262f); }
+[dir='rtl'][data-theme='iron'] .video-note { filter: drop-shadow(-3px 3px 0 #20262f); }
+[data-theme='iron'] .vn-frame { background: #3b4350; }
+[data-theme='iron'] .vn-mark,
+[data-theme='iron'] .vn-full { background: rgba(22, 26, 33, .85); border-color: #a6b0be; }
+[data-theme='iron'] .voice-msg { background: #4d5664; }
+[data-theme='iron'] .voice-inner { background: var(--card-2); color: #161a21; }
+[data-theme='iron'] .voice-play { border-color: #4d5664; }
+[data-theme='iron'] .voice-bar { background: #3b4350; }
+[data-theme='iron'] .voice-bar.is-played { background: #3b4350; }
+[data-theme='iron'] .voice-time,
+[data-theme='iron'] .voice-speed { color: #161a21; }
+[data-theme='iron'] .voice-speed { border-color: #7f8998; }
+[data-theme='iron'] .voice-speed:hover { background: #3b4350; color: #f4f7fa; }
+[data-theme='iron'] .record-bar {
+  background: var(--card-2);
+  border-color: #7f8998;
+}
+[data-theme='iron'] .record-time { background: #dce3ec; border-color: #7f8998; color: #161a21; }
+[data-theme='iron'] .record-dot { background: var(--danger); box-shadow: 0 0 0 2px #dce3ec; }
+[data-theme='iron'] .record-stop { background: #7f1812; border-color: #5c100c; color: #ffffff; }
+[data-theme='iron'] .record-stop:hover { background: #5c100c; color: #ffffff; }
+[data-theme='iron'] .attach-progress { border-color: #7f8998; }
+[data-theme='iron'] .attach-bar { background: var(--chrome); }
+[data-theme='iron'] .attach-status { color: #173a5e; }
+[data-theme='iron'] .whatsnew-list .pixel-icon { color: #3b4350; }
+[data-theme='iron'] .unread-dot,
+[data-theme='iron'] .notif-item.unread::after { background: #8f1a15; }
 
 /* ---------- PERSIAN VINTAGE: carpets, tiles & garden ------------------- */
 /* An old Persian house as a pixel world: woven carpet grounds, tiled borders,
@@ -1636,39 +1861,26 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
 
 /* ---------- theme signature decorations --------------------------------- */
 
-/* Two ornamental slots, each shown only by its own theme and decorative only
+/* One ornamental slot, shown only by its own theme and decorative only
    (aria-hidden, pointer-events none, no focus). The CHRISTMAS tree keeps the
-   compact slot beside the wordmark; the IRON SILVER sword lives on its own
-   full-width band beneath the bar, so a long horizontal blade always renders
-   complete and can never crowd or overlap the navigation. Switching themes
-   simply swaps which slot is visible, with no re-render. */
-.theme-crest,
-.theme-band {
+   compact slot beside the wordmark. Switching themes simply swaps which slot
+   is visible, with no re-render. */
+.theme-crest {
   display: none;
   align-items: center;
   justify-content: center;
   pointer-events: none;
   user-select: none;
 }
-.theme-crest svg,
-.theme-band svg { display: block; overflow: visible; }
+.theme-crest svg { display: block; overflow: visible; }
 
 /* CHRISTMAS — compact tree beside the wordmark. */
 .theme-crest { flex: none; height: 3rem; margin-inline-start: .15rem; }
 .theme-crest svg { height: 100%; width: auto; }
 [data-theme='christmas'] .theme-crest { display: inline-flex; }
 
-/* IRON SILVER — the ceremonial sword and its ornaments sit on their own
-   full-width band under the bar, centred and never cropped. The single inline
-   SVG keeps the whole display symmetrical and horizontal at every size. */
-.theme-band { width: 100%; padding: .1rem 0 .2rem; }
-/* The canvas is 574 units wide instead of 560, so widen the slot to keep the
-   sword itself at exactly its previous rendered size. */
-.theme-band .crest-sword { width: min(574px, 96vw); max-width: 100%; height: auto; }
-[data-theme='iron'] .theme-band { display: flex; }
-
 /* PERSIAN VINTAGE — a wide carpet frieze under the bar. Hidden in every other
-   theme, exactly like the sword band. */
+   theme. */
 .persian-band {
   display: none; align-items: center; justify-content: center;
   width: 100%; padding: .1rem 0 .2rem; pointer-events: none; user-select: none;
@@ -2440,7 +2652,7 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 
 /* A self-contained release ledger. Everything below is driven by theme
    variables, so the panel reads correctly in light, dark, Christmas and
-   IRON SILVER without a second copy of the rules. */
+   Chrome Silver without a second copy of the rules. */
 .history-modal { width: min(760px, 100%); padding: 0; overflow: hidden; }
 .history-shell { display: flex; flex-direction: column; max-height: min(88vh, 860px); }
 
@@ -2644,18 +2856,28 @@ body.reading-focus .article-slot .article-title { font-size: 1.7rem; }
 }
 .theme-option[data-theme-id='amber'] .pv-word { color: var(--pv-accent); text-shadow: 0 0 6px rgba(255, 179, 71, .45); }
 .theme-option[data-theme-id='amber'] .pv-title::after { content: '_'; color: var(--pv-accent); }
-/* Iron Silver: banded chrome plate, bright bevel and a single cherry stripe. */
+/* Chrome Silver: brushed silver ground, a chrome-framed silver card and a
+   banded chrome base rule. */
+.theme-option[data-theme-id='iron'] .theme-preview {
+  background-image: linear-gradient(118deg, #a6b0be 0%, #dce3ec 38%, #c3ccd8 60%, #a6b0be 100%);
+}
 .theme-option[data-theme-id='iron'] .pv-card {
-  border-color: #cfd8e1;
-  background: linear-gradient(180deg, #4b525c 0 45%, #3e454e 45% 78%, #343a42 78% 100%);
+  border-color: #4d5664;
+  border-top-color: #ffffff;
+  background: #dce3ec;
+  box-shadow: 0 2px 0 #4d5664;
 }
 .theme-option[data-theme-id='iron'] .pv-avatar {
-  background: linear-gradient(180deg, #fff 0 32%, #e5ecf3 32% 56%, #b0bbc7 56% 80%, #f6fafd 80%);
+  background: linear-gradient(180deg, #ffffff 0 30%, #dce3ec 30% 54%, #a6b0be 54% 74%, #f7f9fc 74% 88%, #c3ccd8 88%);
 }
-.theme-option[data-theme-id='iron'] .pv-line { background: #eef4f9; opacity: .65; }
+.theme-option[data-theme-id='iron'] .pv-line { background: #4d5664; opacity: .55; }
+.theme-option[data-theme-id='iron'] .pv-pill {
+  background: linear-gradient(180deg, #ffffff 0 30%, #dce3ec 30% 54%, #a6b0be 54% 74%, #f7f9fc 74% 88%, #c3ccd8 88%);
+  border: 1px solid #4d5664;
+}
 .theme-option[data-theme-id='iron'] .theme-preview::after {
   content: ''; position: absolute; inset-block-end: 0; inset-inline: 0; height: 4px;
-  background: #b23a4a;
+  background: linear-gradient(90deg, #4d5664 0 10%, #ffffff 10% 18%, #a6b0be 18% calc(100% - 18%), #ffffff calc(100% - 18%) calc(100% - 10%), #4d5664 calc(100% - 10%) 100%);
 }
 /* Christmas: a red-and-gold garland, evergreen card and soft snow dust. */
 .theme-option[data-theme-id='christmas'] .theme-preview {
@@ -3552,103 +3774,6 @@ body.chat-open .messages-layout .bubbles {
   font-family: var(--font-pixel); font-size: .8rem;
 }
 
-/* ---------- IRON SILVER: gothic pixel details --------------------------- */
-
-/* Flat gunmetal chat surfaces with dashed pixel rules and a cherry active
-   marker. Decoration sits on edges and never covers text or controls. */
-[data-theme='iron'] .chat-head { position: relative; background: #3a414a; }
-[data-theme='iron'] .chat-head::after {
-  content: ''; position: absolute; inset-inline: 0; bottom: calc(var(--bw) * -1);
-  height: 2px; pointer-events: none; opacity: .7;
-  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 12px);
-}
-[data-theme='iron'] .chat-head::before {
-  content: ''; position: absolute; bottom: -5px; left: 50%; width: 6px; height: 6px;
-  transform: translateX(-50%); pointer-events: none;
-  background: var(--cherry); box-shadow: 0 0 0 2px #3a414a;
-}
-[data-theme='iron'] .chat-footer { position: relative; background: #3a414a; }
-[data-theme='iron'] .chat-footer::before {
-  content: ''; position: absolute; inset-inline: 0; top: -2px; height: 2px;
-  pointer-events: none; opacity: .55;
-  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 12px);
-}
-[data-theme='iron'] .conv-item { position: relative; background: var(--card); }
-[data-theme='iron'] .conv-item:hover { background: #444c57; }
-[data-theme='iron'] .conv-item.active {
-  background: #444c57;
-  box-shadow: inset calc(4px * var(--shadow-dir)) 0 0 0 var(--cherry);
-}
-[data-theme='iron'] .conv-item.active::before {
-  content: ''; position: absolute; top: .3rem; bottom: .3rem; inset-inline-start: 0;
-  width: 4px; pointer-events: none;
-  background: repeating-linear-gradient(180deg, var(--cherry) 0 4px, transparent 4px 8px);
-}
-[data-theme='iron'] .msg {
-  background: #3f4650;
-  border-color: #4a535e;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .07);
-}
-[data-theme='iron'] .bubble-row.mine .msg {
-  background: var(--chrome); color: var(--accent-ink); border-color: #6d7783;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .8), inset 0 -2px 0 rgba(0, 0, 0, .18);
-}
-[data-theme='iron'] .bubble-row.mine .msg .stamp { color: rgba(20, 24, 29, .75); opacity: 1; }
-[data-theme='iron'] .msg-menu { color: var(--muted); }
-[data-theme='iron'] .bubble-row.mine .msg-menu { color: rgba(20, 24, 29, .62); }
-[data-theme='iron'] .reply-quote { background: rgba(232, 238, 245, .1); border-inline-start-color: var(--cherry); }
-[data-theme='iron'] .reply-bar,
-[data-theme='iron'] .select-bar { border-bottom-color: #4a535e; }
-[data-theme='iron'] .select-bar { background: #3a414a; }
-[data-theme='iron'] .day-sep { color: var(--muted); }
-[data-theme='iron'] .chat-form { background: transparent; border-top-color: #4a535e; }
-[data-theme='iron'] .composer-tool,
-[data-theme='iron'] .msg-image img,
-[data-theme='iron'] .msg-video video,
-[data-theme='iron'] .msg-file,
-[data-theme='iron'] .attach-preview,
-[data-theme='iron'] .recorder-stage {
-  border-color: #4a535e;
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, .08);
-}
-[data-theme='iron'] .audio-play,
-[data-theme='iron'] .audio-speed { border-color: #4a535e; }
-
-/* IRON SILVER media: the same shapes and sizes, finished in flat gunmetal and
-   chrome with cherry record accents instead of the warm ink of other themes. */
-[data-theme='iron'] .video-note { filter: drop-shadow(3px 3px 0 #22262c); }
-[dir='rtl'][data-theme='iron'] .video-note { filter: drop-shadow(-3px 3px 0 #22262c); }
-[data-theme='iron'] .vn-frame { background: #3f4650; }
-[data-theme='iron'] .vn-mark,
-[data-theme='iron'] .vn-full { background: rgba(20, 24, 29, .8); border-color: #8f9aa6; }
-[data-theme='iron'] .voice-msg { background: #3f4650; }
-[data-theme='iron'] .voice-inner { background: linear-gradient(180deg, #4a535e 0 55%, #3a414a 55% 100%); }
-[data-theme='iron'] .voice-play { background: var(--chrome); color: var(--accent-ink); border-color: #6d7783; }
-[data-theme='iron'] .voice-play:hover { background: #ffffff; color: #050608; }
-[data-theme='iron'] .voice-bar { background: #4a535e; }
-[data-theme='iron'] .voice-bar.is-played { background: var(--accent); }
-[data-theme='iron'] .voice-time,
-[data-theme='iron'] .voice-speed { color: var(--ink); }
-[data-theme='iron'] .voice-speed { border-color: #4a535e; }
-[data-theme='iron'] .voice-speed:hover { background: var(--accent); color: var(--accent-ink); }
-[data-theme='iron'] .record-bar {
-  background: linear-gradient(180deg, #4a535e 0 55%, #3a414a 55% 100%);
-  border-color: #4a535e;
-}
-[data-theme='iron'] .record-mic { background: var(--chrome); color: var(--accent-ink); border-color: #6d7783; }
-[data-theme='iron'] .record-time { background: #3a414a; border-color: #4a535e; }
-[data-theme='iron'] .record-dot { background: var(--cherry-bright); box-shadow: 0 0 0 2px #22262c; }
-[data-theme='iron'] .record-stop { background: var(--cherry-deep); border-color: #4a535e; color: #fff0f1; }
-[data-theme='iron'] .attach-progress { border-color: #4a535e; }
-[data-theme='iron'] .attach-bar { background: var(--chrome); }
-[data-theme='iron'] .messages-layout:not(.split) .chat-panel .frame { position: relative; }
-[data-theme='iron'] .messages-layout:not(.split) .chat-panel .frame::before {
-  content: ''; position: absolute; inset-inline: 12%; top: 0; height: 2px;
-  pointer-events: none; opacity: .6;
-  background: repeating-linear-gradient(90deg, var(--accent) 0 5px, transparent 5px 10px);
-}
-[data-theme='iron'] .whatsnew-list .pixel-icon { color: var(--cherry-bright); }
-
 /* ---------- small screens ---------------------------------------------- */
 
 @media (max-width: 720px) {
@@ -4183,7 +4308,7 @@ body.chat-open .messages-layout .bubbles {
 [data-theme='mono-dark'] { --link: var(--accent); --link-on-accent: var(--blue); }
 [data-theme='amber'] { --link: var(--accent); --link-on-accent: #073b57; }
 [data-theme='christmas'] { --link: var(--yellow); --link-on-accent: var(--yellow); }
-[data-theme='iron'] { --link: var(--accent); --link-on-accent: var(--cherry); }
+[data-theme='iron'] { --link: #173a5e; --link-on-accent: #173a5e; }
 [data-theme='persian'] { --link: var(--accent); --link-on-accent: var(--glow); }
 [data-theme='pride-white'] { --link: #1e5fb0; --link-on-accent: #bcd6ff; }
 [data-theme='pride-black'] { --link: #8ec5ff; --link-on-accent: #0a3a6b; }
@@ -4291,10 +4416,6 @@ body.chat-open .messages-layout .bubbles {
 
 .bubble-row.mine .mention,
 .bubble-row.mine .rich-link { text-decoration: underline; text-underline-offset: 2px; }
-
-/* Iron "sent" bubbles sit on a light chrome gradient; use the deep cherry so
-   links clear AA across every chrome band. */
-[data-theme='iron'] { --link-on-accent: var(--cherry-deep); }
 
 /* ==========================================================================
    Profile Posts: square link previews, reversible hide, Home pin (6.8.2)
@@ -6329,9 +6450,8 @@ body.chat-open .messages-layout .bubbles {
   .grid-music-artist { font-size: .6rem; }
 }
 
-/* Blue-cut and iron print themes get a dashed carved rule for the panel. */
+/* Blue-cut and Persian print themes get a dashed carved rule for the panel. */
 [data-theme='bluecut'] .dna-body,
-[data-theme='iron'] .dna-body,
 [data-theme='persian'] .dna-body { border-style: dashed; }
 
 /* ---------- Version 10: shared rhythm, readable content and controls ------ */
