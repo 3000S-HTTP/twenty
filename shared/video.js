@@ -551,6 +551,223 @@ export function inspectPostVideo(input, meta = {}, options = {}) {
   return fail('CONTAINER');
 }
 
+function concatBytes(parts) {
+  let total = 0;
+  for (const part of parts) total += part ? part.byteLength : 0;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    if (!part || !part.byteLength) continue;
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+function encodeEbmlSize(value) {
+  let length = 1;
+  while (length <= 8 && value >= 2 ** (7 * length) - 1) length += 1;
+  if (length > 8) throw new RangeError('EBML size too large');
+  const out = new Uint8Array(length);
+  let remaining = value;
+  for (let i = length - 1; i >= 0; i -= 1) {
+    out[i] = remaining % 256;
+    remaining = Math.floor(remaining / 256);
+  }
+  out[0] |= 1 << (8 - length);
+  return out;
+}
+
+async function readSourceBytes(source, start, length) {
+  if (start >= source.size || length <= 0) return new Uint8Array(0);
+  const want = Math.min(length, source.size - start);
+  const value = await source.read(start, want);
+  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return new Uint8Array(0);
+}
+
+/* Range-based ISO-BMFF inspection: walk only top-level box headers (and skip
+ * mdat without reading it), then read just ftyp and moov (which may sit at
+ * EOF) into a compact buffer and reuse the strict box/track parser. */
+async function inspectIsoBmffRanges(source) {
+  const size = source.size;
+  let pos = 0;
+  let first = null;
+  let ftypBytes = null;
+  let moovBytes = null;
+  let guard = 0;
+  while (pos < size) {
+    if (guard++ >= 100000) return fail('INVALID');
+    const header = await readSourceBytes(source, pos, 16);
+    if (header.byteLength < 8) return fail('INVALID');
+    const view = viewOf(header);
+    let boxSize = u32(view, 0);
+    const type = ascii(header, 4, 4);
+    let headerLen = 8;
+    if (boxSize === 1) {
+      if (header.byteLength < 16) return fail('INVALID');
+      boxSize = u64(view, 8);
+      headerLen = 16;
+    } else if (boxSize === 0) {
+      boxSize = size - pos;
+    }
+    if (!Number.isFinite(boxSize) || boxSize < headerLen || pos + boxSize > size) return fail('INVALID');
+    if (!first) first = { type, size: boxSize };
+    if (type === 'ftyp' && !ftypBytes) {
+      if (boxSize > 256 * 1024) return fail('INVALID');
+      ftypBytes = await readSourceBytes(source, pos, boxSize);
+    } else if (type === 'moov' && !moovBytes) {
+      if (boxSize > 16 * 1024 * 1024) return fail('INVALID');
+      moovBytes = await readSourceBytes(source, pos, boxSize);
+    }
+    pos += boxSize;
+  }
+  if (pos < size) return fail('INVALID');
+  if (!moovBytes) return fail('INVALID');
+  let compact;
+  if (ftypBytes) {
+    compact = concatBytes([ftypBytes, moovBytes]);
+  } else {
+    // Classic QuickTime may start with mdat/wide before moov. A tiny free box
+    // keeps the same "non-MP4 => QuickTime" decision without reading mdat.
+    if (!first || !['wide', 'free', 'skip', 'mdat', 'moov', 'pnot'].includes(first.type)) return fail('CONTAINER');
+    const freeBox = new Uint8Array([0, 0, 0, 8, 0x66, 0x72, 0x65, 0x65]);
+    compact = concatBytes([freeBox, moovBytes]);
+  }
+  return inspectIsoBmff(compact, viewOf(compact));
+}
+
+async function readEbmlHeaderAt(source, pos, parentEnd) {
+  const avail = Math.min(12, parentEnd - pos);
+  if (avail < 2) return null;
+  const header = await readSourceBytes(source, pos, avail);
+  if (header.byteLength < 2) return null;
+  const id = readElementId(header, 0, header.byteLength);
+  if (!id) return null;
+  const size = readElementSize(header, id.next, header.byteLength);
+  if (!size) return null;
+  const totalHeader = size.next;
+  const dataStart = pos + totalHeader;
+  const dataEnd = size.unknown ? parentEnd : dataStart + size.value;
+  if (dataEnd > parentEnd || dataEnd < dataStart) return null;
+  return {
+    id: id.value, dataStart, dataEnd, unknown: size.unknown,
+    pos, totalSize: dataEnd - pos,
+  };
+}
+
+/* Range-based WebM inspection: skip Clusters and read only the EBML header,
+ * Info and Tracks elements, then let the strict WebM parser validate them. */
+async function inspectWebmRanges(source) {
+  const size = source.size;
+  let pos = 0;
+  let guard = 0;
+  let headerEl = null;
+  let segmentEl = null;
+  while (pos < size && guard++ < 64) {
+    const el = await readEbmlHeaderAt(source, pos, size);
+    if (!el) return fail('INVALID');
+    if (el.id === 0x1a45dfa3 && !headerEl) headerEl = el;
+    else if (el.id === 0x18538067 && !segmentEl) segmentEl = el;
+    if (el.unknown) break;
+    pos = el.dataEnd;
+    if (segmentEl) break;
+  }
+  if (!headerEl || headerEl.unknown || headerEl.totalSize > 1024 * 1024) return fail('INVALID');
+  if (!segmentEl) return fail('INVALID');
+  const ebmlHeaderBytes = await readSourceBytes(source, headerEl.pos, headerEl.totalSize);
+
+  const segEnd = segmentEl.dataEnd;
+  let p = segmentEl.dataStart;
+  let infoBytes = null;
+  let tracksBytes = null;
+  let innerGuard = 0;
+  while (p < segEnd && innerGuard++ < 20000) {
+    const el = await readEbmlHeaderAt(source, p, segEnd);
+    if (!el) return fail('INVALID');
+    if (el.id === 0x1549a966 && !infoBytes) {
+      if (el.unknown || el.totalSize > 1024 * 1024) return fail('INVALID');
+      infoBytes = await readSourceBytes(source, p, el.totalSize);
+      p = el.dataEnd;
+    } else if (el.id === 0x1654ae6b && !tracksBytes) {
+      if (el.unknown || el.totalSize > 4 * 1024 * 1024) return fail('INVALID');
+      tracksBytes = await readSourceBytes(source, p, el.totalSize);
+      p = el.dataEnd;
+    } else if (el.unknown) {
+      // Unknown-sized Clusters run to the next segment-level element; once
+      // Tracks is found no further metadata is needed for validation.
+      if (el.id === 0x1f43b675 && tracksBytes) break;
+      return fail('INVALID');
+    } else {
+      // Clusters and other payloads are skipped by size, never read.
+      if (el.id === 0x1f43b675 && tracksBytes && !infoBytes) break;
+      p = el.dataEnd;
+    }
+    if (tracksBytes && infoBytes) break;
+  }
+  if (!tracksBytes) return fail('INVALID');
+
+  const children = concatBytes([tracksBytes, infoBytes]);
+  const segmentHeader = concatBytes([
+    new Uint8Array([0x18, 0x53, 0x80, 0x67]),
+    encodeEbmlSize(children.byteLength),
+  ]);
+  const compact = concatBytes([ebmlHeaderBytes, segmentHeader, children]);
+  return inspectWebm(compact, viewOf(compact));
+}
+
+/**
+ * Inspect a video whose bytes are stored out of process (e.g. chunked
+ * Station upload parts), reading only the header and index ranges via
+ * `readRange(start, length)`; never the whole file in memory.
+ *
+ * @param {(start: number, length: number) => Promise<Uint8Array>} readRange
+ * @param {number} size total file size in bytes
+ * @param {{maxBytes?: number, tooLargeMessage?: string}} [options]
+ */
+export async function inspectPostVideoRanges(readRange, size, options = {}) {
+  const total = Number(size);
+  const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0
+    ? options.maxBytes
+    : MAX_POST_VIDEO_BYTES;
+  if (!Number.isFinite(total) || total <= 0) return fail('EMPTY');
+  if (total > maxBytes) {
+    const mb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+    const message = options.tooLargeMessage
+      || (maxBytes === MAX_POST_VIDEO_BYTES
+        ? MESSAGES.TOO_LARGE
+        : `That video is too large. Please choose a file under ${mb} MB.`);
+    return fail('TOO_LARGE', { message });
+  }
+  const source = {
+    size: total,
+    async read(start, length) {
+      const startAt = Math.max(0, Math.floor(Number(start) || 0));
+      const want = Math.max(0, Math.floor(Number(length) || 0));
+      if (want === 0 || startAt >= total) return new Uint8Array(0);
+      const value = await readRange(startAt, Math.min(want, total - startAt));
+      if (value instanceof Uint8Array) return value;
+      if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      if (value instanceof ArrayBuffer) return new Uint8Array(value);
+      return new Uint8Array(0);
+    },
+  };
+  const head = await readSourceBytes(source, 0, Math.min(16, total));
+  if (head.byteLength >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+    return inspectWebmRanges(source);
+  }
+  if (head.byteLength >= 8) {
+    const firstType = ascii(head, 4, 4);
+    if (firstType === 'ftyp') return inspectIsoBmffRanges(source);
+    if (['wide', 'free', 'skip', 'mdat', 'moov', 'pnot'].includes(firstType)) {
+      return inspectIsoBmffRanges(source);
+    }
+  }
+  return fail('CONTAINER');
+}
+
 /** Backend convenience: inspect and also fold in the browser's duration/dimensions
  *  when the container does not carry them (MediaRecorder WebM often omits Duration). */
 export function resolvePostVideoMeta(info, client = {}) {

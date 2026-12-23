@@ -10,12 +10,16 @@
 import { buildZip, collectExport } from '../../shared/export.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../../shared/postdna.js';
-import { inspectPostVideo, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
+import { inspectPostVideo, inspectPostVideoRanges, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
 import {
   stationPosition, stationTotalDuration, parseStationItemRef, stationItemKey,
   MAX_STATION_VIDEO_BYTES, MAX_STATION_AUDIO_BYTES, MAX_STATION_MEDIA_BYTES, MAX_STATION_UPLOAD_BYTES,
   STATION_FULL_MESSAGE, STATION_VIDEO_TOO_LARGE_MESSAGE, UPLOAD_TOO_LARGE_MESSAGE, UPLOAD_STORAGE_FAILED_MESSAGE,
-  STATION_ERROR_CODES,
+  STATION_ERROR_CODES, STATION_UPLOAD_PART_BYTES, STATION_UPLOAD_SESSION_TTL_MS, MAX_STATION_COMPLETE_BYTES,
+  MAX_STATION_POSTER_BYTES, STATION_UPLOAD_INVALID_MESSAGE, STATION_UPLOAD_PART_INVALID_MESSAGE,
+  STATION_UPLOAD_PART_TOO_LARGE_MESSAGE, STATION_UPLOAD_INCOMPLETE_MESSAGE, STATION_UPLOAD_SIZE_MISMATCH_MESSAGE,
+  STATION_UPLOAD_EXPIRED_MESSAGE, validateStationUploadDeclaration, stationUploadDeclarationError,
+  stationUploadPartCount, stationUploadExpectedPartLength, decodeStationPoster,
 } from '../../shared/station.js';
 import {
   ONLINE_WINDOW_MS,
@@ -120,6 +124,7 @@ const RESTRICTED_HANDLERS = new Set([
   'pinMessage', 'unpinMessage', 'setTyping', 'markRead', 'createReport', 'saveMessage',
   'createFavorite', 'updateFavorite', 'setFavoriteItemCover', 'setFavoriteCover',
   'votePoll', 'closePoll', 'updateCreatorStation', 'uploadStationMedia', 'deleteStationMedia',
+  'uploadStationInit', 'uploadStationPart', 'uploadStationComplete', 'uploadStationCancel',
 ]);
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEVICE_TTL = 365 * 24 * 60 * 60 * 1000; // one year
@@ -354,10 +359,62 @@ function addCookie(response, value) {
   return response;
 }
 
-async function readJson(request) {
+/** Read a request body with a hard byte ceiling. Oversized payloads reject with
+ *  a 413 HttpError (and never buffer more than the limit). */
+async function readRequestBytes(request, limit = 1024 * 1024, options = {}) {
+  const declared = Number(request.headers.get('content-length'));
+  const tooLarge = (size) => {
+    const error = new HttpError(
+      413,
+      options.message || 'That request is too large.',
+      options.code,
+    );
+    error.size = size;
+    return error;
+  };
+  if (Number.isFinite(declared) && declared > limit) throw tooLarge(declared);
+  if (!request.body) {
+    if (typeof request.arrayBuffer !== 'function') return new Uint8Array(0);
+    const buffer = await request.arrayBuffer();
+    if (buffer.byteLength > limit) throw tooLarge(buffer.byteLength);
+    return new Uint8Array(buffer);
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
   try {
-    const data = await request.json();
-    return data && typeof data === 'object' ? data : {};
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      total += value.byteLength;
+      if (total > limit) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        throw tooLarge(total);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+  if (!chunks.length) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function readJson(request, limit = 1024 * 1024, options = {}) {
+  const bytes = await readRequestBytes(request, limit, options);
+  if (!bytes.byteLength) return {};
+  try {
+    const text = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
     throw new HttpError(400, 'Invalid request body.');
   }
@@ -3657,6 +3714,12 @@ async function collectUserUploadKeys(env, userId) {
     // Table may not exist until the additive migration runs; nothing to collect.
   }
   try {
+    const sessionRows = await env.DB.prepare('SELECT storage_key FROM station_upload_sessions WHERE user_id = ?').bind(userId).all();
+    for (const row of sessionRows.results || []) add(row.storage_key);
+  } catch {
+    // Table may not exist until the additive migration runs; nothing to collect.
+  }
+  try {
     const covers = await env.DB.prepare('SELECT image_key FROM favorite_category_covers WHERE user_id = ?').bind(userId).all();
     for (const row of covers.results || []) add(row.image_key);
   } catch {
@@ -3814,11 +3877,12 @@ async function removeUserAccount(env, user) {
   const stationDeletes = [
     env.DB.prepare('DELETE FROM station_playlist WHERE user_id = ?').bind(user.id),
     env.DB.prepare('DELETE FROM station_media WHERE user_id = ?').bind(user.id),
+    env.DB.prepare('DELETE FROM station_upload_sessions WHERE user_id = ?').bind(user.id),
   ];
   try {
     await env.DB.batch([...beforeUsers, ...stationDeletes, usersDelete]);
   } catch (error) {
-    if (!/no such table:\s*station_(playlist|media)/i.test(String(error && error.message))) throw error;
+    if (!/no such table:\s*station_(playlist|media|upload_sessions)/i.test(String(error && error.message))) throw error;
     await env.DB.batch(statements);
   }
 
@@ -8117,6 +8181,15 @@ async function uploadReferenced(env, key) {
       // cannot be holding a reference.
     }
   }
+  // An in-progress resumable Station upload still owns its pending parts.
+  try {
+    const pending = await env.DB.prepare(
+      "SELECT 1 AS x FROM station_upload_sessions WHERE storage_key = ? AND status = 'uploading' LIMIT 1",
+    ).bind(key).first();
+    if (pending) return true;
+  } catch {
+    /* session table not migrated yet */
+  }
   return false;
 }
 
@@ -8154,6 +8227,7 @@ async function filterUnreferencedUploads(env, keys) {
       `SELECT media_key AS k FROM station_media WHERE media_key IN (${marks})`,
       `SELECT image_key AS k FROM station_media WHERE image_key IN (${marks})`,
       `SELECT avatar AS k FROM users WHERE avatar IN (${marks})`,
+      `SELECT storage_key AS k FROM station_upload_sessions WHERE status = 'uploading' AND storage_key IN (${marks})`,
     ];
     for (const sql of queries) {
       let result;
@@ -8485,14 +8559,27 @@ function stationItemsFromRows(rows, ownerId, forViewer) {
 }
 
 async function stationUsedBytes(env, userId) {
+  let used = 0;
   try {
     const row = await env.DB.prepare(
       'SELECT COALESCE(SUM(media_size + image_size), 0) AS used FROM station_media WHERE user_id = ?',
     ).bind(userId).first();
-    return Number(row && row.used) || 0;
+    used += Number(row && row.used) || 0;
   } catch {
-    return 0;
+    /* table may not exist before the additive migration */
   }
+  // Active resumable uploads reserve their declared size so concurrent uploads
+  // cannot overrun the Station quota. Expired sessions are purged lazily.
+  try {
+    const reserved = await env.DB.prepare(
+      `SELECT COALESCE(SUM(size), 0) AS reserved FROM station_upload_sessions
+        WHERE user_id = ? AND status = 'uploading' AND expires_at > ?`,
+    ).bind(userId, Date.now()).first();
+    used += Number(reserved && reserved.reserved) || 0;
+  } catch {
+    /* table may not exist before the additive migration */
+  }
+  return used;
 }
 
 async function creatorStationMediaRows(env, userId) {
@@ -9010,6 +9097,464 @@ async function uploadStationMedia(request, env, { user }) {
   }
 }
 
+/* ---- Resumable Station uploads (chunked) ---------------------------- */
+
+/** D1 may hand a BLOB back as an ArrayBuffer, typed array or number array. */
+function d1Bytes(value) {
+  if (value == null) return null;
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  return null;
+}
+
+/** Remove expired resumable upload sessions for one user and their pending
+ *  parts. Completed sessions hold no parts, so only the session row goes. */
+async function purgeExpiredStationUploads(env, userId, stamp = Date.now(), exceptId = '') {
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM upload_parts WHERE key IN (
+           SELECT storage_key FROM station_upload_sessions
+            WHERE user_id = ? AND status = 'uploading' AND expires_at <= ? AND id <> ?)`,
+      ).bind(userId, stamp, exceptId),
+      env.DB.prepare('DELETE FROM station_upload_sessions WHERE user_id = ? AND expires_at <= ? AND id <> ?')
+        .bind(userId, stamp, exceptId),
+    ]);
+  } catch {
+    /* table may not exist before the additive migration */
+  }
+}
+
+async function loadStationUploadSession(env, user, uploadId) {
+  const id = String(uploadId || '');
+  if (!/^[a-f0-9]{8,64}$/.test(id)) throw new HttpError(404, 'That upload was not found.');
+  let row = null;
+  try {
+    row = await env.DB.prepare('SELECT * FROM station_upload_sessions WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+  } catch {
+    throw new HttpError(404, 'That upload was not found.');
+  }
+  if (!row) throw new HttpError(404, 'That upload was not found.');
+  return row;
+}
+
+async function expireStationUploadSession(env, session) {
+  try {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM upload_parts WHERE key = ?').bind(session.storage_key),
+      env.DB.prepare('DELETE FROM station_upload_sessions WHERE id = ? AND user_id = ?').bind(session.id, session.user_id),
+    ]);
+  } catch {
+    /* best effort */
+  }
+}
+
+async function assertStationUploadActive(env, session, stamp = Date.now()) {
+  if (Number(session.expires_at) <= stamp) {
+    const wasUploading = session.status === 'uploading';
+    await expireStationUploadSession(env, session);
+    if (wasUploading) throw new HttpError(410, STATION_UPLOAD_EXPIRED_MESSAGE, STATION_ERROR_CODES.UPLOAD_EXPIRED);
+    throw new HttpError(404, 'That upload was not found.');
+  }
+  return session;
+}
+
+/** One query: part indexes and byte lengths stored for a pending session. */
+async function stationPartRows(env, session) {
+  const result = await env.DB.prepare('SELECT part, length(bytes) AS len FROM upload_parts WHERE key = ? ORDER BY part')
+    .bind(session.storage_key)
+    .all();
+  return (result.results || []).map((row) => ({ part: Number(row.part), len: Number(row.len) }));
+}
+
+function stationPartStatusFromRows(session, rows) {
+  const partCount = Number(session.part_count) || 0;
+  const size = Number(session.size) || 0;
+  const partSize = Number(session.part_size) || STATION_UPLOAD_PART_BYTES;
+  const receivedSet = new Set();
+  for (const row of rows) {
+    if (!Number.isInteger(row.part) || row.part < 0 || row.part >= partCount) continue;
+    if (row.len === stationUploadExpectedPartLength(size, row.part, partSize)) receivedSet.add(row.part);
+  }
+  const received = [];
+  const missing = [];
+  for (let p = 0; p < partCount; p += 1) {
+    if (receivedSet.has(p)) received.push(p);
+    else missing.push(p);
+  }
+  return { received, missing, complete: partCount > 0 && missing.length === 0 };
+}
+
+function stationUploadSessionView(session, parts) {
+  const view = {
+    uploadId: session.id,
+    kind: session.kind,
+    filename: session.filename,
+    size: Number(session.size) || 0,
+    partSize: Number(session.part_size) || STATION_UPLOAD_PART_BYTES,
+    partCount: Number(session.part_count) || 0,
+    status: session.status,
+    received: parts.received,
+    missing: parts.missing,
+    expiresAt: Number(session.expires_at) || 0,
+  };
+  if (session.status === 'complete' && session.media_id) view.mediaId = Number(session.media_id);
+  return view;
+}
+
+/** Byte-range reader over pending parts in D1, caching only the parts a
+ *  header/index walk touches (never joining or loading the whole file). */
+function stationSessionRangeReader(env, session) {
+  const storageKey = session.storage_key;
+  const size = Number(session.size) || 0;
+  const partSize = Number(session.part_size) || STATION_UPLOAD_PART_BYTES;
+  const cache = new Map();
+  return async (start, length) => {
+    const begin = Math.max(0, Math.floor(Number(start) || 0));
+    const want = Math.max(0, Math.floor(Number(length) || 0));
+    if (want === 0 || begin >= size) return new Uint8Array(0);
+    const end = Math.min(size, begin + want) - 1;
+    const first = Math.floor(begin / partSize);
+    const last = Math.floor(end / partSize);
+    const wanted = [];
+    for (let p = first; p <= last; p += 1) if (!cache.has(p)) wanted.push(p);
+    if (wanted.length) {
+      const marks = wanted.map(() => '?').join(',');
+      const rows = await env.DB.prepare(
+        `SELECT part, bytes FROM upload_parts WHERE key = ? AND part IN (${marks})`,
+      ).bind(storageKey, ...wanted).all();
+      for (const row of resultRows(rows)) {
+        const bytes = d1Bytes(row.bytes);
+        if (bytes) cache.set(Number(row.part), bytes);
+      }
+      for (const p of wanted) if (!cache.has(p)) cache.set(p, null);
+    }
+    const out = new Uint8Array(end - begin + 1);
+    let cursor = 0;
+    for (let p = first; p <= last; p += 1) {
+      const chunk = cache.get(p);
+      if (!chunk) continue;
+      const partStart = p * partSize;
+      const sliceStart = Math.max(0, begin - partStart);
+      const sliceEnd = Math.min(chunk.byteLength, end - partStart + 1);
+      if (sliceEnd <= sliceStart) continue;
+      const piece = chunk.subarray(sliceStart, sliceEnd);
+      out.set(piece, cursor);
+      cursor += piece.byteLength;
+    }
+    return cursor === out.byteLength ? out : out.subarray(0, cursor);
+  };
+}
+
+function resultRows(result) {
+  return (result && result.results) || [];
+}
+
+async function uploadStationInit(request, env, { user }) {
+  requireCreator(user, 'Only the creator can add Station media.');
+  let stage = 'request';
+  try {
+    const body = await readJson(request, 64 * 1024, {
+      code: STATION_ERROR_CODES.UPLOAD_TOO_LARGE,
+      message: UPLOAD_TOO_LARGE_MESSAGE,
+    });
+    const declaration = validateStationUploadDeclaration(body);
+    const rejection = stationUploadDeclarationError(declaration);
+    if (rejection) throw new HttpError(rejection.status, rejection.message, rejection.code);
+    const stamp = Date.now();
+    await purgeExpiredStationUploads(env, user.id, stamp);
+    if ((await stationUsedBytes(env, user.id)) + declaration.size > MAX_STATION_MEDIA_BYTES) {
+      throw new HttpError(413, STATION_FULL_MESSAGE, STATION_ERROR_CODES.STATION_STORAGE_FULL);
+    }
+    stage = 'store_session';
+    const id = randomToken(16);
+    const storageKey = `stationtmp_${randomToken(12)}`;
+    const partSize = STATION_UPLOAD_PART_BYTES;
+    const partCount = stationUploadPartCount(declaration.size, partSize);
+    const expiresAt = stamp + STATION_UPLOAD_SESSION_TTL_MS;
+    try {
+      await env.DB.prepare(
+        `INSERT INTO station_upload_sessions
+           (id, user_id, kind, filename, mime, size, part_size, part_count, storage_key, status, created_at, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?)`,
+      ).bind(id, user.id, declaration.kind, declaration.filename, declaration.mime, declaration.size,
+        partSize, partCount, storageKey, stamp, stamp, expiresAt).run();
+    } catch (error) {
+      console.error('[station-upload]', { stage, code: STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED, error: error && error.name });
+      throw new HttpError(500, UPLOAD_STORAGE_FAILED_MESSAGE, STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED);
+    }
+    return json(201, {
+      uploadId: id,
+      kind: declaration.kind,
+      filename: declaration.filename,
+      size: declaration.size,
+      partSize,
+      partCount,
+      status: 'uploading',
+      received: [],
+      missing: Array.from({ length: partCount }, (_, index) => index),
+      expiresAt,
+    });
+  } catch (error) {
+    logStationUploadFailure(stage, error, 0);
+    throw error;
+  }
+}
+
+async function uploadStationStatus(_request, env, { user, params }) {
+  requireCreator(user, 'Only the creator can manage Station media.');
+  const stamp = Date.now();
+  const session = await loadStationUploadSession(env, user, params.uploadId);
+  await purgeExpiredStationUploads(env, user.id, stamp, session.id);
+  await assertStationUploadActive(env, session, stamp);
+  const parts = stationPartStatusFromRows(session, await stationPartRows(env, session));
+  return json(200, stationUploadSessionView(session, parts));
+}
+
+async function uploadStationPart(request, env, { user, params }) {
+  requireCreator(user, 'Only the creator can add Station media.');
+  let stage = 'session';
+  try {
+    const stamp = Date.now();
+    const session = await loadStationUploadSession(env, user, params.uploadId);
+    await purgeExpiredStationUploads(env, user.id, stamp, session.id);
+    await assertStationUploadActive(env, session, stamp);
+    const partCount = Number(session.part_count) || 0;
+    const partSize = Number(session.part_size) || STATION_UPLOAD_PART_BYTES;
+    const rawPart = String(params.part ?? '');
+    const part = /^\d+$/.test(rawPart) ? Number(rawPart) : -1;
+    const invalidPart = () => new HttpError(400, STATION_UPLOAD_PART_INVALID_MESSAGE, STATION_ERROR_CODES.UPLOAD_PART_INVALID);
+    if (session.status !== 'uploading') throw invalidPart();
+    if (!Number.isInteger(part) || part < 0 || part >= partCount) throw invalidPart();
+    stage = 'read_part';
+    const body = await readRequestBytes(request, STATION_UPLOAD_PART_BYTES, {
+      code: STATION_ERROR_CODES.UPLOAD_PART_TOO_LARGE,
+      message: STATION_UPLOAD_PART_TOO_LARGE_MESSAGE,
+    });
+    if (!body.byteLength) throw invalidPart();
+    const expected = stationUploadExpectedPartLength(Number(session.size), part, partSize);
+    if (body.byteLength !== expected) {
+      if (part === partCount - 1) {
+        throw new HttpError(400, STATION_UPLOAD_SIZE_MISMATCH_MESSAGE, STATION_ERROR_CODES.UPLOAD_SIZE_MISMATCH);
+      }
+      throw invalidPart();
+    }
+    stage = 'store_part';
+    try {
+      await env.DB.prepare(
+        `INSERT INTO upload_parts (key, part, bytes) VALUES (?, ?, ?)
+         ON CONFLICT(key, part) DO UPDATE SET bytes = excluded.bytes`,
+      ).bind(session.storage_key, part, body).run();
+    } catch (error) {
+      console.error('[station-upload]', { stage, code: STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED, error: error && error.name });
+      throw new HttpError(500, UPLOAD_STORAGE_FAILED_MESSAGE, STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED);
+    }
+    return json(200, { uploadId: session.id, part, size: body.byteLength, partCount });
+  } catch (error) {
+    logStationUploadFailure(stage, error, 0);
+    throw error;
+  }
+}
+
+async function uploadStationComplete(request, env, { user, params }) {
+  requireCreator(user, 'Only the creator can add Station media.');
+  let stage = 'request';
+  try {
+    const body = await readJson(request, MAX_STATION_COMPLETE_BYTES, {
+      code: STATION_ERROR_CODES.UPLOAD_TOO_LARGE,
+      message: UPLOAD_TOO_LARGE_MESSAGE,
+    });
+    const stamp = Date.now();
+    const session = await loadStationUploadSession(env, user, params.uploadId);
+    await purgeExpiredStationUploads(env, user.id, stamp, session.id);
+    await assertStationUploadActive(env, session, stamp);
+    if (session.status === 'complete') {
+      const existing = session.media_id
+        ? await env.DB.prepare('SELECT * FROM station_media WHERE id = ? AND user_id = ?')
+            .bind(Number(session.media_id), user.id).first()
+        : null;
+      if (existing) return json(200, { media: stationMediaView(existing), station: await creatorStationPayload(env, user) });
+      throw new HttpError(404, 'That Station media is gone.');
+    }
+    const rows = await stationPartRows(env, session);
+    const parts = stationPartStatusFromRows(session, rows);
+    if (!parts.complete) {
+      throw new HttpError(409, STATION_UPLOAD_INCOMPLETE_MESSAGE, STATION_ERROR_CODES.UPLOAD_INCOMPLETE);
+    }
+    const kind = session.kind === 'audio' ? 'audio' : 'video';
+    const size = Number(session.size) || 0;
+    const partCount = Number(session.part_count) || 0;
+    const title = clampText(body.title, 80);
+    const artist = clampText(body.artist, 60);
+    let mime = '';
+    let mediaExt = '';
+    let audioExt = '';
+    let duration = 0;
+    let width = null;
+    let height = null;
+    const readRange = stationSessionRangeReader(env, session);
+    if (kind === 'video') {
+      stage = 'validate_video';
+      const info = await inspectPostVideoRanges(readRange, size, {
+        maxBytes: MAX_STATION_VIDEO_BYTES,
+        tooLargeMessage: STATION_VIDEO_TOO_LARGE_MESSAGE,
+      });
+      if (!info.ok) {
+        throw new HttpError(
+          info.code === 'TOO_LARGE' ? 413 : 400,
+          info.message,
+          info.code === 'TOO_LARGE' ? STATION_ERROR_CODES.VIDEO_TOO_LARGE : STATION_ERROR_CODES.UNSUPPORTED_VIDEO,
+        );
+      }
+      const meta = resolvePostVideoMeta(info, { duration: body.duration, width: body.width, height: body.height });
+      duration = meta.duration || 0;
+      width = meta.width || null;
+      height = meta.height || null;
+      mime = info.mime;
+      mediaExt = info.ext;
+    } else {
+      stage = 'validate_audio';
+      if (!title) throw new HttpError(400, 'Give your track a name.');
+      const head = await readRange(0, Math.min(16, size));
+      audioExt = detectAudio(head);
+      if (!audioExt) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
+      const seconds = Number(body.duration);
+      duration = Number.isFinite(seconds) && seconds > 0 && seconds <= 86400 ? Math.round(seconds * 1000) / 1000 : 0;
+      mime = MIME_BY_AUDIO_EXT[audioExt] || 'audio/mpeg';
+    }
+    stage = 'validate_poster';
+    const decodedPoster = decodeStationPoster(body.poster !== undefined ? body.poster : body.cover, MAX_STATION_POSTER_BYTES);
+    let posterBytes = null;
+    let posterExt = '';
+    let posterMime = '';
+    if (!decodedPoster.empty) {
+      if (decodedPoster.error === 'too_large') throw new HttpError(413, 'That image is too large.');
+      if (decodedPoster.error) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+      posterExt = detectImage(decodedPoster.bytes);
+      if (!posterExt) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+      posterBytes = decodedPoster.bytes;
+      posterMime = MIME_BY_EXT[posterExt];
+    }
+    stage = 'quota';
+    const posterLength = posterBytes ? posterBytes.byteLength : 0;
+    // The session's own reservation is already counted in stationUsedBytes;
+    // only the poster adds space beyond what this completion reserves.
+    if ((await stationUsedBytes(env, user.id)) + posterLength > MAX_STATION_MEDIA_BYTES) {
+      throw new HttpError(413, STATION_FULL_MESSAGE, STATION_ERROR_CODES.STATION_STORAGE_FULL);
+    }
+    const finalStamp = Date.now();
+    const token = randomToken(8);
+    const mediaKey = kind === 'video'
+      ? `stationvideo_${token}.${mediaExt}`
+      : `stationaudio_${token}.${audioExt}`;
+    const posterKey = posterBytes
+      ? `${kind === 'audio' ? 'stationcover' : 'stationposter'}_${token}.${posterExt}`
+      : null;
+    const addToPlaylist = !(body.addToPlaylist === false || String(body.addToPlaylist ?? 'true') === 'false');
+    stage = 'db_insert';
+    // Every statement is guarded by the session still being in 'uploading', so
+    // a concurrent or repeated completion is a no-op and returns the existing
+    // media instead of creating a second row or orphaned upload key.
+    const statements = [
+      env.DB.prepare(
+        `UPDATE upload_parts SET key = ?
+          WHERE key = ?
+            AND EXISTS (SELECT 1 FROM station_upload_sessions WHERE id = ? AND status = 'uploading')`,
+      ).bind(mediaKey, session.storage_key, session.id),
+      env.DB.prepare(
+        `INSERT INTO uploads (key, type, size, created_at, bytes)
+         SELECT ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM station_upload_sessions WHERE id = ? AND status = 'uploading')`,
+      ).bind(mediaKey, mime, size, finalStamp, new Uint8Array(0), session.id),
+    ];
+    if (posterKey) {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO uploads (key, type, size, created_at, bytes)
+           SELECT ?, ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM station_upload_sessions WHERE id = ? AND status = 'uploading')`,
+        ).bind(posterKey, posterMime, posterLength, finalStamp, posterBytes, session.id),
+      );
+    }
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO station_media
+           (user_id, kind, media_key, media_mime, media_size, duration, width, height,
+            image_key, image_size, title, artist, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM station_upload_sessions WHERE id = ? AND status = 'uploading')`,
+      ).bind(user.id, kind, mediaKey, mime, size, duration, width, height,
+        posterKey, posterLength, title, artist, finalStamp, session.id),
+    );
+    if (addToPlaylist) {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+           SELECT ?, ?, 'media', NULL,
+                  (SELECT id FROM station_media WHERE media_key = ? AND user_id = ?),
+                  (SELECT COALESCE(MAX(position), -1) + 1 FROM station_playlist WHERE user_id = ?),
+                  ?
+            WHERE EXISTS (SELECT 1 FROM station_upload_sessions WHERE id = ? AND status = 'uploading')`,
+        ).bind(user.id, kind, mediaKey, user.id, user.id, finalStamp, session.id),
+      );
+    }
+    statements.push(
+      env.DB.prepare(
+        `UPDATE station_upload_sessions
+            SET status = 'complete',
+                media_id = (SELECT id FROM station_media WHERE media_key = ? AND user_id = ?),
+                updated_at = ?
+          WHERE id = ? AND user_id = ? AND status = 'uploading'`,
+      ).bind(mediaKey, user.id, finalStamp, session.id, user.id),
+    );
+    try {
+      await env.DB.batch(statements);
+    } catch (error) {
+      console.error('[station-upload]', { stage, code: STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED, error: error && error.name });
+      throw new HttpError(500, UPLOAD_STORAGE_FAILED_MESSAGE, STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED);
+    }
+    const row = await env.DB.prepare('SELECT * FROM station_media WHERE media_key = ? AND user_id = ?')
+      .bind(mediaKey, user.id).first();
+    if (!row) {
+      // A simultaneous completion won the race and created the media row.
+      const fresh = await env.DB.prepare('SELECT * FROM station_upload_sessions WHERE id = ? AND user_id = ?')
+        .bind(session.id, user.id).first();
+      const existing = fresh && fresh.status === 'complete' && fresh.media_id
+        ? await env.DB.prepare('SELECT * FROM station_media WHERE id = ? AND user_id = ?')
+            .bind(Number(fresh.media_id), user.id).first()
+        : null;
+      if (existing) return json(200, { media: stationMediaView(existing), station: await creatorStationPayload(env, user) });
+      throw new HttpError(409, STATION_UPLOAD_INCOMPLETE_MESSAGE, STATION_ERROR_CODES.UPLOAD_INCOMPLETE);
+    }
+    return json(201, { media: stationMediaView(row), station: await creatorStationPayload(env, user) });
+  } catch (error) {
+    logStationUploadFailure(stage, error, 0);
+    throw error;
+  }
+}
+
+async function uploadStationCancel(_request, env, { user, params }) {
+  requireCreator(user, 'Only the creator can manage Station media.');
+  const session = await loadStationUploadSession(env, user, params.uploadId);
+  if (session.status === 'complete') {
+    // Completed uploads are real Station media; cancelling never deletes media.
+    return json(200, { ok: true, complete: true });
+  }
+  try {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM upload_parts WHERE key = ?').bind(session.storage_key),
+      env.DB.prepare("DELETE FROM station_upload_sessions WHERE id = ? AND user_id = ? AND status = 'uploading'")
+        .bind(session.id, user.id),
+    ]);
+  } catch (error) {
+    console.error('[station-upload]', { stage: 'cancel', code: STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED, error: error && error.name });
+    throw new HttpError(500, UPLOAD_STORAGE_FAILED_MESSAGE, STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED);
+  }
+  return json(200, { ok: true });
+}
+
 async function deleteStationMedia(_request, env, { user, params }) {
   requireCreator(user, 'Only the creator can manage Station media.');
   const id = toStringId(params.id);
@@ -9177,6 +9722,11 @@ const routes = [
   ['GET', /^\/api\/creator\/station$/, true, getCreatorStation],
   ['PUT', /^\/api\/creator\/station$/, true, updateCreatorStation],
   ['POST', /^\/api\/creator\/station\/media$/, true, uploadStationMedia],
+  ['POST', /^\/api\/creator\/station\/media\/upload\/init$/, true, uploadStationInit],
+  ['GET', /^\/api\/creator\/station\/media\/upload\/([a-f0-9]+)$/, true, uploadStationStatus],
+  ['PUT', /^\/api\/creator\/station\/media\/upload\/([a-f0-9]+)\/part\/(\d+)$/, true, uploadStationPart],
+  ['POST', /^\/api\/creator\/station\/media\/upload\/([a-f0-9]+)\/complete$/, true, uploadStationComplete],
+  ['DELETE', /^\/api\/creator\/station\/media\/upload\/([a-f0-9]+)$/, true, uploadStationCancel],
   ['DELETE', /^\/api\/creator\/station\/media\/(\d+)$/, true, deleteStationMedia],
   ['GET', /^\/api\/creator\/dashboard$/, true, creatorDashboard],
   ['GET', /^\/api\/creator\/content$/, true, creatorContent],
@@ -9191,6 +9741,10 @@ const PARAM_KEYS = {
   getProfile: ['username'],
   getIdCard: ['username'],
   deleteStationMedia: ['id'],
+  uploadStationStatus: ['uploadId'],
+  uploadStationPart: ['uploadId', 'part'],
+  uploadStationComplete: ['uploadId'],
+  uploadStationCancel: ['uploadId'],
   revokeSession: ['sessionId'],
   addFriend: ['username'],
   removeFriend: ['username'],

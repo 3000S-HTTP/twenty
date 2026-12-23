@@ -1111,6 +1111,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_station_playlist_media
 CREATE INDEX IF NOT EXISTS idx_station_playlist_order ON station_playlist(user_id, position);
 CREATE INDEX IF NOT EXISTS idx_station_playlist_post_ref ON station_playlist(post_id);
 CREATE INDEX IF NOT EXISTS idx_station_playlist_media_ref ON station_playlist(media_id);
+
+-- Version 10.0.0.2 additive table: resumable Station upload sessions. Parts
+-- live as files outside UPLOAD_DIR until complete promotes them atomically.
+CREATE TABLE IF NOT EXISTS station_upload_sessions (
+  id          TEXT PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('video', 'audio')),
+  filename    TEXT NOT NULL DEFAULT '',
+  mime        TEXT NOT NULL DEFAULT '',
+  size        INTEGER NOT NULL DEFAULT 0,
+  part_size   INTEGER NOT NULL DEFAULT 1048576,
+  part_count  INTEGER NOT NULL DEFAULT 0,
+  storage_key TEXT NOT NULL UNIQUE,
+  status      TEXT NOT NULL DEFAULT 'uploading' CHECK (status IN ('uploading', 'complete')),
+  media_id    INTEGER,
+  created_at  INTEGER NOT NULL DEFAULT 0,
+  updated_at  INTEGER NOT NULL DEFAULT 0,
+  expires_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_station_upload_sessions_user ON station_upload_sessions(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_station_upload_sessions_expiry ON station_upload_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_station_upload_sessions_storage ON station_upload_sessions(storage_key);
 `);
 
 // Keep legacy station_videos selections visible to the mixed playlist after an

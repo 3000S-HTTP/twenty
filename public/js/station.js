@@ -1546,7 +1546,11 @@ export function stationSection(source) {
               const percent = Math.max(0, Math.min(99, Math.round((ratio || 0) * 100)));
               progressBar.style.width = `${percent}%`;
               progressStatus.textContent = t('station.uploading', { percent: formatNumber(percent) });
-            }, { signal: uploadController.signal, onProcessing: showProcessing });
+            }, {
+              signal: uploadController.signal,
+              onProcessing: showProcessing,
+              remainingBytes: panel && Number.isFinite(panel.remainingBytes) ? panel.remainingBytes : undefined,
+            });
             uploadController = null;
             if (closed || disposed) return;
             toast(t('station.uploaded'), 'success');
@@ -1969,6 +1973,7 @@ export function stationSection(source) {
             showProgress(true, percent, t('station.uploading', { percent: formatNumber(percent) }));
           }, {
             signal: controller.signal,
+            remainingBytes: panel && Number.isFinite(panel.remainingBytes) ? panel.remainingBytes : undefined,
             onProcessing: () => {
               if (closed || activeController !== controller) return;
               showProgress(true, 100, t('station.processingVideo'));

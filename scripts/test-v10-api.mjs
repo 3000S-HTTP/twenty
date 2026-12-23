@@ -20,10 +20,20 @@ import {
   MAX_STATION_VIDEO_BYTES,
   MAX_STATION_MEDIA_BYTES,
   MAX_STATION_UPLOAD_BYTES,
+  MAX_STATION_POSTER_BYTES,
   STATION_FULL_MESSAGE,
   STATION_VIDEO_TOO_LARGE_MESSAGE,
+  STATION_AUDIO_TOO_LARGE_MESSAGE,
   UPLOAD_TOO_LARGE_MESSAGE,
   UPLOAD_STORAGE_FAILED_MESSAGE,
+  STATION_UPLOAD_INVALID_MESSAGE,
+  STATION_UPLOAD_PART_INVALID_MESSAGE,
+  STATION_UPLOAD_PART_TOO_LARGE_MESSAGE,
+  STATION_UPLOAD_INCOMPLETE_MESSAGE,
+  STATION_UPLOAD_SIZE_MISMATCH_MESSAGE,
+  STATION_UPLOAD_EXPIRED_MESSAGE,
+  STATION_UPLOAD_PART_BYTES,
+  STATION_UPLOAD_SESSION_TTL_MS,
   STATION_ERROR_CODES,
 } from '../shared/station.js';
 import { MAX_POST_VIDEO_BYTES } from '../shared/video.js';
@@ -206,11 +216,59 @@ writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 
 }
 
 /* ------------------------------------------------------------------ */
+/* Resumable Station upload sessions migration                         */
+/* ------------------------------------------------------------------ */
+{
+  const migration = readFileSync(join(ROOT, 'migrations', '20261231_station_chunked_upload.sql'), 'utf8');
+  const checkDb = new DatabaseSync(join(work, 'migration-station-upload-check.db'));
+  checkDb.exec('PRAGMA foreign_keys = ON;');
+  checkDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
+    CREATE TABLE station_media (id INTEGER PRIMARY KEY, user_id INTEGER, title TEXT);
+    INSERT INTO users (id, username) VALUES (1, 'creator');
+    INSERT INTO station_media (id, user_id, title) VALUES (5, 1, 'existing track');
+  `);
+  checkDb.exec(migration);
+  checkDb.exec(migration);
+  const tables = checkDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  const indexes = checkDb
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")
+    .all()
+    .map((row) => row.name);
+  checkDb.prepare(
+    `INSERT INTO station_upload_sessions
+       (id, user_id, kind, filename, mime, size, part_size, part_count, storage_key, status, created_at, updated_at, expires_at)
+     VALUES ('abc12345', 1, 'video', 'clip.mp4', 'video/mp4', 10, 1048576, 1, 'stationtmp_deadbeef', 'uploading', 1, 1, 2)`,
+  ).run();
+  const row = checkDb.prepare('SELECT * FROM station_upload_sessions WHERE id = ?').get('abc12345');
+  assert.ok(tables.includes('station_upload_sessions'), 'Station upload migration creates station_upload_sessions');
+  for (const name of ['idx_station_upload_sessions_user', 'idx_station_upload_sessions_expiry', 'idx_station_upload_sessions_storage']) {
+    assert.ok(indexes.includes(name), `Station upload migration creates index ${name}`);
+  }
+  assert.ok(row && row.kind === 'video' && row.status === 'uploading' && Number(row.size) === 10
+    && checkDb.prepare('SELECT title FROM station_media WHERE id = 5').get().title === 'existing track',
+  'Station upload migration is additive, idempotent and preserves existing rows');
+  const fresh = new DatabaseSync(join(work, 'schema-station-upload-check.db'));
+  fresh.exec('PRAGMA foreign_keys = ON;');
+  fresh.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  const freshTable = fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'station_upload_sessions'").get();
+  const freshStorageIndex = fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_station_upload_sessions_storage'").get();
+  assert.ok(!!freshTable && !!freshStorageIndex, 'schema.sql mirrors the Station upload sessions table and indexes');
+  fresh.close();
+  checkDb.close();
+}
+
+/* ------------------------------------------------------------------ */
 /* Boot the isolated server or the Cloudflare handler shim             */
 /* ------------------------------------------------------------------ */
 let child = null;
 let inspect = null;
 let cfDispatch = null;
+let cfQueryCount = 0;
+let cfQueryLog = [];
 
 if (TARGET === 'node') {
   child = spawn(process.execPath, ['server/index.js'], {
@@ -259,7 +317,11 @@ if (TARGET === 'node') {
     }
   }
   const D1 = {
-    prepare: (sql) => new D1Statement(sql),
+    prepare: (sql) => {
+      cfQueryCount += 1;
+      cfQueryLog.push(String(sql));
+      return new D1Statement(sql);
+    },
     async batch(statements) {
       db.exec('BEGIN');
       try {
@@ -424,6 +486,21 @@ const paddedMp4 = (base, totalBytes) => {
   box.writeUInt32BE(pad, 0);
   box.write('free', 4, 'ascii');
   return Buffer.concat([base, box]);
+};
+
+/** Move a top-level ISO-BMFF box (e.g. moov) to the end of the file. */
+const moveBoxToEnd = (base, wanted) => {
+  const boxes = [];
+  for (let pos = 0; pos + 8 <= base.length;) {
+    const size = base.readUInt32BE(pos);
+    const type = base.toString('ascii', pos + 4, pos + 8);
+    if (size < 8 || pos + size > base.length) return base;
+    boxes.push({ type, bytes: base.subarray(pos, pos + size) });
+    pos += size;
+  }
+  const moved = boxes.find((box) => box.type === wanted);
+  if (!moved) return base;
+  return Buffer.concat([...boxes.filter((box) => box.type !== wanted).map((box) => box.bytes), moved.bytes]);
 };
 
 /** Fetch binary content (or a range of it) without JSON parsing. */
@@ -1586,6 +1663,520 @@ try {
   console.log('ok  video posts: creator-only, codec/size validation, serving + ranges, chunked storage, export, quotes, moderation');
   console.log('ok  station: auth, order/selection, clock reset rules, visibility, mutes, deletes, single/empty');
   console.log('ok  station media: MOV/audio uploads separate from posts, limits + 100 MB cap, mixed playlist, mirrors, cleanup, export');
+
+  /* ------------- Resumable (chunked) Station uploads ---------------- */
+  {
+    const chunkMp4 = fixture('h264-aac.mp4');
+    const chunkMp3 = fixture('tone.mp3');
+    const POSTER_DATA_URL = `data:image/png;base64,${POSTER_PNG.toString('base64')}`;
+    const jsonRes = async (response) => {
+      const text = await response.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+      return { status: response.status, data };
+    };
+    const initUpload = (client, body) => client.call('POST', '/api/creator/station/media/upload/init', body);
+    const uploadStatus = (client, id) => client.call('GET', `/api/creator/station/media/upload/${id}`);
+    const putPart = async (client, id, part, bytes, headers = {}) => jsonRes(await client.raw(
+      'PUT', `/api/creator/station/media/upload/${id}/part/${part}`, bytes,
+      { 'content-type': 'application/octet-stream', ...headers },
+    ));
+    const completeUpload = (client, id, body = {}) => client.call('POST', `/api/creator/station/media/upload/${id}/complete`, body);
+    const cancelUpload = (client, id) => client.call('DELETE', `/api/creator/station/media/upload/${id}`);
+    const uploadAllParts = async (client, session, bytes) => {
+      const results = [];
+      for (let part = 0; part < session.partCount; part += 1) {
+        const start = part * session.partSize;
+        const end = Math.min(bytes.length, start + session.partSize);
+        results.push(await putPart(client, session.uploadId, part, bytes.subarray(start, end)));
+      }
+      return results;
+    };
+    const pendingDir = (storageKey) => join(work, 'data', '.station-uploads', storageKey);
+
+    /* -- Auth, declaration validation, no bytes stored before init succeeds -- */
+    const guestInit = await initUpload(new Client(), { kind: 'video', filename: 'clip.mp4', type: 'video/mp4', size: chunkMp4.length });
+    check(guestInit.status === 401, 'guest cannot init a Station upload');
+    const bobInit = await initUpload(bob, { kind: 'video', filename: 'clip.mp4', type: 'video/mp4', size: chunkMp4.length });
+    check(bobInit.status === 403 && bobInit.data.error === 'Only the creator can add Station media.', 'non-creator cannot init a Station upload');
+    const badKindInit = await initUpload(creator, { kind: 'photo', filename: 'clip.mp4', type: 'video/mp4', size: 100 });
+    check(badKindInit.status === 400 && badKindInit.data.code === STATION_ERROR_CODES.UPLOAD_INVALID
+      && badKindInit.data.error === STATION_UPLOAD_INVALID_MESSAGE, 'init rejects an unknown kind');
+    const badExtInit = await initUpload(creator, { kind: 'video', filename: 'clip.mkv', type: 'video/x-matroska', size: 100 });
+    check(badExtInit.status === 400 && badExtInit.data.code === STATION_ERROR_CODES.UNSUPPORTED_VIDEO
+      && badExtInit.data.error === 'Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.', 'init rejects an unsupported video extension');
+    const badAudioInit = await initUpload(creator, { kind: 'audio', filename: 'track.flac', type: 'audio/flac', size: 100 });
+    check(badAudioInit.status === 400 && badAudioInit.data.code === STATION_ERROR_CODES.UPLOAD_INVALID
+      && badAudioInit.data.error === 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.', 'init rejects an unsupported audio extension');
+    const bigVideoInit = await initUpload(creator, { kind: 'video', filename: 'big.mp4', type: 'video/mp4', size: MAX_STATION_VIDEO_BYTES + 1 });
+    check(bigVideoInit.status === 413 && bigVideoInit.data.code === STATION_ERROR_CODES.VIDEO_TOO_LARGE
+      && bigVideoInit.data.error === STATION_VIDEO_TOO_LARGE_MESSAGE, 'init rejects a video over 25 MiB before any bytes are sent');
+    const bigAudioInit = await initUpload(creator, { kind: 'audio', filename: 'big.mp3', type: 'audio/mpeg', size: MAX_STATION_AUDIO_BYTES + 1 });
+    check(bigAudioInit.status === 413 && bigAudioInit.data.code === STATION_ERROR_CODES.AUDIO_TOO_LARGE
+      && bigAudioInit.data.error === STATION_AUDIO_TOO_LARGE_MESSAGE, 'init rejects audio over 5 MB before any bytes are sent');
+    const zeroInit = await initUpload(creator, { kind: 'video', filename: 'empty.mp4', type: 'video/mp4', size: 0 });
+    check(zeroInit.status === 400 && zeroInit.data.code === STATION_ERROR_CODES.UPLOAD_INVALID, 'init rejects a zero-size declaration');
+    check(inspect.prepare('SELECT COUNT(*) AS n FROM station_upload_sessions').get().n === 0, 'rejected declarations create no upload session');
+
+    /* -- Audio: one part, retried part, incomplete complete, poster, idempotency -- */
+    const audioUsedBefore = (await creator.call('GET', '/api/creator/station')).data.usedBytes;
+    const audioInit = await initUpload(creator, { kind: 'audio', filename: 'chunk-tone.mp3', type: 'audio/mpeg', size: chunkMp3.length });
+    check(audioInit.status === 201 && audioInit.data.uploadId && audioInit.data.partSize === STATION_UPLOAD_PART_BYTES
+      && audioInit.data.partCount === 1 && audioInit.data.size === chunkMp3.length
+      && JSON.stringify(audioInit.data.missing) === JSON.stringify([0]) && audioInit.data.received.length === 0
+      && audioInit.data.expiresAt > Date.now() + STATION_UPLOAD_SESSION_TTL_MS - 60000,
+    `init returns a resumable session metadata (got ${audioInit.status} ${JSON.stringify(audioInit.data)})`);
+    const audioId = audioInit.data.uploadId;
+    const audioSessionRow = inspect.prepare('SELECT storage_key, status FROM station_upload_sessions WHERE id = ?').get(audioId);
+    const audioStorageKey = audioSessionRow && audioSessionRow.storage_key;
+    check(audioStorageKey && audioStorageKey.startsWith('stationtmp_') && audioSessionRow.status === 'uploading', 'init stores session metadata with a temporary storage key');
+    const audioStatus0 = await uploadStatus(creator, audioId);
+    check(audioStatus0.status === 200 && JSON.stringify(audioStatus0.data.missing) === JSON.stringify([0]) && audioStatus0.data.received.length === 0,
+      'status reports all parts missing before upload');
+    const pendingImg = await serve(bob, `/img/${audioStorageKey}`);
+    const pendingPartImg = await serve(bob, `/img/${audioStorageKey}/0`);
+    check(pendingImg.status === 404 && pendingPartImg.status === 404, 'pending upload bytes are not publicly served');
+    const incompleteAudio = await completeUpload(creator, audioId, { title: 'Chunked tone' });
+    check(incompleteAudio.status === 409 && incompleteAudio.data.code === STATION_ERROR_CODES.UPLOAD_INCOMPLETE
+      && incompleteAudio.data.error === STATION_UPLOAD_INCOMPLETE_MESSAGE, 'complete before all parts returns 409 UPLOAD_INCOMPLETE');
+    check(inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Chunked tone'").get().n === 0,
+      'incomplete complete stores no station_media row');
+    const audioWrongPart = await putPart(creator, audioId, 1, chunkMp3);
+    check(audioWrongPart.status === 400 && audioWrongPart.data.code === STATION_ERROR_CODES.UPLOAD_PART_INVALID
+      && audioWrongPart.data.error === STATION_UPLOAD_PART_INVALID_MESSAGE, 'out-of-range part index is rejected');
+    const audioEmptyPart = await putPart(creator, audioId, 0, Buffer.alloc(0));
+    check(audioEmptyPart.status === 400 && audioEmptyPart.data.code === STATION_ERROR_CODES.UPLOAD_PART_INVALID, 'empty part body is rejected');
+    const audioShortPart = await putPart(creator, audioId, 0, chunkMp3.subarray(0, chunkMp3.length - 1));
+    check(audioShortPart.status === 400 && audioShortPart.data.code === STATION_ERROR_CODES.UPLOAD_SIZE_MISMATCH
+      && audioShortPart.data.error === STATION_UPLOAD_SIZE_MISMATCH_MESSAGE, 'part size mismatch is rejected with UPLOAD_SIZE_MISMATCH');
+    const audioPart1 = await putPart(creator, audioId, 0, chunkMp3);
+    const audioPart2 = await putPart(creator, audioId, 0, chunkMp3);
+    check(audioPart1.status === 200 && audioPart2.status === 200 && audioPart1.data.part === 0
+      && audioPart1.data.size === chunkMp3.length && audioPart2.data.uploadId === audioId,
+    'valid part uploads and retried part upserts succeed');
+    if (TARGET === 'cf') {
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(audioStorageKey).n === 1
+        && !inspect.prepare('SELECT 1 AS x FROM uploads WHERE key = ?').get(audioStorageKey),
+      'pending CF parts live only under upload_parts with no public uploads row');
+    } else {
+      check(existsSync(join(pendingDir(audioStorageKey), '0'))
+        && !existsSync(join(work, 'data', 'uploads', audioStorageKey)),
+      'pending Node parts live outside the public uploads directory');
+    }
+    const audioStatus1 = await uploadStatus(creator, audioId);
+    check(audioStatus1.status === 200 && JSON.stringify(audioStatus1.data.received) === JSON.stringify([0])
+      && audioStatus1.data.missing.length === 0, 'status reports the part received after retry');
+    const audioNoTitle = await completeUpload(creator, audioId, { addToPlaylist: 'true' });
+    check(audioNoTitle.status === 400 && audioNoTitle.data.error === 'Give your track a name.', 'audio completion still requires a title');
+    const audioComplete = await completeUpload(creator, audioId, {
+      title: 'Chunked tone', artist: 'Saber', duration: 2, cover: POSTER_DATA_URL,
+    });
+    check(audioComplete.status === 201, `chunked audio completes (got ${audioComplete.status} ${JSON.stringify(audioComplete.data)})`);
+    const chunkAudioMedia = audioComplete.data.media;
+    const chunkAudioKey = chunkAudioMedia.url.split('/').pop();
+    const chunkAudioPosterKey = chunkAudioMedia.poster ? chunkAudioMedia.poster.split('/').pop() : '';
+    check(chunkAudioMedia.kind === 'audio' && chunkAudioMedia.mime === 'audio/mpeg' && chunkAudioMedia.size === chunkMp3.length
+      && chunkAudioMedia.title === 'Chunked tone' && chunkAudioMedia.artist === 'Saber' && chunkAudioMedia.duration === 2
+      && chunkAudioMedia.url.startsWith('/img/stationaudio_') && chunkAudioMedia.poster.startsWith('/img/stationcover_'),
+    'completed chunked audio exposes the same media shape as multipart uploads');
+    check(audioComplete.data.station.usedBytes === audioUsedBefore + chunkMp3.length + POSTER_PNG.length
+      && audioComplete.data.station.items.some((item) => item.key === `media:${chunkAudioMedia.id}`),
+    'completed chunked audio updates Station usage and playlist');
+    const servedAudio = await serve(bob, chunkAudioMedia.url);
+    const servedAudioPoster = await serve(bob, chunkAudioMedia.poster);
+    check(servedAudio.status === 200 && bytesEqual(servedAudio.body, chunkMp3), 'completed chunked audio is served byte-for-byte');
+    check(servedAudioPoster.status === 200 && bytesEqual(servedAudioPoster.body, POSTER_PNG), 'completed chunked audio cover is served');
+    if (TARGET === 'cf') {
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(audioStorageKey).n === 0
+        && inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(chunkAudioKey).n === 1
+        && Number(inspect.prepare('SELECT size FROM uploads WHERE key = ?').get(chunkAudioKey).size) === chunkMp3.length,
+      'CF completion renames pending parts to the final key and records the final upload row');
+    } else {
+      const finalAudioPath = join(work, 'data', 'uploads', chunkAudioKey);
+      check(existsSync(finalAudioPath) && statSync(finalAudioPath).size === chunkMp3.length
+        && !existsSync(pendingDir(audioStorageKey))
+        && existsSync(join(work, 'data', 'uploads', chunkAudioPosterKey)),
+      'Node completion materializes final files and removes the pending session directory');
+    }
+    const audioCompleteAgain = await completeUpload(creator, audioId, { title: 'Chunked tone again' });
+    check(audioCompleteAgain.status === 200 && audioCompleteAgain.data.media.id === chunkAudioMedia.id
+      && inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title LIKE 'Chunked tone%'").get().n === 1,
+    'repeating complete returns the existing media without creating a duplicate');
+    const audioCancelDone = await cancelUpload(creator, audioId);
+    const stillAudio = await serve(bob, chunkAudioMedia.url);
+    check(audioCancelDone.status === 200 && audioCancelDone.data.complete === true && stillAudio.status === 200,
+      'cancelling a completed upload never deletes real media');
+    const audioFinalStatus = await uploadStatus(creator, audioId);
+    check(audioFinalStatus.status === 200 && audioFinalStatus.data.status === 'complete' && audioFinalStatus.data.mediaId === chunkAudioMedia.id,
+      'status of a completed session reports complete with its media id');
+    const audioDelete = await creator.call('DELETE', `/api/creator/station/media/${chunkAudioMedia.id}`);
+    check(audioDelete.status === 200 && audioDelete.data.station.usedBytes === audioUsedBefore, 'deleting chunked audio frees its bytes');
+    check((await serve(bob, chunkAudioMedia.url)).status === 404, 'deleted chunked audio bytes are gone');
+
+    /* -- Multi-part video: out-of-order, retried, oversize, poster, ranges -- */
+    const multiVideo = paddedMp4(chunkMp4, 2 * 1024 * 1024 + 500000);
+    const multiUsedPrior = (await creator.call('GET', '/api/creator/station')).data.usedBytes;
+    const multiInit = await initUpload(creator, { kind: 'video', filename: 'multi.mp4', type: 'video/mp4', size: multiVideo.length });
+    check(multiInit.status === 201 && multiInit.data.partCount === 3 && multiInit.data.partSize === STATION_UPLOAD_PART_BYTES,
+      `multi-part video init computes part count (got ${multiInit.status} ${JSON.stringify(multiInit.data)})`);
+    const multiId = multiInit.data.uploadId;
+    const multiStorageKey = inspect.prepare('SELECT storage_key FROM station_upload_sessions WHERE id = ?').get(multiId).storage_key;
+    const multiGuestStatus = await uploadStatus(new Client(), multiId);
+    const multiBobStatus = await uploadStatus(bob, multiId);
+    const multiBobPart = await putPart(bob, multiId, 0, multiVideo.subarray(0, STATION_UPLOAD_PART_BYTES));
+    const multiBobComplete = await completeUpload(bob, multiId, { title: 'Bob hijack' });
+    const multiBobCancel = await cancelUpload(bob, multiId);
+    check(multiGuestStatus.status === 401, 'guest cannot read upload status');
+    check(multiBobStatus.status === 403 && multiBobPart.status === 403 && multiBobComplete.status === 403 && multiBobCancel.status === 403,
+      'non-creator cannot status, upload parts, complete or cancel another creator upload');
+    inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run((await bob.call('GET', '/api/auth/me')).data.user.id);
+    let otherCreatorStatus;
+    let otherCreatorPart;
+    let otherCreatorComplete;
+    let otherCreatorCancel;
+    try {
+      otherCreatorStatus = await uploadStatus(bob, multiId);
+      otherCreatorPart = await putPart(bob, multiId, 0, multiVideo.subarray(0, STATION_UPLOAD_PART_BYTES));
+      otherCreatorComplete = await completeUpload(bob, multiId, { title: 'Other creator' });
+      otherCreatorCancel = await cancelUpload(bob, multiId);
+    } finally {
+      inspect.prepare('UPDATE users SET is_creator = 0 WHERE id = ?').run((await bob.call('GET', '/api/auth/me')).data.user.id);
+    }
+    check(otherCreatorStatus.status === 404 && otherCreatorPart.status === 404 && otherCreatorComplete.status === 404 && otherCreatorCancel.status === 404,
+      'a different creator cannot access or cancel the upload session');
+    const multiPart3 = await putPart(creator, multiId, 3, multiVideo.subarray(0, 10));
+    check(multiPart3.status === 400 && multiPart3.data.code === STATION_ERROR_CODES.UPLOAD_PART_INVALID, 'part index above partCount is rejected');
+    const multiWrongLen0 = await putPart(creator, multiId, 0, multiVideo.subarray(0, 1000));
+    check(multiWrongLen0.status === 400 && multiWrongLen0.data.code === STATION_ERROR_CODES.UPLOAD_PART_INVALID,
+      'non-final part with the wrong length is rejected');
+    const multiWrongLast = await putPart(creator, multiId, 2, multiVideo.subarray(2 * STATION_UPLOAD_PART_BYTES, multiVideo.length - 1));
+    check(multiWrongLast.status === 400 && multiWrongLast.data.code === STATION_ERROR_CODES.UPLOAD_SIZE_MISMATCH,
+      'final part with the wrong length returns UPLOAD_SIZE_MISMATCH');
+    const multiOversize = await putPart(creator, multiId, 0, Buffer.alloc(STATION_UPLOAD_PART_BYTES + 1));
+    check(multiOversize.status === 413 && multiOversize.data.code === STATION_ERROR_CODES.UPLOAD_PART_TOO_LARGE
+      && multiOversize.data.error === STATION_UPLOAD_PART_TOO_LARGE_MESSAGE, 'part over 1 MiB is rejected with 413 UPLOAD_PART_TOO_LARGE');
+    const multiAfterBad = await uploadStatus(creator, multiId);
+    check(multiAfterBad.data.received.length === 0 && multiAfterBad.data.missing.length === 3, 'rejected parts are not recorded as received');
+    const multiPart0 = await putPart(creator, multiId, 0, multiVideo.subarray(0, STATION_UPLOAD_PART_BYTES));
+    const multiLastExpected = multiVideo.length - 2 * STATION_UPLOAD_PART_BYTES;
+    const multiPart2 = await putPart(creator, multiId, 2, multiVideo.subarray(2 * STATION_UPLOAD_PART_BYTES));
+    check(multiPart0.status === 200 && multiPart2.status === 200 && multiPart2.data.size === multiLastExpected,
+      'out-of-order parts are accepted with their exact lengths');
+    const multiStatusMid = await uploadStatus(creator, multiId);
+    check(JSON.stringify(multiStatusMid.data.received) === JSON.stringify([0, 2])
+      && JSON.stringify(multiStatusMid.data.missing) === JSON.stringify([1]), 'status lists received and missing parts for resume');
+    const multiStillMissing = await completeUpload(creator, multiId, { title: 'Chunked multi-part' });
+    check(multiStillMissing.status === 409 && multiStillMissing.data.code === STATION_ERROR_CODES.UPLOAD_INCOMPLETE,
+      'complete with a missing middle part returns UPLOAD_INCOMPLETE');
+    const multiPart1a = await putPart(creator, multiId, 1, multiVideo.subarray(STATION_UPLOAD_PART_BYTES, 2 * STATION_UPLOAD_PART_BYTES));
+    const multiPart1b = await putPart(creator, multiId, 1, multiVideo.subarray(STATION_UPLOAD_PART_BYTES, 2 * STATION_UPLOAD_PART_BYTES));
+    check(multiPart1a.status === 200 && multiPart1b.status === 200, 'retried middle part is idempotently replaced');
+    const multiUsedBefore = (await creator.call('GET', '/api/creator/station')).data.usedBytes;
+    check(multiUsedBefore === multiUsedPrior + multiVideo.length, 'pending multi-part upload reserves its declared size');
+    const multiComplete = await completeUpload(creator, multiId, {
+      title: 'Chunked multi-part', duration: 2, width: 160, height: 120, poster: POSTER_DATA_URL,
+    });
+    check(multiComplete.status === 201, `chunked multi-part video completes (got ${multiComplete.status} ${JSON.stringify(multiComplete.data)})`);
+    const multiMedia = multiComplete.data.media;
+    const multiKey = multiMedia.url.split('/').pop();
+    const multiPosterKey = multiMedia.poster ? multiMedia.poster.split('/').pop() : '';
+    check(multiMedia.kind === 'video' && multiMedia.size === multiVideo.length && multiMedia.mime === 'video/mp4'
+      && multiMedia.duration > 0 && multiMedia.duration < 3
+      && multiComplete.data.station.usedBytes === multiUsedPrior + multiVideo.length + POSTER_PNG.length,
+    'chunked multi-part video stores validated metadata, poster bytes and quota usage');
+    const multiFull = await serve(bob, multiMedia.url);
+    check(multiFull.status === 200 && multiFull.body.length === multiVideo.length && bytesEqual(multiFull.body, multiVideo),
+      'multi-part video is served back byte-for-byte after assembly');
+    const multiCross0 = await serve(bob, multiMedia.url, { range: 'bytes=1048560-1048595' });
+    const multiCross1 = await serve(bob, multiMedia.url, { range: 'bytes=2097130-2097173' });
+    check(multiCross0.status === 206 && bytesEqual(multiCross0.body, multiVideo.subarray(1048560, 1048596)),
+      'Station /img Range reads across the first chunk boundary exactly');
+    check(multiCross1.status === 206 && bytesEqual(multiCross1.body, multiVideo.subarray(2097130, 2097174)),
+      'Station /img Range reads across the second chunk boundary exactly');
+    const multiPoster = await serve(bob, multiMedia.poster);
+    check(multiPoster.status === 200 && bytesEqual(multiPoster.body, POSTER_PNG), 'poster decoded from complete JSON is served');
+    if (TARGET === 'cf') {
+      const finalParts = inspect.prepare('SELECT part, length(bytes) AS n FROM upload_parts WHERE key = ? ORDER BY part').all(multiKey);
+      check(finalParts.length === 3 && finalParts.every((row, i) => Number(row.part) === i && Number(row.n) > 0)
+        && finalParts.reduce((sum, row) => sum + Number(row.n), 0) === multiVideo.length
+        && inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(multiStorageKey).n === 0
+        && Number(inspect.prepare('SELECT size FROM uploads WHERE key = ?').get(multiKey).size) === multiVideo.length,
+      'CF stores final parts under the renamed public key with exact size metadata');
+    } else {
+      const multiPath = join(work, 'data', 'uploads', multiKey);
+      check(existsSync(multiPath) && statSync(multiPath).size === multiVideo.length
+        && !existsSync(pendingDir(multiStorageKey))
+        && existsSync(join(work, 'data', 'uploads', multiPosterKey)),
+      'Node stores the assembled video and poster on disk and clears the pending directory');
+    }
+    const multiDelete = await creator.call('DELETE', `/api/creator/station/media/${multiMedia.id}`);
+    check(multiDelete.status === 200 && multiDelete.data.station.usedBytes === multiUsedPrior, 'deleting chunked video frees its bytes');
+    check((await serve(bob, multiMedia.url)).status === 404 && (await serve(bob, multiMedia.poster)).status === 404,
+      'deleting chunked video removes its media and poster bytes');
+
+    /* -- Complete-time container/codec validation (range-based) -- */
+    const hevcInit = await initUpload(creator, { kind: 'video', filename: 'bad-hevc.mov', type: 'video/quicktime', size: fixture('hevc.mov').length });
+    const hevcId = hevcInit.data.uploadId;
+    const hevcParts = await uploadAllParts(creator, hevcInit.data, fixture('hevc.mov'));
+    const hevcComplete = await completeUpload(creator, hevcId, { title: 'Chunked HEVC' });
+    check(hevcParts.every((res) => res.status === 200) && hevcComplete.status === 400
+      && hevcComplete.data.code === STATION_ERROR_CODES.UNSUPPORTED_VIDEO
+      && hevcComplete.data.error === 'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.',
+    'complete rejects HEVC with the specific codec error');
+    check(inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Chunked HEVC'").get().n === 0,
+      'rejected HEVC completion stores no media row');
+    check((await cancelUpload(creator, hevcId)).status === 200, 'rejected upload session can be cancelled');
+    const fakeVideo = Buffer.from('this is definitely not a real video media container payload');
+    const fakeInit = await initUpload(creator, { kind: 'video', filename: 'fake.mp4', type: 'video/mp4', size: fakeVideo.length });
+    await uploadAllParts(creator, fakeInit.data, fakeVideo);
+    const fakeComplete = await completeUpload(creator, fakeInit.data.uploadId, { title: 'Fake container' });
+    check(fakeComplete.status === 400 && fakeComplete.data.code === STATION_ERROR_CODES.UNSUPPORTED_VIDEO
+      && fakeComplete.data.error === 'Please upload an MP4 (H.264/AAC), MOV (H.264/AAC) or WEBM video.',
+    'complete rejects non-video bytes with the container error');
+    await cancelUpload(creator, fakeInit.data.uploadId);
+
+    const webmBytes = fixture('vp9-opus.webm');
+    const webmInit = await initUpload(creator, { kind: 'video', filename: 'chunk-webm.webm', type: 'video/webm', size: webmBytes.length });
+    const webmParts = await uploadAllParts(creator, webmInit.data, webmBytes);
+    const webmComplete = await completeUpload(creator, webmInit.data.uploadId, { title: 'Chunked WebM', addToPlaylist: false });
+    check(webmParts.every((res) => res.status === 200) && webmComplete.status === 201
+      && webmComplete.data.media.mime === 'video/webm'
+      && webmComplete.data.media.url.endsWith(TARGET === 'cf' ? '.webm' : '.webmv')
+      && bytesEqual((await serve(bob, webmComplete.data.media.url)).body, webmBytes),
+    'range-based WebM validation accepts a chunked VP9/Opus upload');
+    if (webmComplete.status === 201) await creator.call('DELETE', `/api/creator/station/media/${webmComplete.data.media.id}`);
+
+    const movBytes = fixture('h264-aac.mov');
+    const movInit = await initUpload(creator, { kind: 'video', filename: 'chunk-mov.mov', type: 'video/quicktime', size: movBytes.length });
+    await uploadAllParts(creator, movInit.data, movBytes);
+    const movComplete = await completeUpload(creator, movInit.data.uploadId, { title: 'Chunked MOV', addToPlaylist: false });
+    check(movComplete.status === 201 && movComplete.data.media.mime === 'video/quicktime' && movComplete.data.media.url.endsWith('.mov')
+      && bytesEqual((await serve(bob, movComplete.data.media.url)).body, movBytes),
+    'range-based MOV validation accepts a chunked H.264/AAC MOD upload');
+    if (movComplete.status === 201) await creator.call('DELETE', `/api/creator/station/media/${movComplete.data.media.id}`);
+
+    /* -- moov at EOF (spanning a chunk boundary) is read by range only -- */
+    const tailMoovBytes = moveBoxToEnd(paddedMp4(chunkMp4, 2 * 1024 * 1024 + 1000), 'moov');
+    const tailMoovInit = await initUpload(creator, { kind: 'video', filename: 'moov-tail.mp4', type: 'video/mp4', size: tailMoovBytes.length });
+    const tailMoovParts = await uploadAllParts(creator, tailMoovInit.data, tailMoovBytes);
+    const tailMoovComplete = await completeUpload(creator, tailMoovInit.data.uploadId, { title: 'Moov at EOF', addToPlaylist: false });
+    check(tailMoovParts.every((res) => res.status === 200) && tailMoovComplete.status === 201
+      && tailMoovComplete.data.media.size === tailMoovBytes.length && tailMoovComplete.data.media.duration > 0
+      && bytesEqual((await serve(bob, tailMoovComplete.data.media.url)).body, tailMoovBytes),
+    `range validation accepts an MP4 whose moov sits at EOF across parts (got ${tailMoovComplete.status} ${JSON.stringify(tailMoovComplete.data && tailMoovComplete.data.error)})`);
+    if (tailMoovComplete.status === 201) await creator.call('DELETE', `/api/creator/station/media/${tailMoovComplete.data.media.id}`);
+
+    /* -- Cancel removes partial uploads and releases their session -- */
+    const cancelInit = await initUpload(creator, { kind: 'video', filename: 'cancel.mp4', type: 'video/mp4', size: multiVideo.length });
+    const cancelId = cancelInit.data.uploadId;
+    const cancelKey = inspect.prepare('SELECT storage_key FROM station_upload_sessions WHERE id = ?').get(cancelId).storage_key;
+    const cancelPart = await putPart(creator, cancelId, 0, multiVideo.subarray(0, STATION_UPLOAD_PART_BYTES));
+    const cancelRes = await cancelUpload(creator, cancelId);
+    check(cancelPart.status === 200 && cancelRes.status === 200 && cancelRes.data.ok === true, 'cancel deletes a partial upload session');
+    check(!inspect.prepare('SELECT 1 AS x FROM station_upload_sessions WHERE id = ?').get(cancelId), 'cancel removes the session row');
+    if (TARGET === 'cf') {
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(cancelKey).n === 0, 'cancel removes pending CF parts');
+    } else {
+      check(!existsSync(pendingDir(cancelKey)), 'cancel removes pending Node part files');
+    }
+    check((await uploadStatus(creator, cancelId)).status === 404, 'cancelled upload is no longer found');
+    check((await cancelUpload(creator, cancelId)).status === 404, 'cancelling twice returns 404');
+
+    /* -- Expired and abandoned sessions are cleaned up with their parts -- */
+    const expireInit = await initUpload(creator, { kind: 'video', filename: 'expire.mp4', type: 'video/mp4', size: chunkMp4.length });
+    const expireId = expireInit.data.uploadId;
+    const expireKey = inspect.prepare('SELECT storage_key FROM station_upload_sessions WHERE id = ?').get(expireId).storage_key;
+    await putPart(creator, expireId, 0, chunkMp4);
+    inspect.prepare('UPDATE station_upload_sessions SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, expireId);
+    const expireStatus = await uploadStatus(creator, expireId);
+    check(expireStatus.status === 410 && expireStatus.data.code === STATION_ERROR_CODES.UPLOAD_EXPIRED
+      && expireStatus.data.error === STATION_UPLOAD_EXPIRED_MESSAGE, `expired upload returns 410 UPLOAD_EXPIRED (got ${expireStatus.status} ${JSON.stringify(expireStatus.data)})`);
+    check(!inspect.prepare('SELECT 1 AS x FROM station_upload_sessions WHERE id = ?').get(expireId), 'expired upload session row is purged');
+    if (TARGET === 'cf') {
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(expireKey).n === 0, 'expired upload CF parts are purged');
+    } else {
+      check(!existsSync(pendingDir(expireKey)), 'expired upload pending Node files are purged');
+    }
+    check((await uploadStatus(creator, expireId)).status === 404, 'purged expired upload is gone');
+
+    const abandonInit = await initUpload(creator, { kind: 'video', filename: 'abandon.mp4', type: 'video/mp4', size: chunkMp4.length });
+    const abandonId = abandonInit.data.uploadId;
+    const abandonKey = inspect.prepare('SELECT storage_key FROM station_upload_sessions WHERE id = ?').get(abandonId).storage_key;
+    await putPart(creator, abandonId, 0, chunkMp4);
+    inspect.prepare('UPDATE station_upload_sessions SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, abandonId);
+    const afterAbandonInit = await initUpload(creator, { kind: 'video', filename: 'fresh.mp4', type: 'video/mp4', size: chunkMp4.length });
+    check(afterAbandonInit.status === 201, 'a new init lazily purges expired uploads');
+    check(!inspect.prepare('SELECT 1 AS x FROM station_upload_sessions WHERE id = ?').get(abandonId), 'abandoned upload session row is purged on next init');
+    if (TARGET === 'cf') {
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(abandonKey).n === 0, 'abandoned CF parts are purged on next init');
+    } else {
+      check(!existsSync(pendingDir(abandonKey)), 'abandoned Node pending files are purged on next init');
+    }
+    check((await uploadStatus(creator, abandonId)).status === 404, 'abandoned upload status is gone');
+    await cancelUpload(creator, afterAbandonInit.data.uploadId);
+
+    /* -- Deleting an account cleans up its in-progress upload bytes -- */
+    const pendingViewer = new Client();
+    const pendingUser = await signup(pendingViewer, 'v10pending');
+    inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run(pendingUser.id);
+    let pendingAccInit;
+    let pendingAccKey = '';
+    try {
+      pendingAccInit = await initUpload(pendingViewer, { kind: 'audio', filename: 'pending.mp3', type: 'audio/mpeg', size: chunkMp3.length });
+      const pendingAccId = pendingAccInit.data.uploadId;
+      pendingAccKey = inspect.prepare('SELECT storage_key FROM station_upload_sessions WHERE id = ?').get(pendingAccId).storage_key;
+      await putPart(pendingViewer, pendingAccId, 0, chunkMp3);
+    } finally {
+      inspect.prepare('UPDATE users SET is_creator = 0 WHERE id = ?').run(pendingUser.id);
+    }
+    const pendingAccDelete = await pendingViewer.call('DELETE', '/api/me', { password: 'correct-horse-battery', username: 'v10pending' });
+    check(pendingAccInit.status === 201 && pendingAccDelete.status === 200 && pendingAccDelete.data.deleted === true,
+      'creator with an in-progress Station upload can delete the account');
+    check(inspect.prepare('SELECT COUNT(*) AS n FROM station_upload_sessions WHERE user_id = ?').get(pendingUser.id).n === 0,
+      'account deletion removes in-progress upload session rows');
+    if (TARGET === 'cf') {
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(pendingAccKey).n === 0,
+        'account deletion removes pending CF upload parts');
+    } else {
+      check(!existsSync(pendingDir(pendingAccKey)), 'account deletion removes pending Node upload part files');
+    }
+
+    /* -- Active sessions reserve quota; cancelling releases it -- */
+    const usedBeforeReserve = (await creator.call('GET', '/api/creator/station')).data.usedBytes;
+    const reserveRemaining = MAX_STATION_MEDIA_BYTES - usedBeforeReserve;
+    const reserveFillerBytes = Math.max(0, reserveRemaining - 1_500_000);
+    const reserveFiller = inspect.prepare(
+      `INSERT INTO station_media (user_id, kind, media_key, media_mime, media_size, duration, width, height, image_key, image_size, title, artist, created_at)
+       VALUES (?, 'video', ?, 'video/mp4', ?, 1, 160, 120, NULL, 0, 'Reserve filler', '', ?)`,
+    ).run(creatorUser.id, `synthetic-reserve-filler-${Date.now()}.mp4`, reserveFillerBytes, Date.now());
+    const reserveFillerId = Number(reserveFiller.lastInsertRowid);
+    try {
+      const reserveA = await initUpload(creator, { kind: 'video', filename: 'reserve-a.mp4', type: 'video/mp4', size: 1_200_000 });
+      check(reserveA.status === 201, 'pending upload reserves its declared size');
+      const reserveB = await initUpload(creator, { kind: 'video', filename: 'reserve-b.mp4', type: 'video/mp4', size: 1_200_000 });
+      check(reserveB.status === 413 && reserveB.data.code === STATION_ERROR_CODES.STATION_STORAGE_FULL
+        && reserveB.data.error === STATION_FULL_MESSAGE, 'second upload exceeding reserved quota returns 413 STATION_STORAGE_FULL');
+      check(reserveA.status === 201 && (await cancelUpload(creator, reserveA.data.uploadId)).status === 200,
+        'pending reservation can be cancelled');
+      const reserveC = await initUpload(creator, { kind: 'video', filename: 'reserve-c.mp4', type: 'video/mp4', size: 1_200_000 });
+      check(reserveC.status === 201, 'cancelling a pending upload releases its reserved quota');
+      if (reserveC.status === 201) await cancelUpload(creator, reserveC.data.uploadId);
+    } finally {
+      inspect.prepare('DELETE FROM station_media WHERE id = ?').run(reserveFillerId);
+    }
+
+    /* -- Complete enforces remaining quota including decoded poster bytes -- */
+    const usedBeforePosterQuota = (await creator.call('GET', '/api/creator/station')).data.usedBytes;
+    const posterQuotaRemaining = MAX_STATION_MEDIA_BYTES - usedBeforePosterQuota;
+    const posterQuotaFillerBytes = Math.max(0, posterQuotaRemaining - (chunkMp3.length + 10));
+    const posterQuotaFiller = inspect.prepare(
+      `INSERT INTO station_media (user_id, kind, media_key, media_mime, media_size, duration, width, height, image_key, image_size, title, artist, created_at)
+       VALUES (?, 'video', ?, 'video/mp4', ?, 1, 160, 120, NULL, 0, 'Poster quota filler', '', ?)`,
+    ).run(creatorUser.id, `synthetic-poster-filler-${Date.now()}.mp4`, posterQuotaFillerBytes, Date.now());
+    const posterQuotaFillerId = Number(posterQuotaFiller.lastInsertRowid);
+    try {
+      const posterQuotaInit = await initUpload(creator, { kind: 'audio', filename: 'quota-tone.mp3', type: 'audio/mpeg', size: chunkMp3.length });
+      check(posterQuotaInit.status === 201, 'upload fitting media bytes is accepted even when only 10 bytes remain after it');
+      const posterQuotaId = posterQuotaInit.data.uploadId;
+      await putPart(creator, posterQuotaId, 0, chunkMp3);
+      const posterQuotaFail = await completeUpload(creator, posterQuotaId, { title: 'Quota poster fail', cover: POSTER_DATA_URL });
+      check(posterQuotaFail.status === 413 && posterQuotaFail.data.code === STATION_ERROR_CODES.STATION_STORAGE_FULL
+        && posterQuotaFail.data.error === STATION_FULL_MESSAGE, 'poster bytes pushing completion over quota return 413 STATION_STORAGE_FULL');
+      check(inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Quota poster fail'").get().n === 0,
+        'quota-refused completion stores no media row');
+      const posterQuotaOk = await completeUpload(creator, posterQuotaId, { title: 'Quota poster ok', addToPlaylist: false });
+      check(posterQuotaOk.status === 201 && posterQuotaOk.data.media.kind === 'audio' && posterQuotaOk.data.media.poster === null,
+        'same session completes without a poster when media bytes fit');
+      if (posterQuotaOk.status === 201) await creator.call('DELETE', `/api/creator/station/media/${posterQuotaOk.data.media.id}`);
+    } finally {
+      inspect.prepare('DELETE FROM station_media WHERE id = ?').run(posterQuotaFillerId);
+    }
+
+    /* -- Exact 25 MiB chunked upload: resume, retry, playback, cleanup -- */
+    const maxChunkedBytes = paddedMp4(chunkMp4, MAX_STATION_VIDEO_BYTES);
+    const maxUsedPrior = (await creator.call('GET', '/api/creator/station')).data.usedBytes;
+    const maxInit = await initUpload(creator, { kind: 'video', filename: 'chunked-max.mp4', type: 'video/mp4', size: maxChunkedBytes.length });
+    check(maxInit.status === 201 && maxInit.data.partCount === 25 && maxInit.data.size === MAX_STATION_VIDEO_BYTES,
+      `25 MiB video init plans 25 x 1 MiB parts (got ${maxInit.status} ${JSON.stringify({ partCount: maxInit.data && maxInit.data.partCount, error: maxInit.data && maxInit.data.error })})`);
+    const maxId = maxInit.data.uploadId;
+    const maxStorageKey = inspect.prepare('SELECT storage_key FROM station_upload_sessions WHERE id = ?').get(maxId).storage_key;
+    let maxPartsOk = true;
+    for (let part = 0; part < 5; part += 1) {
+      const start = part * STATION_UPLOAD_PART_BYTES;
+      const res = await putPart(creator, maxId, part, maxChunkedBytes.subarray(start, start + STATION_UPLOAD_PART_BYTES));
+      if (res.status !== 200 || res.data.part !== part || res.data.size !== STATION_UPLOAD_PART_BYTES) maxPartsOk = false;
+    }
+    check(maxPartsOk, 'first five 1 MiB parts of the 25 MiB video upload cleanly');
+    if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
+    const maxResumeStatus = await uploadStatus(creator, maxId);
+    const maxMissing = Array.isArray(maxResumeStatus.data.missing) ? maxResumeStatus.data.missing : [];
+    check(maxResumeStatus.status === 200 && maxResumeStatus.data.received.length === 5
+      && JSON.stringify(maxMissing) === JSON.stringify([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]),
+    'status supports resuming the 25 MiB upload from the last good part');
+    if (TARGET === 'cf') check(cfQueryCount <= 50, `upload status stays under 50 D1 queries (used ${cfQueryCount})`);
+    let maxResumeOk = true;
+    for (const part of maxMissing) {
+      const start = part * STATION_UPLOAD_PART_BYTES;
+      const end = Math.min(maxChunkedBytes.length, start + STATION_UPLOAD_PART_BYTES);
+      const res = await putPart(creator, maxId, part, maxChunkedBytes.subarray(start, end));
+      if (res.status !== 200 || res.data.size !== end - start) maxResumeOk = false;
+    }
+    check(maxResumeOk, 'resume uploads the remaining 20 parts of the 25 MiB video');
+    if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
+    const maxRetryPart = await putPart(creator, maxId, 12, maxChunkedBytes.subarray(12 * STATION_UPLOAD_PART_BYTES, 13 * STATION_UPLOAD_PART_BYTES));
+    check(maxRetryPart.status === 200 && maxRetryPart.data.part === 12, 'a retried part during the large upload is idempotent');
+    if (TARGET === 'cf') check(cfQueryCount <= 50, `uploading a part stays under 50 D1 queries (used ${cfQueryCount})`);
+    const maxStatusDone = await uploadStatus(creator, maxId);
+    check(maxStatusDone.status === 200 && maxStatusDone.data.received.length === 25 && maxStatusDone.data.missing.length === 0,
+      'status reports all 25 parts received before completion');
+    if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
+    const maxComplete = await completeUpload(creator, maxId, { title: 'Chunked 25 MiB', duration: 2, addToPlaylist: false });
+    check(maxComplete.status === 201, `25 MiB chunked video completes (got ${maxComplete.status} ${JSON.stringify(maxComplete.data && maxComplete.data.error)})`);
+    if (TARGET === 'cf') {
+      check(cfQueryCount <= 50, `completing a 25 MiB upload stays under 50 D1 queries (used ${cfQueryCount})`);
+      check(cfQueryLog.some((sql) => /UPDATE upload_parts SET key = \?/.test(sql))
+        && cfQueryLog.some((sql) => /INSERT INTO station_media/.test(sql)),
+      'completion promotes parts and inserts Station media in the guarded batch');
+    }
+    const maxMedia = maxComplete.data.media;
+    const maxKey = maxMedia.url.split('/').pop();
+    check(maxMedia.kind === 'video' && maxMedia.size === MAX_STATION_VIDEO_BYTES && maxMedia.mime === 'video/mp4'
+      && maxMedia.url.startsWith('/img/stationvideo_')
+      && maxComplete.data.station.media.some((m) => m.id === maxMedia.id && m.inPlaylist === false)
+      && !maxComplete.data.station.items.some((item) => item.mediaId === maxMedia.id)
+      && maxComplete.data.station.usedBytes === maxUsedPrior + MAX_STATION_VIDEO_BYTES,
+    '25 MiB chunked video stores exact size and metadata');
+    const maxFull = await serve(bob, maxMedia.url);
+    check(maxFull.status === 200 && maxFull.body.length === MAX_STATION_VIDEO_BYTES && bytesEqual(maxFull.body, maxChunkedBytes),
+      '25 MiB chunked video plays back byte-for-byte');
+    if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
+    const maxRange = await serve(bob, maxMedia.url, { range: 'bytes=12582890-12582935' });
+    check(maxRange.status === 206 && maxRange.headers.get('content-range') === `bytes 12582890-12582935/${MAX_STATION_VIDEO_BYTES}`
+      && bytesEqual(maxRange.body, maxChunkedBytes.subarray(12582890, 12582936)),
+    '25 MiB chunked video Range reads across the 12 MiB part boundary');
+    if (TARGET === 'cf') {
+      check(cfQueryLog.some((sql) => /SELECT part, bytes FROM upload_parts WHERE key = \? AND part BETWEEN \? AND \?/.test(sql))
+        && !cfQueryLog.some((sql) => /SELECT bytes[^]*FROM upload_parts WHERE key = \?$/.test(sql.replace(/\s+/g, ' ').trim())),
+      'CF /img Range selects only the overlapping upload_parts rows');
+      check(cfQueryCount <= 8, `CF /img Range stays within a handful of D1 queries (used ${cfQueryCount})`);
+    }
+    if (TARGET === 'cf') {
+      const maxPartRows = inspect.prepare('SELECT part, length(bytes) AS n FROM upload_parts WHERE key = ? ORDER BY part').all(maxKey);
+      check(maxPartRows.length === 25 && maxPartRows.every((row, i) => Number(row.part) === i && Number(row.n) === (i === 24 ? MAX_STATION_VIDEO_BYTES - 24 * STATION_UPLOAD_PART_BYTES : STATION_UPLOAD_PART_BYTES))
+        && inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(maxStorageKey).n === 0
+        && Number(inspect.prepare('SELECT size FROM uploads WHERE key = ?').get(maxKey).size) === MAX_STATION_VIDEO_BYTES,
+      'CF 25 MiB upload stores 25 ordered final parts of exact lengths with no pending parts left');
+    } else {
+      const maxPath = join(work, 'data', 'uploads', maxKey);
+      check(existsSync(maxPath) && statSync(maxPath).size === MAX_STATION_VIDEO_BYTES && !existsSync(pendingDir(maxStorageKey)),
+        'Node 25 MiB upload materializes the exact file and removes pending parts');
+    }
+    const maxDelete = await creator.call('DELETE', `/api/creator/station/media/${maxMedia.id}`);
+    check(maxDelete.status === 200 && maxDelete.data.station.usedBytes === maxUsedPrior,
+      'deleting the 25 MiB chunked video frees its bytes');
+    check((await serve(bob, maxMedia.url)).status === 404, '25 MiB chunked video bytes are gone after deletion');
+  }
+  console.log('ok  station chunked upload: init/part/status/complete/cancel, retries, resume, validation, quota, expiry, 25 MiB playback');
 
   /* ------------------- Existing profile update intact --------------- */
   {

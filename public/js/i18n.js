@@ -2913,6 +2913,36 @@ Object.assign(fr, {
   'err.suspended': 'Ce compte est suspendu. Vous pouvez encore consulter votre historique de modération et déposer un recours.',
 });
 
+Object.assign(en, {
+  'err.stationUploadInvalid': 'That upload is not valid. Check the file type and size and try again.',
+  'err.stationUploadPartInvalid': 'That upload part is invalid. Please retry the upload.',
+  'err.stationUploadPartTooLarge': 'That upload part is larger than the 1 MB limit.',
+  'err.stationUploadIncomplete': 'The upload is incomplete. Retry to send the remaining parts.',
+  'err.stationUploadSizeMismatch': 'The uploaded file size does not match the declared size. Please upload it again.',
+  'err.stationUploadExpired': 'This upload has expired. Please start the upload again.',
+  'err.uploadTimeout': 'The upload timed out. Please try again.',
+});
+
+Object.assign(fa, {
+  'err.stationUploadInvalid': 'این بارگذاری معتبر نیست. نوع و حجم فایل را بررسی کنید و دوباره تلاش کنید.',
+  'err.stationUploadPartInvalid': 'این بخش از بارگذاری معتبر نیست. لطفاً بارگذاری را دوباره امتحان کنید.',
+  'err.stationUploadPartTooLarge': 'این بخش از بارگذاری از محدودیت ۱ مگابایت بزرگ‌تر است.',
+  'err.stationUploadIncomplete': 'بارگذاری کامل نشده است. برای فرستادن بخش‌های باقی‌مانده دوباره تلاش کنید.',
+  'err.stationUploadSizeMismatch': 'حجم فایل بارگذاری‌شده با حجم اعلام‌شده یکسان نیست. لطفاً دوباره بارگذاری کنید.',
+  'err.stationUploadExpired': 'مهلت این بارگذاری تمام شده است. لطفاً بارگذاری را از نو شروع کنید.',
+  'err.uploadTimeout': 'بارگذاری بیش از حد طول کشید. لطفاً دوباره تلاش کنید.',
+});
+
+Object.assign(fr, {
+  'err.stationUploadInvalid': 'Ce téléversement n’est pas valide. Vérifiez le type et la taille du fichier, puis réessayez.',
+  'err.stationUploadPartInvalid': 'Cette partie du téléversement n’est pas valide. Veuillez relancer le téléversement.',
+  'err.stationUploadPartTooLarge': 'Cette partie du téléversement dépasse la limite de 1 Mo.',
+  'err.stationUploadIncomplete': 'Le téléversement est incomplet. Réessayez pour envoyer les parties restantes.',
+  'err.stationUploadSizeMismatch': 'La taille du fichier téléversé ne correspond pas à la taille annoncée. Veuillez le téléverser à nouveau.',
+  'err.stationUploadExpired': 'Ce téléversement a expiré. Veuillez recommencer le téléversement.',
+  'err.uploadTimeout': 'Le téléversement a pris trop de temps. Veuillez réessayer.',
+});
+
 const dict = { en, fa, fr };
 
 const errorKeys = {
@@ -3028,6 +3058,13 @@ const errorKeys = {
   'The Station is full. It can hold up to 100 MB of media; remove something first.': 'err.stationFull',
   'That Station media is gone.': 'err.stationMediaGone',
   'That is not your Station media.': 'err.stationMediaNotYours',
+  'That upload is not valid. Check the file type and size and try again.': 'err.stationUploadInvalid',
+  'That upload part is invalid. Please retry the upload.': 'err.stationUploadPartInvalid',
+  'That upload part is larger than the 1 MB limit.': 'err.stationUploadPartTooLarge',
+  'The upload is incomplete. Retry to send the remaining parts.': 'err.stationUploadIncomplete',
+  'The uploaded file size does not match the declared size. Please upload it again.': 'err.stationUploadSizeMismatch',
+  'This upload has expired. Please start the upload again.': 'err.stationUploadExpired',
+  'The upload timed out. Please try again.': 'err.uploadTimeout',
   'That image is too large.': 'err.tooLarge',
 };
 
@@ -3060,6 +3097,14 @@ const errorCodeKeys = {
   STATION_STORAGE_FULL: 'err.stationFull',
   UPLOAD_TOO_LARGE: 'err.uploadTooLarge',
   UPLOAD_STORAGE_FAILED: 'err.uploadStorageFailed',
+  UPLOAD_INVALID: 'err.stationUploadInvalid',
+  UPLOAD_PART_INVALID: 'err.stationUploadPartInvalid',
+  UPLOAD_PART_TOO_LARGE: 'err.stationUploadPartTooLarge',
+  UPLOAD_INCOMPLETE: 'err.stationUploadIncomplete',
+  UPLOAD_SIZE_MISMATCH: 'err.stationUploadSizeMismatch',
+  UPLOAD_EXPIRED: 'err.stationUploadExpired',
+  UPLOAD_TIMEOUT: 'err.uploadTimeout',
+  AUDIO_TOO_LARGE: 'err.stationAudioTooLarge',
   UNSUPPORTED_VIDEO: 'err.videoInvalid',
   VIDEO_TOO_LARGE: 'err.stationVideoTooLarge',
 };

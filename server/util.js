@@ -93,8 +93,8 @@ export function readBody(req, limit = 12 * 1024 * 1024, options = {}) {
   });
 }
 
-export async function readJson(req) {
-  const body = await readBody(req, 1024 * 1024);
+export async function readJson(req, limit = 1024 * 1024, options = {}) {
+  const body = await readBody(req, limit, options);
   if (!body.length) return {};
   try {
     const parsed = JSON.parse(body.toString('utf8'));
@@ -169,30 +169,34 @@ export function parseMultipart(buffer, contentType) {
 }
 
 /** Sniff an image type from magic bytes. Returns 'jpg' | 'png' | 'gif' | 'webp' | null. */
-export function detectImage(buf) {
-  if (!buf || buf.length < 12) return null;
+export function detectImage(input) {
+  if (!input) return null;
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  if (buf.length < 12) return null;
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
-  const head6 = buf.slice(0, 6).toString('ascii');
+  const head6 = buf.toString('ascii', 0, 6);
   if (head6 === 'GIF87a' || head6 === 'GIF89a') return 'gif';
-  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP') {
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
     return 'webp';
   }
   return null;
 }
 
 /** Sniff a common audio type from magic bytes. Returns 'mp3' | 'm4a' | 'ogg' | 'wav' | 'webm' | 'aac' | null. */
-export function detectAudio(buf) {
-  if (!buf || buf.length < 12) return null;
-  if (buf.slice(0, 3).toString('ascii') === 'ID3') return 'mp3';
+export function detectAudio(input) {
+  if (!input) return null;
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  if (buf.length < 12) return null;
+  if (buf.toString('ascii', 0, 3) === 'ID3') return 'mp3';
   // MPEG audio / AAC ADTS frame sync: 1111 1111 111x xxxx.
   if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) {
     if ((buf[1] & 0xf6) === 0xf0) return 'aac';
     return 'mp3';
   }
-  if (buf.slice(4, 8).toString('ascii') === 'ftyp') return 'm4a';
-  if (buf.slice(0, 4).toString('ascii') === 'OggS') return 'ogg';
-  if (buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WAVE') {
+  if (buf.toString('ascii', 4, 8) === 'ftyp') return 'm4a';
+  if (buf.toString('ascii', 0, 4) === 'OggS') return 'ogg';
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') {
     return 'wav';
   }
   if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
