@@ -3,7 +3,7 @@ import {
   confirmDialog, openModal, fullDate,
 } from '../ui.js';
 import { api } from '../api.js';
-import { navigate, onRouteCleanup } from '../store.js';
+import { navigate, on, onRouteCleanup } from '../store.js';
 import { gridItem } from '../postcard.js';
 import { openEditProfile, openFriendsList, friendButton } from '../components.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from '../img.js';
@@ -36,7 +36,13 @@ export async function renderProfile(mount, { username }) {
       try { dispose(); } catch { /* ignore */ }
     }
   };
-  onRouteCleanup(releaseMusic);
+  /* Keeps profile grid tiles in step with edits made from a post card or the
+     Station without reloading the profile. */
+  let offGridUpdate = null;
+  const releaseGrid = () => {
+    if (offGridUpdate) { offGridUpdate(); offGridUpdate = null; }
+  };
+  onRouteCleanup(() => { releaseMusic(); releaseGrid(); });
   const wrap = el('div', { class: 'container wide profile-view' });
   mount.appendChild(wrap);
   const content = el('div');
@@ -44,6 +50,7 @@ export async function renderProfile(mount, { username }) {
 
   async function load() {
     releaseMusic();
+    releaseGrid();
     clear(content);
     content.appendChild(spinner());
     let profile;
@@ -131,7 +138,33 @@ export async function renderProfile(mount, { username }) {
     const headActions = el('div', { class: 'grid-head-actions' },
       profile.user.isMe ? hiddenPostsButton() : null,
       arrangeBtn);
-    section.append(el('div', { class: 'grid-head' }, title, headActions), gridView(entries));
+    const grid = gridView(entries);
+    section.append(el('div', { class: 'grid-head' }, title, headActions), grid);
+    const byPostId = new Map();
+    for (const entry of entries) {
+      if (!byPostId.has(String(entry.post.id))) byPostId.set(String(entry.post.id), []);
+      byPostId.get(String(entry.post.id)).push(entry);
+    }
+    offGridUpdate = on('post:updated', (payload) => {
+      if (!payload || payload.id === undefined || !payload.post) return;
+      const matching = byPostId.get(String(payload.id));
+      if (!matching) return;
+      for (const entry of matching) {
+        if (payload.post.image !== undefined) entry.post.image = payload.post.image;
+        if (payload.post.coverCrop !== undefined) entry.post.coverCrop = payload.post.coverCrop;
+        if (payload.post.caption !== undefined) entry.post.caption = payload.post.caption;
+        if (payload.post.video !== undefined) entry.post.video = payload.post.video;
+      }
+      for (const tile of section.querySelectorAll('.grid-item[data-post-id]')) {
+        if (tile.dataset.postId !== String(payload.id)) continue;
+        const img = tile.querySelector('img');
+        if (img && payload.post.image) {
+          img.removeAttribute('style');
+          img.src = payload.post.image;
+          applyCrop(img, payload.post.coverCrop);
+        }
+      }
+    });
     return section;
 
     /** Owner-only drag/touch arrangement; only presentation order is saved. */
@@ -155,7 +188,7 @@ export async function renderProfile(mount, { username }) {
           const tile = el('div', {
             class: 'grid-item arrange-tile', role: 'button', tabindex: '0',
             'aria-label': t('carousel.slide', { current: formatNumber(index + 1), total: formatNumber(order.length) }),
-            dataset: { key },
+            dataset: { key, postId: String(entry.post.id) },
           });
           if (entry.post.image) {
             tile.appendChild(applyCrop(el('img', { src: entry.post.image, alt: '', loading: 'lazy' }), entry.post.coverCrop));
@@ -266,6 +299,7 @@ export async function renderProfile(mount, { username }) {
     entries.forEach((entry, index) => {
       const tile = gridItem(entry.post, { reposted: entry.reposted });
       if (arrange) tile.dataset.key = entry.key;
+      tile.dataset.postId = String(entry.post.id);
       grid.appendChild(tile);
     });
     return grid;

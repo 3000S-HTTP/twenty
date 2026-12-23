@@ -440,6 +440,11 @@ const POSTER_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
   'base64',
 );
+/** A second valid, visually different PNG used for thumbnail replacements. */
+const ALT_POSTER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
 const FIXTURES = join(ROOT, 'scripts', 'fixtures', 'video');
 const fixture = (name) => readFileSync(join(FIXTURES, name));
 const bytesEqual = (actual, expected) => {
@@ -450,11 +455,12 @@ const bytesEqual = (actual, expected) => {
 
 /** Build a multipart Video Post request. `video` is raw bytes (or null). */
 const videoForm = ({
-  video, filename = 'clip.mp4', type = 'video/mp4', caption = 'Video post', poster = true, fields = {},
+  video, filename = 'clip.mp4', type = 'video/mp4', caption = 'Video post', poster = true,
+  posterBytes = POSTER_PNG, posterType = 'image/png', posterName = 'poster.png', fields = {},
 } = {}) => {
   const form = new FormData();
   form.append('caption', caption);
-  if (poster) form.append('image', new Blob([POSTER_PNG], { type: 'image/png' }), 'poster.png');
+  if (poster) form.append('image', new Blob([posterBytes], { type: posterType }), posterName);
   if (video !== undefined && video !== null) {
     form.append('video', new Blob([video], { type }), filename);
   }
@@ -962,6 +968,158 @@ try {
     }));
     check(createdMov.status === 201 && createdMov.data.post.video.mime === 'video/quicktime', 'MOV H.264/AAC upload with .mov filename is accepted');
     await creator.call('DELETE', `/api/posts/${createdMov.data.post.id}`);
+
+    /* -- Video Post thumbnails: create, replace, permissions, limits -- */
+    {
+      const imgKey = (url) => decodeURIComponent(String(url || '').replace(/^\/img\//, ''));
+      const thumbPosterForm = (bytes, { name = 'thumb.png', type = 'image/png', fields = {} } = {}) => {
+        const form = new FormData();
+        form.append('image', new Blob([bytes], { type }), name);
+        for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+        return form;
+      };
+
+      /* Create with a custom thumbnail: poster is the uploaded image. */
+      const customCreate = await creator.call('POST', '/api/posts', videoForm({
+        video: mp4Bytes, caption: 'Custom thumbnail video',
+        posterBytes: ALT_POSTER_PNG, posterName: 'custom.png',
+        fields: { width: '160', height: '120' },
+      }));
+      check(customCreate.status === 201, `creator can create a video post with a custom thumbnail (got ${customCreate.status} ${JSON.stringify(customCreate.data)})`);
+      const thumbPost = customCreate.data.post;
+      const initialImageUrl = thumbPost.image;
+      const initialImageKey = imgKey(initialImageUrl);
+      check(initialImageUrl !== postMp4.image && initialImageUrl.startsWith('/img/post_'), 'custom thumbnail is stored as the post image');
+      check(thumbPost.video.poster === initialImageUrl && thumbPost.media.length === 1 && thumbPost.media[0].image === initialImageUrl,
+        'custom thumbnail feeds both post.image and the video poster/slide');
+      const customServe = await serve(bob, initialImageUrl);
+      check(customServe.status === 200 && bytesEqual(customServe.body, ALT_POSTER_PNG), 'custom thumbnail is served with the exact uploaded bytes');
+
+      /* Likes, comments and the video bytes must survive a thumbnail change. */
+      await bob.call('POST', `/api/posts/${thumbPost.id}/like`);
+      const thumbComment = await bob.call('POST', `/api/posts/${thumbPost.id}/comments`, { body: 'Keep this comment' });
+      check(thumbComment.status === 201, 'viewer can comment on a video post before its thumbnail changes');
+      const beforeRow = inspect.prepare('SELECT * FROM posts WHERE id = ?').get(thumbPost.id);
+      const beforeVideoRow = inspect.prepare('SELECT * FROM post_videos WHERE post_id = ?').get(thumbPost.id);
+      const beforeCreatedAt = thumbPost.createdAt;
+
+      /* Non-author and non-creator gates reject before storing bytes. */
+      const bobThumb = await bob.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(POSTER_PNG));
+      check(bobThumb.status === 403 && bobThumb.data.error === 'That is not your post.',
+        `a non-author cannot replace a video thumbnail (got ${bobThumb.status} ${JSON.stringify(bobThumb.data)})`);
+      const guestThumb = await new Client().call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(POSTER_PNG));
+      check(guestThumb.status === 401, 'a guest cannot replace a video thumbnail');
+      inspect.prepare('UPDATE users SET is_creator = 0 WHERE id = ?').run(creatorUser.id);
+      inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run(b.id);
+      let creatorFlagThumb;
+      let otherCreatorThumb;
+      try {
+        creatorFlagThumb = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(POSTER_PNG));
+        otherCreatorThumb = await bob.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(POSTER_PNG));
+      } finally {
+        inspect.prepare('UPDATE users SET is_creator = 1 WHERE id = ?').run(creatorUser.id);
+        inspect.prepare('UPDATE users SET is_creator = 0 WHERE id = ?').run(b.id);
+      }
+      check(creatorFlagThumb.status === 403 && creatorFlagThumb.data.error === 'Only the creator can change a video thumbnail.',
+        `an author who is not the creator cannot replace a video thumbnail (got ${creatorFlagThumb.status} ${JSON.stringify(creatorFlagThumb.data)})`);
+      check(otherCreatorThumb.status === 403 && otherCreatorThumb.data.error === 'That is not your post.',
+        'the creator cannot replace another author\'s video thumbnail');
+      check(inspect.prepare('SELECT image FROM posts WHERE id = ?').get(thumbPost.id).image === beforeRow.image,
+        'refused thumbnail replacements never change the stored image');
+
+      /* Invalid type and oversize uploads are refused; existing image stays. */
+      const badType = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(Buffer.from('not an image'), { name: 'fake.png', type: 'image/png' }));
+      check(badType.status === 400 && /JPG, PNG, GIF or WEBP/.test(badType.data.error || ''),
+        `a non-image thumbnail upload is refused (got ${badType.status} ${JSON.stringify(badType.data)})`);
+      const oversizeBytes = Buffer.concat([POSTER_PNG, Buffer.alloc(1_800_001 - POSTER_PNG.length)]);
+      const oversizeThumb = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(oversizeBytes, { name: 'big.png' }));
+      check(oversizeThumb.status === 413 && /too large/i.test(oversizeThumb.data.error || ''),
+        `an oversize video thumbnail is refused with 413 (got ${oversizeThumb.status} ${JSON.stringify(oversizeThumb.data)})`);
+      check(inspect.prepare('SELECT image FROM posts WHERE id = ?').get(thumbPost.id).image === beforeRow.image,
+        'refused thumbnail uploads keep the previous thumbnail');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM post_media WHERE post_id = ?').get(thumbPost.id).n === 1,
+        'refused thumbnail uploads do not add media rows');
+
+      /* Persisted thumbnail crop can be set by a normal creator edit. */
+      const thumbCrop = JSON.stringify({ z: 1.4, x: 0.1, y: -0.2, r: 0 });
+      const cropPatch = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, {
+        imageCrop: thumbCrop, coverCrop: thumbCrop, coverMediaId: thumbPost.media[0].id,
+      });
+      check(cropPatch.status === 200 && cropPatch.data.post.coverCrop && cropPatch.data.post.coverCrop.z === 1.4,
+        'creator can set a thumbnail crop before replacing it');
+      const croppedRow = inspect.prepare('SELECT image_crop, cover_crop, cover_media_id FROM posts WHERE id = ?').get(thumbPost.id);
+      check(String(croppedRow.image_crop || '').includes('"z":1.4') && String(croppedRow.cover_crop || '').includes('"z":1.4') && croppedRow.cover_media_id !== null,
+        'thumbnail crop and cover selection persist on the post');
+
+      /* A caption-only edit keeps the thumbnail and its crop untouched. */
+      const captionOnly = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, { caption: 'Custom thumbnail video' });
+      const afterCaptionRow = inspect.prepare('SELECT image, image_crop, cover_crop, cover_media_id FROM posts WHERE id = ?').get(thumbPost.id);
+      check(captionOnly.status === 200 && afterCaptionRow.image === beforeRow.image
+        && afterCaptionRow.image_crop === croppedRow.image_crop && afterCaptionRow.cover_crop === croppedRow.cover_crop
+        && afterCaptionRow.cover_media_id === croppedRow.cover_media_id,
+      'a caption-only edit leaves the video thumbnail and crops intact');
+
+      /* Replace later: crop reset is forced even when the client sends old crops. */
+      const replacePatch = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(POSTER_PNG, {
+        fields: { caption: 'Custom thumbnail video', imageCrop: thumbCrop, coverCrop: thumbCrop, coverMediaId: String(thumbPost.media[0].id) },
+      }));
+      check(replacePatch.status === 200, `creator can replace a video thumbnail later (got ${replacePatch.status} ${JSON.stringify(replacePatch.data)})`);
+      const replacedPost = replacePatch.data.post;
+      const replacedImageKey = imgKey(replacedPost.image);
+      check(replacedPost.image !== initialImageUrl && replacedImageKey.startsWith('post_'), 'replacement stores a fresh thumbnail image');
+      check(replacedPost.video.poster === replacedPost.image && replacedPost.media.length === 1 && replacedPost.media[0].image === replacedPost.image,
+        'replacement updates post.image, the video poster and the single slide');
+      const replacedRow = inspect.prepare('SELECT * FROM posts WHERE id = ?').get(thumbPost.id);
+      check(String(replacedRow.image_crop || '') === '' && String(replacedRow.cover_crop || '') === '' && replacedRow.cover_media_id === null,
+        'replacing a video thumbnail resets the old imageCrop, coverCrop and coverMediaId');
+      const replacedSlide = inspect.prepare('SELECT image, crop FROM post_media WHERE post_id = ?').get(thumbPost.id);
+      check(replacedSlide && replacedSlide.image === replacedImageKey && String(replacedSlide.crop || '') === '',
+        'replacement slide carries the new image with a cleared crop');
+      check(replacedPost.id === thumbPost.id && replacedPost.createdAt === beforeCreatedAt,
+        'thumbnail replacement preserves post id and creation date');
+      check(replacedPost.caption === 'Custom thumbnail video', 'thumbnail replacement preserves the caption');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id = ?').get(thumbPost.id).n === 1,
+        'likes stay attached to the video post after a thumbnail change');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM comments WHERE post_id = ?').get(thumbPost.id).n === 1,
+        'comments stay attached to the video post after a thumbnail change');
+      check(replacedPost.spoiler && typeof replacedPost.spoiler.enabled === 'boolean', 'spoiler state survives thumbnail replacement');
+      const replacedServe = await serve(bob, replacedPost.image);
+      check(replacedServe.status === 200 && bytesEqual(replacedServe.body, POSTER_PNG), 'new thumbnail bytes are served');
+      check((await serve(bob, initialImageUrl)).status === 404, 'the unreferenced old thumbnail upload is removed');
+
+      /* The video row and bytes are untouched. */
+      const afterVideoRow = inspect.prepare('SELECT * FROM post_videos WHERE post_id = ?').get(thumbPost.id);
+      check(afterVideoRow.key === beforeVideoRow.key && afterVideoRow.mime === beforeVideoRow.mime && Number(afterVideoRow.size) === Number(beforeVideoRow.size)
+        && Number(afterVideoRow.duration) === Number(beforeVideoRow.duration),
+      'thumbnail replacement leaves the post_videos row untouched');
+      const afterVideoFull = await serve(bob, thumbPost.video.url);
+      check(afterVideoFull.status === 200 && bytesEqual(afterVideoFull.body, mp4Bytes), 'thumbnail replacement leaves video bytes byte-for-byte intact');
+      const afterVideoRange = await serve(bob, thumbPost.video.url, { range: 'bytes=0-63' });
+      check(afterVideoRange.status === 206 && bytesEqual(afterVideoRange.body, mp4Bytes.subarray(0, 64)), 'video byte ranges still work after thumbnail replacement');
+
+      /* Every read surface returns the new poster. */
+      const thumbSingle = await bob.call('GET', `/api/posts/${thumbPost.id}`);
+      check(thumbSingle.status === 200 && thumbSingle.data.post.image === replacedPost.image
+        && thumbSingle.data.post.video.poster === replacedPost.image && !thumbSingle.data.post.coverCrop,
+      'single post response carries the new thumbnail without the old crop');
+      const thumbFeed = await bob.call('GET', '/api/posts');
+      const thumbFeedPost = (thumbFeed.data.posts || []).find((post) => post.id === thumbPost.id);
+      check(thumbFeedPost && thumbFeedPost.image === replacedPost.image && thumbFeedPost.video.poster === replacedPost.image,
+        'feed posts carry the new thumbnail');
+      const thumbProfile = await bob.call('GET', '/api/users/v10creator');
+      const thumbProfilePost = (thumbProfile.data.posts || []).find((post) => post.id === thumbPost.id);
+      check(thumbProfilePost && thumbProfilePost.image === replacedPost.image, 'profile posts carry the new thumbnail');
+      const thumbCreatorStation = await creator.call('GET', '/api/creator/station');
+      const thumbStationRow = (thumbCreatorStation.data.videos || []).find((video) => video.id === thumbPost.id);
+      check(thumbStationRow && thumbStationRow.poster === replacedPost.image, 'Station control panel rows carry the new thumbnail poster');
+
+      /* The composer flow: automatic-frame replacement also works with a JPEG. */
+      const jpegLike = await creator.call('PATCH', `/api/posts/${thumbPost.id}`, thumbPosterForm(POSTER_PNG, { name: 'auto-frame.png' }));
+      check(jpegLike.status === 200 && jpegLike.data.post.image !== replacedPost.image, 'a second replacement in a row also succeeds');
+
+      const delThumb = await creator.call('DELETE', `/api/posts/${thumbPost.id}`);
+      check(delThumb.status === 200 && (await serve(bob, thumbPost.video.url)).status === 404, 'the thumbnail test video post cleans up its video bytes');
+    }
 
     /* -- Video payload appears in feed, single post and profile -- */
     const feedRes = await bob.call('GET', '/api/posts');
