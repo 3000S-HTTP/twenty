@@ -50,21 +50,46 @@ export function parseCookies(header) {
   return out;
 }
 
-export function readBody(req, limit = 12 * 1024 * 1024) {
+export function readBody(req, limit = 12 * 1024 * 1024, options = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    req.on('data', (chunk) => {
+    let tooLarge = false;
+    let settled = false;
+    const rejectOnce = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const onData = (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(new HttpError(413, 'That file is too large.'));
-        req.destroy();
+        if (!tooLarge) {
+          tooLarge = true;
+          chunks.length = 0; // Release buffered bytes immediately.
+          req.removeListener('data', onData);
+          // Keep draining instead of destroying the socket so the client can
+          // read the clean 413 response rather than a generic network error.
+          req.resume();
+        }
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
+    };
+    req.on('data', onData);
+    req.on('end', () => {
+      if (settled) return;
+      if (tooLarge) {
+        const error = new HttpError(413, options.message || 'That file is too large.', options.code);
+        error.size = size;
+        rejectOnce(error);
+      } else {
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      }
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('error', (error) => rejectOnce(error));
+    req.on('aborted', () => rejectOnce(new HttpError(400, 'Upload interrupted.')));
   });
 }
 

@@ -3,10 +3,11 @@
 import { localizeError } from './i18n.js';
 
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, code = '') {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -34,7 +35,7 @@ async function request(method, path, body) {
   }
 
   if (!response.ok) {
-    throw new ApiError(localizeError(data.error || 'Something went wrong.'), response.status);
+    throw new ApiError(localizeError(data.error || 'Something went wrong.', data.code), response.status, data.code || '');
   }
   return data;
 }
@@ -65,7 +66,7 @@ function uploadWithProgress(path, form, onProgress, options = {}) {
       settled = true;
       reject(error);
     };
-    const failure = (message, status = 0) => new ApiError(localizeError(message), status);
+    const failure = (message, status = 0, code = '') => new ApiError(localizeError(message, code), status, code);
     const abortError = () => {
       const error = new ApiError('Upload cancelled.', 0);
       error.name = 'AbortError';
@@ -76,9 +77,23 @@ function uploadWithProgress(path, form, onProgress, options = {}) {
       failWith(abortError());
       return;
     }
+    let uploadFinished = false;
+    const markUploadFinished = () => {
+      if (uploadFinished || settled) return;
+      uploadFinished = true;
+      if (typeof options.onProcessing === 'function') options.onProcessing();
+      else if (onProgress) onProgress(1);
+    };
     xhr.upload.addEventListener('progress', (event) => {
-      if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
+      if (!event.lengthComputable || !onProgress) return;
+      const ratio = event.loaded / event.total;
+      if (ratio >= 1) {
+        markUploadFinished();
+        return;
+      }
+      onProgress(ratio);
     });
+    xhr.upload.addEventListener('load', markUploadFinished);
     xhr.addEventListener('load', () => {
       let data = {};
       try {
@@ -87,7 +102,12 @@ function uploadWithProgress(path, form, onProgress, options = {}) {
         data = {};
       }
       if (xhr.status >= 200 && xhr.status < 300) succeed(data);
-      else failWith(failure(data.error || 'Something went wrong.', xhr.status));
+      else {
+        const fallback = xhr.status === 413
+          ? { error: 'That upload is too large for the server. Please choose a smaller file.', code: 'UPLOAD_TOO_LARGE' }
+          : { error: 'Something went wrong.', code: '' };
+        failWith(failure(data.error || fallback.error, xhr.status, data.code || fallback.code));
+      }
     });
     xhr.addEventListener('error', () => failWith(failure('You appear to be offline.')));
     xhr.addEventListener('abort', () => failWith(abortError()));
@@ -206,7 +226,9 @@ export const api = {
   updateCreatorStation: (data) => request('PUT', '/api/creator/station', data),
   uploadStationMedia: (form, onProgress, options = {}) => (
     typeof onProgress === 'function'
-      ? uploadWithProgress('/api/creator/station/media', form, onProgress, { method: 'POST', signal: options.signal })
+      ? uploadWithProgress('/api/creator/station/media', form, onProgress, {
+          method: 'POST', signal: options.signal, onProcessing: options.onProcessing,
+        })
       : request('POST', '/api/creator/station/media', form)
   ),
   deleteStationMedia: (id) => request('DELETE', `/api/creator/station/media/${Number(id)}`),

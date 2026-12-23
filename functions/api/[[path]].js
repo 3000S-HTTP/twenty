@@ -13,7 +13,9 @@ import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '..
 import { inspectPostVideo, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
 import {
   stationPosition, stationTotalDuration, parseStationItemRef, stationItemKey,
-  MAX_STATION_VIDEO_BYTES, MAX_STATION_AUDIO_BYTES, MAX_STATION_MEDIA_BYTES, STATION_FULL_MESSAGE,
+  MAX_STATION_VIDEO_BYTES, MAX_STATION_AUDIO_BYTES, MAX_STATION_MEDIA_BYTES, MAX_STATION_UPLOAD_BYTES,
+  STATION_FULL_MESSAGE, STATION_VIDEO_TOO_LARGE_MESSAGE, UPLOAD_TOO_LARGE_MESSAGE, UPLOAD_STORAGE_FAILED_MESSAGE,
+  STATION_ERROR_CODES,
 } from '../../shared/station.js';
 import {
   ONLINE_WINDOW_MS,
@@ -202,9 +204,10 @@ function normalizeArticleBody(value) {
 const MESSAGE_REACTIONS = ['heart', 'star', 'sparkle', 'thumbsUp'];
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -1677,7 +1680,7 @@ async function saveAudio(env, file, prefix, maxBytes) {
   for (let offset = 0, part = 0; offset < buffer.byteLength; offset += AUDIO_PART_BYTES, part += 1) {
     statements.push(
       env.DB.prepare('INSERT INTO upload_parts (key, part, bytes) VALUES (?, ?, ?)')
-        .bind(key, part, buffer.slice(offset, Math.min(offset + AUDIO_PART_BYTES, buffer.byteLength))),
+        .bind(key, part, buffer.subarray(offset, Math.min(offset + AUDIO_PART_BYTES, buffer.byteLength))),
     );
   }
   await env.DB.batch(statements);
@@ -1708,7 +1711,7 @@ async function saveBinaryUpload(env, key, type, buffer) {
   for (let offset = 0, part = 0; offset < buffer.byteLength; offset += AUDIO_PART_BYTES, part += 1) {
     statements.push(
       env.DB.prepare('INSERT INTO upload_parts (key, part, bytes) VALUES (?, ?, ?)')
-        .bind(key, part, buffer.slice(offset, Math.min(offset + AUDIO_PART_BYTES, buffer.byteLength))),
+        .bind(key, part, buffer.subarray(offset, Math.min(offset + AUDIO_PART_BYTES, buffer.byteLength))),
     );
   }
   await env.DB.batch(statements);
@@ -8801,135 +8804,210 @@ async function updateCreatorStation(request, env, { user }) {
 
 /* ---- Station media library: uploads and deletes ---------------------- */
 
+function logStationUploadFailure(stage, error, size) {
+  const code = error instanceof HttpError
+    ? (error.code || 'REJECTED')
+    : STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED;
+  const relevantSize = error instanceof HttpError && Number.isFinite(error.size)
+    ? error.size
+    : (Number.isFinite(size) ? size : 0);
+  const entry = { stage, code, size: relevantSize };
+  if (!(error instanceof HttpError)) entry.error = error && error.name ? error.name : 'Error';
+  if (error instanceof HttpError && error.status < 500 && code !== STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED) {
+    console.warn('[station-upload]', entry);
+  } else {
+    console.error('[station-upload]', entry);
+  }
+}
+
 async function uploadStationMedia(request, env, { user }) {
   requireCreator(user, 'Only the creator can add Station media.');
-  const contentType = request.headers.get('content-type') || '';
-  if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
-  const form = await request.formData();
-  const fileOf = (name) => {
-    const value = form.get(name);
-    return value && typeof value !== 'string' && value.size > 0 ? value : null;
-  };
-  const videoFile = fileOf('video');
-  const audioFile = fileOf('audio');
-  const genericFile = fileOf('file') || fileOf('media');
-  if (videoFile && audioFile) throw new HttpError(400, 'Upload one video or one audio track at a time.');
-  let kind = videoFile ? 'video' : audioFile ? 'audio' : '';
-  if (!kind && genericFile) {
-    const wanted = String(form.get('kind') || '').toLowerCase();
-    if (wanted !== 'video' && wanted !== 'audio') {
-      throw new HttpError(400, 'Choose whether to upload a video or an audio track.');
-    }
-    kind = wanted;
-  }
-  const file = videoFile || audioFile || genericFile;
-  if (!kind || !file) throw new HttpError(400, 'Please choose a video or audio file.');
-
-  const title = clampText(form.get('title'), 80);
-  const artist = clampText(form.get('artist'), 60);
-  const buffer = new Uint8Array(await file.arrayBuffer());
-  let info = null;
-  let mime = '';
-  let audioExt = '';
-  let duration = 0;
-  let width = null;
-  let height = null;
-
-  if (kind === 'video') {
-    if (buffer.byteLength > MAX_STATION_VIDEO_BYTES) {
-      throw new HttpError(413, 'That video is too large. Please choose a file under 15 MB.');
-    }
-    info = inspectPostVideo(buffer, { name: file.name, mime: file.type });
-    if (!info.ok) throw new HttpError(info.code === 'TOO_LARGE' ? 413 : 400, info.message);
-    const meta = resolvePostVideoMeta(info, {
-      duration: form.get('duration'), width: form.get('width'), height: form.get('height'),
-    });
-    duration = meta.duration || 0;
-    width = meta.width || null;
-    height = meta.height || null;
-    mime = info.mime;
-  } else {
-    if (!title) throw new HttpError(400, 'Give your track a name.');
-    if (buffer.byteLength > MAX_STATION_AUDIO_BYTES) {
-      throw new HttpError(413, 'That audio track is too large. Please pick one under 5 MB.');
-    }
-    audioExt = detectAudio(buffer);
-    if (!audioExt) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
-    const seconds = Number(form.get('duration'));
-    duration = Number.isFinite(seconds) && seconds > 0 && seconds <= 86400
-      ? Math.round(seconds * 1000) / 1000 : 0;
-    mime = MIME_BY_AUDIO_EXT[audioExt] || 'audio/mpeg';
-  }
-
-  const posterFile = fileOf('poster') || fileOf('cover') || fileOf('image');
-  let posterBytes = 0;
-  if (posterFile) {
-    if (posterFile.size > MAX_IMAGE_BYTES) throw new HttpError(413, 'That image is too large.');
-    const posterHead = new Uint8Array(await posterFile.slice(0, 16).arrayBuffer());
-    if (!detectImage(posterHead)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
-    posterBytes = posterFile.size;
-  }
-  if ((await stationUsedBytes(env, user.id)) + buffer.byteLength + posterBytes > MAX_STATION_MEDIA_BYTES) {
-    throw new HttpError(413, STATION_FULL_MESSAGE);
-  }
-
-  let mediaKey = null;
-  let imageKey = null;
+  let stage = 'request';
+  let fileBytes = 0;
   try {
+    const contentType = request.headers.get('content-type') || '';
+    if (!contentType.includes('multipart/form-data')) throw new HttpError(400, 'Expected an upload.');
+    stage = 'read_body';
+    const declaredLength = Number(request.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_STATION_UPLOAD_BYTES) {
+      const error = new HttpError(413, UPLOAD_TOO_LARGE_MESSAGE, STATION_ERROR_CODES.UPLOAD_TOO_LARGE);
+      error.size = declaredLength;
+      throw error;
+    }
+    stage = 'parse';
+    let form;
+    try {
+      form = await request.formData();
+    } catch {
+      throw new HttpError(400, 'Malformed upload.');
+    }
+    const fileOf = (name) => {
+      const value = form.get(name);
+      return value && typeof value !== 'string' && value.size > 0 ? value : null;
+    };
+    const videoFile = fileOf('video');
+    const audioFile = fileOf('audio');
+    const genericFile = fileOf('file') || fileOf('media');
+    if (videoFile && audioFile) throw new HttpError(400, 'Upload one video or one audio track at a time.');
+    let kind = videoFile ? 'video' : audioFile ? 'audio' : '';
+    if (!kind && genericFile) {
+      const wanted = String(form.get('kind') || '').toLowerCase();
+      if (wanted !== 'video' && wanted !== 'audio') {
+        throw new HttpError(400, 'Choose whether to upload a video or an audio track.');
+      }
+      kind = wanted;
+    }
+    const file = videoFile || audioFile || genericFile;
+    if (!kind || !file) throw new HttpError(400, 'Please choose a video or audio file.');
+    fileBytes = file.size;
+    if (file.size > MAX_STATION_UPLOAD_BYTES) {
+      throw new HttpError(413, UPLOAD_TOO_LARGE_MESSAGE, STATION_ERROR_CODES.UPLOAD_TOO_LARGE);
+    }
+
+    const title = clampText(form.get('title'), 80);
+    const artist = clampText(form.get('artist'), 60);
+    let buffer = null;
+    let info = null;
+    let mime = '';
+    let audioExt = '';
+    let duration = 0;
+    let width = null;
+    let height = null;
+
     if (kind === 'video') {
-      mediaKey = await savePostVideoBuffer(env, buffer, info, 'stationvideo');
+      stage = 'validate_video';
+      if (file.size > MAX_STATION_VIDEO_BYTES) {
+        throw new HttpError(413, STATION_VIDEO_TOO_LARGE_MESSAGE, STATION_ERROR_CODES.VIDEO_TOO_LARGE);
+      }
+      // Read the video bytes once, after the cheap size check, and reuse the
+      // same buffer for validation and D1 part views (no extra whole-file copy).
+      buffer = new Uint8Array(await file.arrayBuffer());
+      if (buffer.byteLength > MAX_STATION_VIDEO_BYTES) {
+        throw new HttpError(413, STATION_VIDEO_TOO_LARGE_MESSAGE, STATION_ERROR_CODES.VIDEO_TOO_LARGE);
+      }
+      info = inspectPostVideo(buffer, { name: file.name, mime: file.type }, {
+        maxBytes: MAX_STATION_VIDEO_BYTES,
+        tooLargeMessage: STATION_VIDEO_TOO_LARGE_MESSAGE,
+      });
+      if (!info.ok) {
+        throw new HttpError(
+          info.code === 'TOO_LARGE' ? 413 : 400,
+          info.message,
+          info.code === 'TOO_LARGE' ? STATION_ERROR_CODES.VIDEO_TOO_LARGE : STATION_ERROR_CODES.UNSUPPORTED_VIDEO,
+        );
+      }
+      const meta = resolvePostVideoMeta(info, {
+        duration: form.get('duration'), width: form.get('width'), height: form.get('height'),
+      });
+      duration = meta.duration || 0;
+      width = meta.width || null;
+      height = meta.height || null;
+      mime = info.mime;
     } else {
-      mediaKey = await saveBinaryUpload(
-        env, `stationaudio_${randomToken(8)}.${audioExt}`, MIME_BY_AUDIO_EXT[audioExt], buffer,
-      );
+      stage = 'validate_audio';
+      if (!title) throw new HttpError(400, 'Give your track a name.');
+      if (file.size > MAX_STATION_AUDIO_BYTES) {
+        throw new HttpError(413, 'That audio track is too large. Please pick one under 5 MB.');
+      }
+      buffer = new Uint8Array(await file.arrayBuffer());
+      if (buffer.byteLength > MAX_STATION_AUDIO_BYTES) {
+        throw new HttpError(413, 'That audio track is too large. Please pick one under 5 MB.');
+      }
+      audioExt = detectAudio(buffer);
+      if (!audioExt) throw new HttpError(400, 'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
+      const seconds = Number(form.get('duration'));
+      duration = Number.isFinite(seconds) && seconds > 0 && seconds <= 86400
+        ? Math.round(seconds * 1000) / 1000 : 0;
+      mime = MIME_BY_AUDIO_EXT[audioExt] || 'audio/mpeg';
     }
-    if (posterFile) {
-      imageKey = await saveUpload(env, posterFile, kind === 'audio' ? 'stationcover' : 'stationposter', MAX_IMAGE_BYTES);
-    }
-  } catch (error) {
-    if (mediaKey) await removeUpload(env, mediaKey);
-    if (imageKey) await removeUpload(env, imageKey);
-    throw error;
-  }
 
-  const stamp = Date.now();
-  let mediaId = 0;
-  try {
-    await env.DB.prepare(
-      `INSERT INTO station_media
-         (user_id, kind, media_key, media_mime, media_size, duration, width, height,
-          image_key, image_size, title, artist, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(user.id, kind, mediaKey, mime, buffer.byteLength, duration, width, height,
-      imageKey, posterBytes, title, artist, stamp).run();
-    const inserted = await env.DB.prepare('SELECT id FROM station_media WHERE media_key = ? AND user_id = ?')
-      .bind(mediaKey, user.id).first();
-    mediaId = inserted ? Number(inserted.id) : 0;
-    if (mediaId && String(form.get('addToPlaylist') ?? 'true') !== 'false') {
-      const last = await env.DB.prepare('SELECT COALESCE(MAX(position), -1) AS pos FROM station_playlist WHERE user_id = ?')
-        .bind(user.id).first();
-      await env.DB.prepare(
-        `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
-         VALUES (?, ?, 'media', NULL, ?, ?, ?)`,
-      ).bind(user.id, kind, mediaId, Number(last && last.pos) + 1, stamp).run();
+    stage = 'validate_poster';
+    const posterFile = fileOf('poster') || fileOf('cover') || fileOf('image');
+    let posterBytes = 0;
+    if (posterFile) {
+      if (posterFile.size > MAX_IMAGE_BYTES) throw new HttpError(413, 'That image is too large.');
+      const posterHead = new Uint8Array(await posterFile.slice(0, 16).arrayBuffer());
+      if (!detectImage(posterHead)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+      posterBytes = posterFile.size;
     }
-  } catch (error) {
-    if (mediaId) {
+    stage = 'quota';
+    if ((await stationUsedBytes(env, user.id)) + buffer.byteLength + posterBytes > MAX_STATION_MEDIA_BYTES) {
+      throw new HttpError(413, STATION_FULL_MESSAGE, STATION_ERROR_CODES.STATION_STORAGE_FULL);
+    }
+
+    let mediaKey = null;
+    let imageKey = null;
+    try {
+      stage = 'store_media';
+      if (kind === 'video') {
+        mediaKey = await savePostVideoBuffer(env, buffer, info, 'stationvideo');
+      } else {
+        mediaKey = await saveBinaryUpload(
+          env, `stationaudio_${randomToken(8)}.${audioExt}`, MIME_BY_AUDIO_EXT[audioExt], buffer,
+        );
+      }
+      if (posterFile) {
+        stage = 'store_poster';
+        imageKey = await saveUpload(env, posterFile, kind === 'audio' ? 'stationcover' : 'stationposter', MAX_IMAGE_BYTES);
+      }
+    } catch (error) {
+      if (mediaKey) await removeUpload(env, mediaKey);
+      if (imageKey) await removeUpload(env, imageKey);
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(500, UPLOAD_STORAGE_FAILED_MESSAGE, STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED);
+    }
+
+    const stamp = Date.now();
+    let mediaId = 0;
+    let row = null;
+    try {
+      stage = 'db_insert';
+      const inserted = await env.DB.prepare(
+        `INSERT INTO station_media
+           (user_id, kind, media_key, media_mime, media_size, duration, width, height,
+            image_key, image_size, title, artist, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(user.id, kind, mediaKey, mime, buffer.byteLength, duration, width, height,
+        imageKey, posterBytes, title, artist, stamp).run();
+      mediaId = Number(inserted && inserted.meta && inserted.meta.last_row_id) || 0;
+      if (!mediaId) {
+        const found = await env.DB.prepare('SELECT id FROM station_media WHERE media_key = ? AND user_id = ?')
+          .bind(mediaKey, user.id).first();
+        mediaId = found ? Number(found.id) : 0;
+      }
+      if (!mediaId) throw new Error('Station media row missing after insert');
+      if (String(form.get('addToPlaylist') ?? 'true') !== 'false') {
+        const last = await env.DB.prepare('SELECT COALESCE(MAX(position), -1) AS pos FROM station_playlist WHERE user_id = ?')
+          .bind(user.id).first();
+        await env.DB.prepare(
+          `INSERT INTO station_playlist (user_id, kind, source, post_id, media_id, position, created_at)
+           VALUES (?, ?, 'media', NULL, ?, ?, ?)`,
+        ).bind(user.id, kind, mediaId, Number(last && last.pos) + 1, stamp).run();
+      }
+      row = await env.DB.prepare('SELECT * FROM station_media WHERE id = ?').bind(mediaId).first();
+      if (!row) throw new Error('Station media row missing after insert');
+    } catch (error) {
       try {
-        await env.DB.prepare("DELETE FROM station_playlist WHERE user_id = ? AND source = 'media' AND media_id = ?")
-          .bind(user.id, mediaId).run();
+        if (mediaId) {
+          await env.DB.prepare("DELETE FROM station_playlist WHERE user_id = ? AND source = 'media' AND media_id = ?")
+            .bind(user.id, mediaId).run();
+        }
       } catch { /* table may not exist */ }
       try {
-        await env.DB.prepare('DELETE FROM station_media WHERE id = ?').bind(mediaId).run();
+        await env.DB.prepare('DELETE FROM station_media WHERE media_key = ? AND user_id = ?')
+          .bind(mediaKey, user.id).run();
       } catch { /* ignore */ }
+      await removeUpload(env, mediaKey);
+      if (imageKey) await removeUpload(env, imageKey);
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(500, UPLOAD_STORAGE_FAILED_MESSAGE, STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED);
     }
-    await removeUpload(env, mediaKey);
-    if (imageKey) await removeUpload(env, imageKey);
+
+    return json(201, { media: stationMediaView(row), station: await creatorStationPayload(env, user) });
+  } catch (error) {
+    logStationUploadFailure(stage, error, fileBytes);
     throw error;
   }
-
-  const row = await env.DB.prepare('SELECT * FROM station_media WHERE id = ?').bind(mediaId).first();
-  return json(201, { media: stationMediaView(row), station: await creatorStationPayload(env, user) });
 }
 
 async function deleteStationMedia(_request, env, { user, params }) {
@@ -9237,7 +9315,11 @@ export async function onRequest(context) {
   try {
     return await route(request, env, context);
   } catch (error) {
-    if (error instanceof HttpError) return json(error.status, { error: error.message });
+    if (error instanceof HttpError) {
+      const payload = { error: error.message };
+      if (error.code) payload.code = error.code;
+      return json(error.status, payload);
+    }
     console.error('[pixelgram] api error:', error);
     return json(500, { error: 'Something went wrong on our side.' });
   }

@@ -9,14 +9,29 @@
 
 /**
  * Station media limits and mixed-playlist helpers shared by both backends.
- * Uploaded Station videos keep the 15 MB Video Post ceiling, audio tracks keep
- * the 5 MB song ceiling, and the creator's Station library as a whole is capped
- * at 100 MB (media bytes + poster/cover bytes).
+ * Uploaded Station videos are capped at 25 MiB (separate from the 15 MB Video
+ * Post limit), audio tracks keep the 5 MB song ceiling, and the creator's
+ * Station library as a whole is capped at 100 MiB (media bytes + poster/cover
+ * bytes). The multipart request ceiling leaves room for the largest video plus
+ * a poster and multipart framing.
  */
-export const MAX_STATION_VIDEO_BYTES = 15 * 1024 * 1024;
+export const MAX_STATION_VIDEO_BYTES = 25 * 1024 * 1024;
 export const MAX_STATION_AUDIO_BYTES = 5_000_000;
 export const MAX_STATION_MEDIA_BYTES = 100 * 1024 * 1024;
+export const MAX_STATION_UPLOAD_BYTES = 36 * 1024 * 1024;
 export const STATION_FULL_MESSAGE = 'The Station is full. It can hold up to 100 MB of media; remove something first.';
+export const STATION_VIDEO_TOO_LARGE_MESSAGE = 'That video is too large. Please choose a file under 25 MB.';
+export const UPLOAD_TOO_LARGE_MESSAGE = 'That upload is too large for the server. Please choose a smaller file.';
+export const UPLOAD_STORAGE_FAILED_MESSAGE = 'The upload could not be stored right now. Please try again.';
+
+/** Structured API error codes shared by the Station upload endpoints. */
+export const STATION_ERROR_CODES = {
+  VIDEO_TOO_LARGE: 'VIDEO_TOO_LARGE',
+  STATION_STORAGE_FULL: 'STATION_STORAGE_FULL',
+  UNSUPPORTED_VIDEO: 'UNSUPPORTED_VIDEO',
+  UPLOAD_TOO_LARGE: 'UPLOAD_TOO_LARGE',
+  UPLOAD_STORAGE_FAILED: 'UPLOAD_STORAGE_FAILED',
+};
 
 /** Parse one mixed-playlist reference into `{ source: 'post'|'media', id }`.
  *  Accepts a post id (number or digit string), `post:12`, `media:5`, or an

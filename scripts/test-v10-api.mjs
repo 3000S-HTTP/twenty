@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,7 +19,12 @@ import {
   MAX_STATION_AUDIO_BYTES,
   MAX_STATION_VIDEO_BYTES,
   MAX_STATION_MEDIA_BYTES,
+  MAX_STATION_UPLOAD_BYTES,
   STATION_FULL_MESSAGE,
+  STATION_VIDEO_TOO_LARGE_MESSAGE,
+  UPLOAD_TOO_LARGE_MESSAGE,
+  UPLOAD_STORAGE_FAILED_MESSAGE,
+  STATION_ERROR_CODES,
 } from '../shared/station.js';
 import { MAX_POST_VIDEO_BYTES } from '../shared/video.js';
 
@@ -1244,20 +1249,22 @@ try {
 
       /* -- Rejections: limits, types, HEVC MOV, titles -- */
       const rowsBeforeReject = inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n;
-      const rejectUpload = async (label, form, status, message) => {
+      const rejectUpload = async (label, form, status, message, code) => {
         const res = await creator.call('POST', '/api/creator/station/media', form);
-        check(res.status === status && res.data && res.data.error === message,
-          `Station upload rejection: ${label} (got ${res.status} ${JSON.stringify(res.data)})`);
+        check(res.status === status && res.data && res.data.error === message
+          && (code === undefined || res.data.code === code),
+        `Station upload rejection: ${label} (got ${res.status} ${JSON.stringify(res.data)})`);
       };
       await rejectUpload('audio without title', stationMediaForm({ audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg' }), 400, 'Give your track a name.');
       await rejectUpload('audio with non-audio bytes', stationMediaForm({ audio: Buffer.from('this is definitely not audio data'), filename: 'fake.mp3', type: 'audio/mpeg', fields: { title: 'Fake' } }), 400,
         'Please choose an MP3, M4A, OGG, WAV, WEBM or AAC file.');
       await rejectUpload('audio over 5 MB', stationMediaForm({ audio: Buffer.concat([mp3Bytes, Buffer.alloc(MAX_STATION_AUDIO_BYTES)]), filename: 'big.mp3', type: 'audio/mpeg', fields: { title: 'Big audio' } }), 413,
         'That audio track is too large. Please pick one under 5 MB.');
-      await rejectUpload('video over 15 MB', stationMediaForm({ video: Buffer.concat([mp4Bytes, Buffer.alloc(MAX_STATION_VIDEO_BYTES)]), filename: 'big.mp4' }), 413,
-        'That video is too large. Please choose a file under 15 MB.');
+      await rejectUpload('video over 25 MB', stationMediaForm({ video: Buffer.concat([mp4Bytes, Buffer.alloc(MAX_STATION_VIDEO_BYTES)]), filename: 'big.mp4' }), 413,
+        STATION_VIDEO_TOO_LARGE_MESSAGE, STATION_ERROR_CODES.VIDEO_TOO_LARGE);
       await rejectUpload('HEVC MOV', stationMediaForm({ video: fixture('hevc.mov'), filename: 'hevc.mov', type: 'video/quicktime', fields: { title: 'HEVC' } }), 400,
-        'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.');
+        'HEVC (H.265) video is not supported because many browsers cannot play it. Please export as H.264 (MP4 or MOV) and try again.',
+        STATION_ERROR_CODES.UNSUPPORTED_VIDEO);
       const bothForm = stationMediaForm({ video: mp4Bytes, filename: 'clip.mp4', fields: { title: 'Both' } });
       bothForm.append('audio', new Blob([mp3Bytes], { type: 'audio/mpeg' }), 'tone.mp3');
       await rejectUpload('video and audio together', bothForm, 400, 'Upload one video or one audio track at a time.');
@@ -1267,6 +1274,95 @@ try {
       const jsonUpload = await creator.call('POST', '/api/creator/station/media', { title: 'JSON' });
       check(jsonUpload.status === 400 && jsonUpload.data.error === 'Expected an upload.', 'Station upload requires multipart form data');
       check(inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n === rowsBeforeReject, 'rejected Station uploads store no station_media rows');
+
+      /* -- Station video limit is 25 MiB while Video Posts stay at 15 MB -- */
+      check(MAX_STATION_VIDEO_BYTES === 25 * 1024 * 1024 && MAX_POST_VIDEO_BYTES === 15 * 1024 * 1024,
+        'Station video limit is 25 MiB and the Video Post limit stays 15 MB');
+      const beforeMax = await creator.call('GET', '/api/creator/station');
+      const maxStationBytes = paddedMp4(mp4Bytes, MAX_STATION_VIDEO_BYTES);
+      const maxStationUpload = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        video: maxStationBytes, filename: 'max25.mp4', poster: true,
+        fields: { title: 'Exact 25 MiB', addToPlaylist: 'false' },
+      }));
+      check(maxStationUpload.status === 201, `Station accepts an exact 25 MiB video (got ${maxStationUpload.status} ${JSON.stringify(maxStationUpload.data)})`);
+      const maxMedia = maxStationUpload.data.media;
+      const maxMediaKey = maxMedia.url.split('/').pop();
+      check(maxMedia.kind === 'video' && maxMedia.size === MAX_STATION_VIDEO_BYTES && maxMedia.mime === 'video/mp4'
+        && maxMedia.title === 'Exact 25 MiB' && maxMedia.poster, '25 MiB Station video stores accurate metadata and poster');
+      check(maxStationUpload.data.station.usedBytes === beforeMax.data.usedBytes + MAX_STATION_VIDEO_BYTES + POSTER_PNG.length,
+        '25 MiB Station video accounts for media and poster bytes');
+      const maxFull = await serve(bob, maxMedia.url);
+      check(maxFull.status === 200 && maxFull.body.length === MAX_STATION_VIDEO_BYTES && bytesEqual(maxFull.body, maxStationBytes),
+        '25 MiB Station video is served back byte-for-byte');
+      const maxRange = await serve(bob, maxMedia.url, { range: 'bytes=1499990-1500030' });
+      check(maxRange.status === 206 && bytesEqual(maxRange.body, maxStationBytes.subarray(1499990, 1500031)),
+        '25 MiB Station video supports ranges across D1 chunk boundaries');
+      if (TARGET === 'cf') {
+        const maxMeta = inspect.prepare('SELECT size FROM uploads WHERE key = ?').get(maxMediaKey);
+        const maxParts = inspect.prepare('SELECT part, length(bytes) AS n FROM upload_parts WHERE key = ? ORDER BY part ASC').all(maxMediaKey);
+        const expectedParts = Math.ceil(MAX_STATION_VIDEO_BYTES / 1_500_000);
+        check(maxMeta && Number(maxMeta.size) === MAX_STATION_VIDEO_BYTES
+          && maxParts.length === expectedParts
+          && maxParts.every((row, index) => Number(row.part) === index && Number(row.n) > 0)
+          && maxParts.reduce((sum, row) => sum + Number(row.n), 0) === MAX_STATION_VIDEO_BYTES,
+        '25 MiB Station video is stored as ordered D1 parts with an exact size');
+      } else {
+        const maxPath = join(work, 'data', 'uploads', maxMediaKey);
+        check(existsSync(maxPath) && statSync(maxPath).size === MAX_STATION_VIDEO_BYTES,
+          '25 MiB Station video is stored on disk with an exact size');
+      }
+      const delMax = await creator.call('DELETE', `/api/creator/station/media/${maxMedia.id}`);
+      check(delMax.status === 200 && delMax.data.station.usedBytes === maxStationUpload.data.station.usedBytes - (MAX_STATION_VIDEO_BYTES + POSTER_PNG.length),
+        'deleting the 25 MiB Station video frees its bytes');
+      if (TARGET === 'cf') {
+        check(!inspect.prepare('SELECT 1 AS x FROM uploads WHERE key = ?').get(maxMediaKey)
+          && inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(maxMediaKey).n === 0,
+        'deleting the 25 MiB Station video leaves no D1 upload or parts rows');
+      } else {
+        check(!existsSync(join(work, 'data', 'uploads', maxMediaKey)), 'deleting the 25 MiB Station video removes its file');
+      }
+
+      /* -- Request body beyond the multipart ceiling returns a clean 413 -- */
+      const overServerBytes = Buffer.alloc(MAX_STATION_UPLOAD_BYTES + 1024);
+      const overServer = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+        video: overServerBytes, filename: 'huge.mp4', fields: { title: 'Over server cap' },
+      }));
+      check(overServer.status === 413 && overServer.data && overServer.data.code === STATION_ERROR_CODES.UPLOAD_TOO_LARGE
+        && overServer.data.error === UPLOAD_TOO_LARGE_MESSAGE,
+      `upload beyond the multipart limit returns a structured 413 (got ${overServer.status} ${JSON.stringify(overServer.data)})`);
+      check(inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Over server cap'").get().n === 0,
+        'oversize request stores no station_media row');
+
+      /* -- Storage failures return a structured code and leave nothing behind -- */
+      const rowsBeforeStorageFail = inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n;
+      let storageFail;
+      if (TARGET === 'cf') {
+        inspect.exec('ALTER TABLE uploads RENAME TO uploads_tmp');
+        try {
+          storageFail = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+            video: mp4Bytes, filename: 'fail.mp4', fields: { title: 'Storage failure' },
+          }));
+        } finally {
+          inspect.exec('ALTER TABLE uploads_tmp RENAME TO uploads');
+        }
+      } else {
+        const uploadsDir = join(work, 'data', 'uploads');
+        const uploadsTmp = join(work, 'data', 'uploads_tmp');
+        renameSync(uploadsDir, uploadsTmp);
+        try {
+          storageFail = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
+            video: mp4Bytes, filename: 'fail.mp4', fields: { title: 'Storage failure' },
+          }));
+        } finally {
+          renameSync(uploadsTmp, uploadsDir);
+        }
+      }
+      check(storageFail.status === 500 && storageFail.data && storageFail.data.code === STATION_ERROR_CODES.UPLOAD_STORAGE_FAILED
+        && storageFail.data.error === UPLOAD_STORAGE_FAILED_MESSAGE,
+      `storage failure returns UPLOAD_STORAGE_FAILED (got ${storageFail.status} ${JSON.stringify(storageFail.data)})`);
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM station_media').get().n === rowsBeforeStorageFail
+        && inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Storage failure'").get().n === 0,
+      'storage failure stores no station_media row');
 
       /* -- 100 MB Station cap -- */
       const beforeCap = await creator.call('GET', '/api/creator/station');
@@ -1281,7 +1377,9 @@ try {
       const capReject = await creator.call('POST', '/api/creator/station/media', stationMediaForm({
         audio: mp3Bytes, filename: 'tone.mp3', type: 'audio/mpeg', fields: { title: 'Over cap' },
       }));
-      check(capReject.status === 413 && capReject.data.error === STATION_FULL_MESSAGE, 'upload above the 100 MB Station cap is refused with a clear message');
+      check(capReject.status === 413 && capReject.data.error === STATION_FULL_MESSAGE
+        && capReject.data.code === STATION_ERROR_CODES.STATION_STORAGE_FULL,
+      'upload above the 100 MB Station cap is refused with a clear message and code');
       check(inspect.prepare("SELECT COUNT(*) AS n FROM station_media WHERE title = 'Over cap'").get().n === 0, 'cap-refused upload stores no station_media row');
       inspect.prepare('DELETE FROM station_media WHERE id = ?').run(fillerId);
 

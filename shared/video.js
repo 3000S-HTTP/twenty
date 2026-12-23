@@ -513,15 +513,25 @@ function inspectWebm(bytes, view) {
  *   audioCodec: string|null, duration: number|null, width: number|null, height: number|null}
  *   | {ok: false, code: string, message: string}}
  */
-export function inspectPostVideo(input, meta = {}) {
+export function inspectPostVideo(input, meta = {}, options = {}) {
   let bytes;
   if (input instanceof Uint8Array) bytes = input;
   else if (input instanceof ArrayBuffer) bytes = new Uint8Array(input);
   else if (ArrayBuffer.isView(input)) bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   else return fail('EMPTY');
 
+  const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0
+    ? options.maxBytes
+    : MAX_POST_VIDEO_BYTES;
   if (!bytes.byteLength) return fail('EMPTY');
-  if (bytes.byteLength > MAX_POST_VIDEO_BYTES) return fail('TOO_LARGE');
+  if (bytes.byteLength > maxBytes) {
+    const mb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+    const message = options.tooLargeMessage
+      || (maxBytes === MAX_POST_VIDEO_BYTES
+        ? MESSAGES.TOO_LARGE
+        : `That video is too large. Please choose a file under ${mb} MB.`);
+    return fail('TOO_LARGE', { message });
+  }
 
   const view = viewOf(bytes);
   // WebM / Matroska begins with the EBML header magic.

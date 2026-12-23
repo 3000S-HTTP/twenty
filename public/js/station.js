@@ -66,11 +66,11 @@ export function stationPosition({ serverTime, startedAt, durations } = {}) {
 const STATION_REFRESH_MS = 20000;
 const STATION_TICK_MS = 500;
 const DRIFT_LIMIT = 1.25;
-const MAX_STATION_VIDEO_BYTES = 15 * 1024 * 1024;
+const MAX_STATION_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_STATION_AUDIO_BYTES = 5_000_000;
 const MAX_STATION_MEDIA_BYTES = 100 * 1024 * 1024;
 /** Source ceiling when in-browser compression is available (final upload is
- *  still capped at 15 MB). Keeps memory use bounded on phones and desktops. */
+ *  still capped at 25 MB). Keeps memory use bounded on phones and desktops. */
 const MAX_STATION_VIDEO_SOURCE_BYTES = 100 * 1024 * 1024;
 const VIDEO_READY_TIMEOUT_MS = 20000;
 
@@ -1477,6 +1477,7 @@ export function stationSection(source) {
 
           let audioBlob = audioFile;
           let audioName = audioFile.name || 'track';
+          let coverBytes = 0;
           let duration = audioDuration;
           try {
             if (useCompress) {
@@ -1522,17 +1523,30 @@ export function stationSection(source) {
                 coverBlob = coverFile;
               }
               if (coverBlob.size > MAX_UPLOAD_BYTES) throw new Error(t('songs.coverTooLarge'));
+              coverBytes = coverBlob.size;
               form.append('cover', coverBlob, coverFile.name || 'cover');
+            }
+            if (panel && Number.isFinite(panel.remainingBytes) && audioBlob.size + coverBytes > panel.remainingBytes) {
+              throw new Error(t('station.notEnoughSpace', {
+                needed: formatBytes(audioBlob.size + coverBytes),
+                remaining: formatBytes(Math.max(0, panel.remainingBytes)),
+              }));
             }
             progressWrap.style.display = '';
             progressBar.style.width = '0%';
             progressStatus.textContent = t('station.uploading', { percent: formatNumber(0) });
             uploadController = new AbortController();
+            const showProcessing = () => {
+              if (closed || !uploadController) return;
+              progressBar.style.width = '100%';
+              progressStatus.textContent = t('station.processingAudio');
+              save.textContent = t('station.processing');
+            };
             const result = await api.uploadStationMedia(form, (ratio) => {
-              const percent = Math.min(100, Math.round((ratio || 0) * 100));
+              const percent = Math.max(0, Math.min(99, Math.round((ratio || 0) * 100)));
               progressBar.style.width = `${percent}%`;
               progressStatus.textContent = t('station.uploading', { percent: formatNumber(percent) });
-            }, { signal: uploadController.signal });
+            }, { signal: uploadController.signal, onProcessing: showProcessing });
             uploadController = null;
             if (closed || disposed) return;
             toast(t('station.uploaded'), 'success');
@@ -1647,6 +1661,7 @@ export function stationSection(source) {
       let activeController = null;
       let previewCleanup = null;
       let selectionSeq = 0;
+      let retryable = false;
 
       const setError = (message) => {
         errorBox.replaceChildren(message ? el('div', { class: 'form-error', role: 'alert', text: message }) : '');
@@ -1697,10 +1712,21 @@ export function stationSection(source) {
         titleInput.disabled = busy;
         compressInput.disabled = busy || probing || !selected || !support.supported;
         saveBtn.disabled = busy || probing || !selected;
-        saveBtn.replaceChildren(...(busy
-          ? [el('span', { class: 'spinner sm', 'aria-hidden': 'true' }), el('span', { text: currentPhase === 'compress' ? t('station.compressing') : t('songs.uploading') })]
-          : [icon('upload', 'sm'), el('span', { text: t('station.uploadVideo') })]));
-        if (!busy) updateCompressUi();
+        if (busy) {
+          const busyLabel = currentPhase === 'compress'
+            ? t('station.compressing')
+            : currentPhase === 'processing'
+              ? t('station.processing')
+              : t('songs.uploading');
+          saveBtn.replaceChildren(
+            el('span', { class: 'spinner sm', 'aria-hidden': 'true' }),
+            el('span', { text: busyLabel }),
+          );
+        } else {
+          const idleLabel = retryable ? t('station.retryUpload') : t('station.uploadVideo');
+          saveBtn.replaceChildren(icon(retryable ? 'retry' : 'upload', 'sm'), el('span', { text: idleLabel }));
+          updateCompressUi();
+        }
       };
 
       const cleanup = () => {
@@ -1736,6 +1762,7 @@ export function stationSection(source) {
         try { previewEl.removeAttribute('src'); previewEl.load(); } catch { /* ignore */ }
         if (selected && selected.url) { try { URL.revokeObjectURL(selected.url); } catch { /* ignore */ } }
         selected = null;
+        retryable = false;
         invalidatePrepared();
         selectedBox.hidden = true;
         drop.hidden = false;
@@ -1750,6 +1777,7 @@ export function stationSection(source) {
 
       const handleFile = async (file) => {
         if (!file || busy || probing || closed) return;
+        retryable = false;
         setError('');
         const name = String(file.name || 'video');
         const lower = name.toLowerCase();
@@ -1908,7 +1936,19 @@ export function stationSection(source) {
             finalMeta = selected.meta;
             prepared = { key: cacheKey, blob: finalBlob, name: finalName, meta: finalMeta };
           }
+          const posterBytes = finalMeta.posterBlob ? Number(finalMeta.posterBlob.size) || 0 : 0;
+          const neededBytes = finalBlob.size + posterBytes;
+          if (panel && Number.isFinite(panel.remainingBytes) && neededBytes > panel.remainingBytes) {
+            setError(t('station.notEnoughSpace', {
+              needed: formatBytes(neededBytes),
+              remaining: formatBytes(Math.max(0, panel.remainingBytes)),
+            }));
+            setBusy(false);
+            showProgress(false);
+            return;
+          }
           failedPhase = 'upload';
+          retryable = false;
           setBusy(true, 'upload');
           const controller = new AbortController();
           activeController = controller;
@@ -1923,11 +1963,18 @@ export function stationSection(source) {
           let lastUpload = -1;
           const uploadResult = await api.uploadStationMedia(form, (ratio) => {
             if (closed || activeController !== controller) return;
-            const percent = Math.max(0, Math.min(100, Math.round((ratio || 0) * 100)));
+            const percent = Math.max(0, Math.min(99, Math.round((ratio || 0) * 100)));
             if (percent === lastUpload) return;
             lastUpload = percent;
             showProgress(true, percent, t('station.uploading', { percent: formatNumber(percent) }));
-          }, { signal: controller.signal });
+          }, {
+            signal: controller.signal,
+            onProcessing: () => {
+              if (closed || activeController !== controller) return;
+              showProgress(true, 100, t('station.processingVideo'));
+              setBusy(true, 'processing');
+            },
+          });
           if (closed) return;
           activeController = null;
           setBusy(false);
@@ -1954,13 +2001,16 @@ export function stationSection(source) {
         } catch (error) {
           if (closed) return;
           activeController = null;
-          setBusy(false);
           showProgress(false);
           if (error && error.name === 'AbortError') {
+            retryable = failedPhase === 'upload';
+            setBusy(false);
             setError(t(failedPhase === 'compress' ? 'station.compressCancelled' : 'station.uploadCancelled'));
             return;
           }
           if (error instanceof CompressionError) {
+            retryable = false;
+            setBusy(false);
             if (error.code === 'unsupported') setError(t('station.compressUnsupported'));
             else if (error.code === 'too-large') setError(t('station.compressTooLarge'));
             else setError(t('station.compressFailed'));
@@ -1969,6 +2019,8 @@ export function stationSection(source) {
             }
             return;
           }
+          retryable = failedPhase === 'upload';
+          setBusy(false);
           setError(error && error.message ? error.message : t('station.uploadFailed'));
         }
       };
