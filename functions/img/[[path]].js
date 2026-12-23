@@ -1,9 +1,15 @@
 /** Serves uploaded images, audio and videos straight out of D1 (no R2, so no
  *  card required).
  *
- *  Files larger than one D1 row are stored as ordered upload_parts. A Range
- *  request (video/audio seeking) reads only the parts that overlap the
- *  requested byte range instead of loading and joining the whole file. */
+ *  Files larger than one D1 row are stored as ordered upload_parts. D1 returns
+ *  BLOBs as number arrays, so one query that selects many parts can exceed
+ *  D1's 50 MB response limit and the Worker's memory budget. Read requests
+ *  therefore never touch more than one 1 MiB range of a file, and a full
+ *  (no-Range) response streams one part per query instead of buffering the
+ *  whole file in memory. */
+
+/** Hard ceiling for a single Range response (and the bytes read from D1). */
+const MAX_RANGE_BYTES = 1024 * 1024;
 
 /** D1 can hand a BLOB back as an ArrayBuffer, a typed array, or a number array. */
 function toBytes(value) {
@@ -27,11 +33,13 @@ function parseRange(header, total) {
   if (!match[1] && !match[2]) return { type: 'unsatisfiable' };
   let start;
   let end;
+  let suffix = false;
   if (!match[1]) {
-    const suffix = Number(match[2]);
-    if (!Number.isFinite(suffix) || suffix <= 0) return { type: 'unsatisfiable' };
-    start = Math.max(0, total - suffix);
+    const value = Number(match[2]);
+    if (!Number.isFinite(value) || value <= 0) return { type: 'unsatisfiable' };
+    start = Math.max(0, total - value);
     end = total - 1;
+    suffix = true;
   } else {
     start = Number(match[1]);
     end = match[2] ? Number(match[2]) : total - 1;
@@ -39,11 +47,23 @@ function parseRange(header, total) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= total) {
     return { type: 'unsatisfiable' };
   }
-  return { type: 'range', start, end: Math.min(end, total - 1) };
+  return { type: 'range', start, end: Math.min(end, total - 1), suffix };
+}
+
+/** Clamp a range to at most MAX_RANGE_BYTES. Open-ended/oversized requests keep
+ *  their start, while oversized suffix ranges keep the final bytes. */
+function clampRange(parsed) {
+  if (parsed.type !== 'range') return parsed;
+  if (parsed.end - parsed.start + 1 <= MAX_RANGE_BYTES) return parsed;
+  if (parsed.suffix) {
+    return { type: 'range', start: parsed.end - MAX_RANGE_BYTES + 1, end: parsed.end, suffix: true };
+  }
+  return { type: 'range', start: parsed.start, end: parsed.start + MAX_RANGE_BYTES - 1, suffix: false };
 }
 
 /** Read only the parts that cover [start, end] (inclusive) and assemble just
- *  that slice. `meta` is the ordered [{ part, len }] list from upload_parts. */
+ *  that slice. Each query asks SQLite for the exact slice it needs, so even
+ *  legacy 1.5 MB parts never hand the Worker more than the requested range. */
 async function readPartsRange(env, key, meta, start, end) {
   let offset = 0;
   const wanted = [];
@@ -54,33 +74,53 @@ async function readPartsRange(env, key, meta, start, end) {
     offset += len;
     if (len <= 0) continue;
     if (partEnd < start || partStart > end) continue;
-    wanted.push({ part: Number(item.part), partStart, len });
+    const sliceStart = Math.max(0, start - partStart);
+    const sliceEnd = Math.min(len, end - partStart + 1);
+    if (sliceEnd <= sliceStart) continue;
+    wanted.push({ part: Number(item.part), sliceStart, sliceLen: sliceEnd - sliceStart });
   }
   const out = new Uint8Array(end - start + 1);
-  if (!wanted.length) return out;
-  const first = wanted[0].part;
-  const last = wanted[wanted.length - 1].part;
-  const rows = await env.DB
-    .prepare('SELECT part, bytes FROM upload_parts WHERE key = ? AND part BETWEEN ? AND ? ORDER BY part')
-    .bind(key, first, last)
-    .all();
-  const byPart = new Map();
-  for (const row of rows.results || []) {
-    const bytes = toBytes(row.bytes);
-    if (bytes) byPart.set(Number(row.part), bytes);
-  }
   let cursor = 0;
   for (const item of wanted) {
-    const chunk = byPart.get(item.part);
-    if (!chunk) continue;
-    const sliceStart = Math.max(0, start - item.partStart);
-    const sliceEnd = Math.min(chunk.byteLength, end - item.partStart + 1);
-    if (sliceEnd <= sliceStart) continue;
-    const piece = chunk.subarray(sliceStart, sliceEnd);
+    const row = await env.DB
+      .prepare('SELECT substr(bytes, ?, ?) AS bytes FROM upload_parts WHERE key = ? AND part = ?')
+      .bind(item.sliceStart + 1, item.sliceLen, key, item.part)
+      .first();
+    const chunk = row ? toBytes(row.bytes) : null;
+    if (!chunk || !chunk.byteLength) throw new Error('Upload bytes are incomplete.');
+    const piece = chunk.byteLength > item.sliceLen ? chunk.subarray(0, item.sliceLen) : chunk;
     out.set(piece, cursor);
     cursor += piece.byteLength;
   }
-  return cursor === out.byteLength ? out : out.subarray(0, cursor);
+  if (cursor !== out.byteLength) throw new Error('Upload bytes are incomplete.');
+  return out;
+}
+
+/** Stream a full (no-Range) multipart upload one stored part per D1 query.
+ *  Backpressure from the response body keeps at most one part in memory. */
+function streamParts(env, key, meta) {
+  let index = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      while (index < meta.length) {
+        const item = meta[index];
+        index += 1;
+        const expected = Number(item.len) || 0;
+        if (expected <= 0) continue;
+        const row = await env.DB
+          .prepare('SELECT bytes FROM upload_parts WHERE key = ? AND part = ?')
+          .bind(key, Number(item.part))
+          .first();
+        const bytes = row ? toBytes(row.bytes) : null;
+        if (!bytes || bytes.byteLength !== expected) {
+          throw new Error('Upload bytes are incomplete.');
+        }
+        controller.enqueue(bytes);
+        return;
+      }
+      controller.close();
+    },
+  });
 }
 
 export async function onRequest({ request, env, params }) {
@@ -116,7 +156,7 @@ export async function onRequest({ request, env, params }) {
 
   const isHead = request && request.method === 'HEAD';
   const rangeHeader = request && request.headers.get('range');
-  const parsed = parseRange(rangeHeader, total);
+  const parsed = clampRange(parseRange(rangeHeader, total));
 
   if (parsed.type === 'unsatisfiable') {
     headers.set('content-range', `bytes */${total}`);
@@ -136,8 +176,10 @@ export async function onRequest({ request, env, params }) {
   let body;
   if (directBytes) {
     body = directBytes.slice(start, end + 1);
-  } else {
+  } else if (parsed.type === 'range') {
     body = await readPartsRange(env, key, meta, start, end);
+  } else {
+    body = streamParts(env, key, meta);
   }
   return new Response(body, { status, headers });
 }

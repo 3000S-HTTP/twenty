@@ -1016,8 +1016,28 @@ try {
     }
     const boundary = await serve(bob, bigPost.video.url, { range: 'bytes=1499990-1500010' });
     check(boundary.status === 206 && bytesEqual(boundary.body, bigBytes.subarray(1499990, 1500011)) && boundary.headers.get('content-range') === `bytes 1499990-1500010/${bigBytes.length}`, 'Range spanning two upload parts returns the exact bytes');
+    const legacyClamp = await serve(bob, bigPost.video.url, { range: 'bytes=500000-' });
+    check(legacyClamp.status === 206 && legacyClamp.headers.get('content-range') === `bytes 500000-1548575/${bigBytes.length}`
+      && legacyClamp.headers.get('content-length') === '1048576'
+      && bytesEqual(legacyClamp.body, bigBytes.subarray(500000, 1548576)),
+    'open-ended Range on legacy 1.5 MB parts is clamped to 1 MiB across the part boundary');
+    const legacyExplicitClamp = await serve(bob, bigPost.video.url, { range: `bytes=500000-${bigBytes.length + 100}` });
+    check(legacyExplicitClamp.status === 206 && legacyExplicitClamp.headers.get('content-range') === `bytes 500000-1548575/${bigBytes.length}`
+      && legacyExplicitClamp.body.length === 1048576 && bytesEqual(legacyExplicitClamp.body, bigBytes.subarray(500000, 1548576)),
+    'oversized explicit Range on legacy parts is clamped to 1 MiB');
+    const legacyOpen = await serve(bob, bigPost.video.url, { range: 'bytes=0-' });
+    check(legacyOpen.status === 206 && legacyOpen.headers.get('content-range') === `bytes 0-1048575/${bigBytes.length}`
+      && legacyOpen.body.length === 1048576 && bytesEqual(legacyOpen.body, bigBytes.subarray(0, 1048576)),
+    'open-ended bytes=0- is clamped to a 1 MiB partial response');
     const bigFull = await serve(bob, bigPost.video.url);
     check(bigFull.status === 200 && bytesEqual(bigFull.body, bigBytes), 'full chunked video GET reassembles every part in order');
+    if (TARGET === 'cf') {
+      cfQueryCount = 0; cfQueryLog = [];
+      const streamedFull = await serve(bob, bigPost.video.url);
+      check(streamedFull.status === 200 && streamedFull.body.length === bigBytes.length && bytesEqual(streamedFull.body, bigBytes)
+        && cfQueryCount <= 50,
+      `no-Range chunked video GET streams parts sequentially (used ${cfQueryCount} D1 queries)`);
+    }
     const bigHead = await serve(bob, bigPost.video.url, { range: 'bytes=0-9' }, 'HEAD');
     check(bigHead.status === 206 && bigHead.body.length === 0 && bigHead.headers.get('content-range') === `bytes 0-9/${bigBytes.length}`, 'HEAD with Range reports 206 and Content-Range without a body');
     const delBig = await creator.call('DELETE', `/api/posts/${bigPost.id}`);
@@ -1029,6 +1049,29 @@ try {
       const leftUpload = inspect.prepare('SELECT COUNT(*) AS n FROM uploads WHERE key = ?').get(bigKey).n;
       check(leftParts === 0 && leftUpload === 0, 'Cloudflare removes every upload part when a video post is deleted');
     }
+
+    /* -- A direct single-row upload: ranges are still clamped to 1 MiB -- */
+    const directBytes = paddedMp4(mp4Bytes, 1_200_000);
+    const createdDirect = await creator.call('POST', '/api/posts', videoForm({
+      video: directBytes, filename: 'direct.mp4', caption: 'Direct row video',
+    }));
+    check(createdDirect.status === 201, 'a 1.2 MB MP4 stored in one upload row is accepted');
+    const directPost = createdDirect.data.post;
+    if (TARGET === 'cf') {
+      const directKey = inspect.prepare('SELECT key FROM post_videos WHERE post_id = ?').get(directPost.id).key;
+      const directRow = inspect.prepare('SELECT length(bytes) AS n FROM uploads WHERE key = ?').get(directKey);
+      const directParts = inspect.prepare('SELECT COUNT(*) AS n FROM upload_parts WHERE key = ?').get(directKey).n;
+      check(Number(directRow.n) === directBytes.length && directParts === 0, '1.2 MB video is stored as one direct D1 upload row');
+    }
+    const directOpen = await serve(bob, directPost.video.url, { range: 'bytes=0-' });
+    check(directOpen.status === 206 && directOpen.headers.get('content-range') === `bytes 0-1048575/${directBytes.length}`
+      && directOpen.headers.get('content-length') === '1048576'
+      && directOpen.body.length === 1048576 && bytesEqual(directOpen.body, directBytes.subarray(0, 1048576)),
+    'open-ended Range on a direct-row video is clamped to 1 MiB');
+    const directFull = await serve(bob, directPost.video.url);
+    check(directFull.status === 200 && bytesEqual(directFull.body, directBytes), 'no-Range GET on a direct-row video returns every byte');
+    const delDirect = await creator.call('DELETE', `/api/posts/${directPost.id}`);
+    check(delDirect.status === 200, 'direct-row video post can be deleted');
 
     /* -- Export includes video files -- */
     const exportCreate = await creator.call('POST', '/api/me/exports', {});
@@ -1368,12 +1411,32 @@ try {
         && maxMedia.title === 'Exact 25 MiB' && maxMedia.poster, '25 MiB Station video stores accurate metadata and poster');
       check(maxStationUpload.data.station.usedBytes === beforeMax.data.usedBytes + MAX_STATION_VIDEO_BYTES + POSTER_PNG.length,
         '25 MiB Station video accounts for media and poster bytes');
+      if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
       const maxFull = await serve(bob, maxMedia.url);
       check(maxFull.status === 200 && maxFull.body.length === MAX_STATION_VIDEO_BYTES && bytesEqual(maxFull.body, maxStationBytes),
         '25 MiB Station video is served back byte-for-byte');
+      if (TARGET === 'cf') {
+        check(cfQueryCount <= 50 && !cfQueryLog.some((sql) => /BETWEEN|SELECT part, bytes/.test(sql)),
+          `no-Range 25 MiB legacy-part video streams one part per D1 query (used ${cfQueryCount} queries)`);
+      }
       const maxRange = await serve(bob, maxMedia.url, { range: 'bytes=1499990-1500030' });
       check(maxRange.status === 206 && bytesEqual(maxRange.body, maxStationBytes.subarray(1499990, 1500031)),
         '25 MiB Station video supports ranges across D1 chunk boundaries');
+      const maxClamp = await serve(bob, maxMedia.url, { range: 'bytes=1048576-' });
+      check(maxClamp.status === 206 && maxClamp.headers.get('content-range') === `bytes 1048576-2097151/${MAX_STATION_VIDEO_BYTES}`
+        && maxClamp.headers.get('content-length') === '1048576'
+        && maxClamp.body.length === 1048576 && bytesEqual(maxClamp.body, maxStationBytes.subarray(1048576, 2097152)),
+      'open-ended Range on a 25 MiB legacy-part video is clamped to 1 MiB across the 1.5 MB part boundary');
+      const maxSuffixClamp = await serve(bob, maxMedia.url, { range: 'bytes=-5000000' });
+      const suffixStart = MAX_STATION_VIDEO_BYTES - 1048576;
+      check(maxSuffixClamp.status === 206 && maxSuffixClamp.headers.get('content-range') === `bytes ${suffixStart}-${MAX_STATION_VIDEO_BYTES - 1}/${MAX_STATION_VIDEO_BYTES}`
+        && maxSuffixClamp.body.length === 1048576 && bytesEqual(maxSuffixClamp.body, maxStationBytes.subarray(suffixStart)),
+      'oversized suffix Range is clamped to the final 1 MiB');
+      const maxClampHead = await serve(bob, maxMedia.url, { range: 'bytes=0-' }, 'HEAD');
+      check(maxClampHead.status === 206 && maxClampHead.body.length === 0
+        && maxClampHead.headers.get('content-range') === `bytes 0-1048575/${MAX_STATION_VIDEO_BYTES}`
+        && maxClampHead.headers.get('content-length') === '1048576',
+      'HEAD with open-ended Range reports the clamped 1 MiB Content-Range without a body');
       if (TARGET === 'cf') {
         const maxMeta = inspect.prepare('SELECT size FROM uploads WHERE key = ?').get(maxMediaKey);
         const maxParts = inspect.prepare('SELECT part, length(bytes) AS n FROM upload_parts WHERE key = ? ORDER BY part ASC').all(maxMediaKey);
@@ -2146,19 +2209,36 @@ try {
       && !maxComplete.data.station.items.some((item) => item.mediaId === maxMedia.id)
       && maxComplete.data.station.usedBytes === maxUsedPrior + MAX_STATION_VIDEO_BYTES,
     '25 MiB chunked video stores exact size and metadata');
+    if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
     const maxFull = await serve(bob, maxMedia.url);
     check(maxFull.status === 200 && maxFull.body.length === MAX_STATION_VIDEO_BYTES && bytesEqual(maxFull.body, maxChunkedBytes),
       '25 MiB chunked video plays back byte-for-byte');
+    if (TARGET === 'cf') {
+      const partReads = cfQueryLog.filter((sql) => /SELECT bytes FROM upload_parts WHERE key = \? AND part = \?/.test(sql));
+      check(cfQueryCount <= 50 && partReads.length === 25
+        && !cfQueryLog.some((sql) => /BETWEEN|SELECT part, bytes/.test(sql)),
+      `no-Range 25 MiB GET streams one part per D1 query under the 50-query cap (used ${cfQueryCount} queries, ${partReads.length} part reads)`);
+    }
     if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
     const maxRange = await serve(bob, maxMedia.url, { range: 'bytes=12582890-12582935' });
     check(maxRange.status === 206 && maxRange.headers.get('content-range') === `bytes 12582890-12582935/${MAX_STATION_VIDEO_BYTES}`
       && bytesEqual(maxRange.body, maxChunkedBytes.subarray(12582890, 12582936)),
     '25 MiB chunked video Range reads across the 12 MiB part boundary');
     if (TARGET === 'cf') {
-      check(cfQueryLog.some((sql) => /SELECT part, bytes FROM upload_parts WHERE key = \? AND part BETWEEN \? AND \?/.test(sql))
-        && !cfQueryLog.some((sql) => /SELECT bytes[^]*FROM upload_parts WHERE key = \?$/.test(sql.replace(/\s+/g, ' ').trim())),
-      'CF /img Range selects only the overlapping upload_parts rows');
+      check(cfQueryLog.some((sql) => /SELECT substr\(bytes, \?, \?\) AS bytes FROM upload_parts WHERE key = \? AND part = \?/.test(sql))
+        && !cfQueryLog.some((sql) => /BETWEEN|SELECT part, bytes/.test(sql)),
+      'CF /img Range selects only the requested slice of each overlapping upload part');
       check(cfQueryCount <= 8, `CF /img Range stays within a handful of D1 queries (used ${cfQueryCount})`);
+    }
+    if (TARGET === 'cf') { cfQueryCount = 0; cfQueryLog = []; }
+    const maxOpen = await serve(bob, maxMedia.url, { range: 'bytes=0-' });
+    check(maxOpen.status === 206 && maxOpen.headers.get('content-range') === `bytes 0-1048575/${MAX_STATION_VIDEO_BYTES}`
+      && maxOpen.headers.get('content-length') === '1048576'
+      && maxOpen.body.length === 1048576 && bytesEqual(maxOpen.body, maxChunkedBytes.subarray(0, 1048576)),
+    'open-ended Range on the 25 MiB chunked video is clamped to a single 1 MiB part');
+    if (TARGET === 'cf') {
+      check(cfQueryCount <= 8 && cfQueryLog.some((sql) => /SELECT substr\(bytes, \?, \?\) AS bytes FROM upload_parts WHERE key = \? AND part = \?/.test(sql)),
+        `clamped 25 MiB Range reads at most one part slice (used ${cfQueryCount} D1 queries)`);
     }
     if (TARGET === 'cf') {
       const maxPartRows = inspect.prepare('SELECT part, length(bytes) AS n FROM upload_parts WHERE key = ? ORDER BY part').all(maxKey);
