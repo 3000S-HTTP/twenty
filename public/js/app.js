@@ -1,7 +1,8 @@
 import { api } from './api.js';
 import { el, icon, clear, brandIcon, avatar, closeModals } from './ui.js';
-import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, clearRouteBindings } from './store.js';
+import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, refreshSync, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
+import { initPerf } from './perf.js';
 import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initDensity } from './density.js';
@@ -18,24 +19,39 @@ import { APP_VERSION, openWhatsNew } from './whats-new.js';
 const app = document.getElementById('app');
 
 // Keep sign-in and Home free of editor, recorder and settings module downloads.
-function lazyView(file, name) {
+// Literal import() calls let the bundler split every view into its own chunk.
+const LAZY_VIEWS = {
+  feed: () => import('./views/feed.js').then((view) => view.renderFeed),
+  create: () => import('./views/create.js').then((view) => view.renderCreate),
+  messages: () => import('./views/messages.js').then((view) => view.renderMessages),
+  profile: () => import('./views/profile.js').then((view) => view.renderProfile),
+  post: () => import('./views/post.js').then((view) => view.renderPost),
+  settings: () => import('./views/settings.js').then((view) => view.renderSettings),
+  privacy: () => import('./views/privacy.js').then((view) => view.renderPrivacy),
+  friends: () => import('./views/friends.js').then((view) => view.renderFriends),
+  notifications: () => import('./views/notifications.js').then((view) => view.renderNotifications),
+  hashtag: () => import('./views/hashtag.js').then((view) => view.renderHashtag),
+  creator: () => import('./views/creator.js').then((view) => view.renderCreator),
+  suspended: () => import('./views/suspended.js').then((view) => view.renderSuspended),
+};
+function lazyView(file) {
   return async (mount, options) => {
-    const view = await import(`./views/${file}.js`);
-    if (mount.isConnected) return view[name](mount, options);
+    const render = await LAZY_VIEWS[file]();
+    if (mount.isConnected) return render(mount, options);
   };
 }
-const renderFeed = lazyView('feed', 'renderFeed');
-const renderCreate = lazyView('create', 'renderCreate');
-const renderMessages = lazyView('messages', 'renderMessages');
-const renderProfile = lazyView('profile', 'renderProfile');
-const renderPost = lazyView('post', 'renderPost');
-const renderSettings = lazyView('settings', 'renderSettings');
-const renderPrivacy = lazyView('privacy', 'renderPrivacy');
-const renderFriends = lazyView('friends', 'renderFriends');
-const renderNotifications = lazyView('notifications', 'renderNotifications');
-const renderHashtag = lazyView('hashtag', 'renderHashtag');
-const renderCreator = lazyView('creator', 'renderCreator');
-const renderSuspended = lazyView('suspended', 'renderSuspended');
+const renderFeed = lazyView('feed');
+const renderCreate = lazyView('create');
+const renderMessages = lazyView('messages');
+const renderProfile = lazyView('profile');
+const renderPost = lazyView('post');
+const renderSettings = lazyView('settings');
+const renderPrivacy = lazyView('privacy');
+const renderFriends = lazyView('friends');
+const renderNotifications = lazyView('notifications');
+const renderHashtag = lazyView('hashtag');
+const renderCreator = lazyView('creator');
+const renderSuspended = lazyView('suspended');
 
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
@@ -329,6 +345,7 @@ async function boot() {
   initTheme();
   initDensity();
   initSounds();
+  initPerf();
   applyDocumentLanguage();
   initContentTypography();
   // Push notifications were removed. Unregister any service worker left behind
@@ -351,13 +368,13 @@ async function boot() {
     /* Offline or slow — show the sign-in screen rather than a blank page. */
   }
 
-  on('tick', () => { if (state.user) { refreshConversations(); refreshNotifications(); } });
+  on('tick', () => { if (state.user) refreshSync(); });
   on('conversations', () => updateNav(currentPath));
   on('notifications', () => updateNotifBadge());
   on('authed', () => {
     startRealtimeSession();
-    if (!state.user?.suspended) refreshConversations();
-    refreshNotifications();
+    if (!state.user?.suspended) refreshSync({ fresh: true });
+    else refreshNotifications();
     loadNotificationCategories();
     // Honor a deep link (for example a shared URL after an expired session);
     // otherwise the router falls back to the feed.
@@ -370,8 +387,7 @@ async function boot() {
     /* A rename changes the author name on existing posts, comments and
      * conversations. Pull the fresh joins and repaint the current route so no
      * stale username lingers in cached views. */
-    refreshConversations();
-    refreshNotifications();
+    refreshSync({ fresh: true });
     forceShell = true;
     route();
   });
@@ -394,8 +410,8 @@ async function boot() {
 
   if (state.user) {
     startRealtimeSession();
-    if (!state.user.suspended) refreshConversations();
-    refreshNotifications();
+    if (!state.user.suspended) refreshSync({ fresh: true });
+    else refreshNotifications();
     loadNotificationCategories();
   }
   route();
