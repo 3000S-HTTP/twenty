@@ -4899,11 +4899,11 @@ async function setNotificationCategories(request, env, { user }) {
   return json(200, { categories: prefs });
 }
 
-async function listNotifications(request, env, { user, url }) {
-  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
-  const filter = String(url.searchParams.get('filter') || 'all');
-  const q = String(url.searchParams.get('q') || '').trim();
-  const before = Number(url.searchParams.get('before')) || null;
+async function notificationsPayload(env, user, url) {
+  const limit = Math.min(50, Math.max(1, Number(url && url.searchParams.get('limit')) || 30));
+  const filter = String((url && url.searchParams.get('filter')) || 'all');
+  const q = String((url && url.searchParams.get('q')) || '').trim();
+  const before = Number(url && url.searchParams.get('before')) || null;
   const clauses = ['n.user_id = ?'];
   const params = [user.id];
   const filterClause = notificationFilterClause(filter);
@@ -4919,11 +4919,15 @@ async function listNotifications(request, env, { user, url }) {
     .all();
   const results = rows.results || [];
   const nextBefore = results.length === limit ? Number(results[results.length - 1].id) : null;
-  return json(200, {
+  return {
     notifications: results.map(notificationView),
     unread: await unreadCount(env, user.id),
     nextBefore,
-  });
+  };
+}
+
+async function listNotifications(request, env, { user, url }) {
+  return json(200, await notificationsPayload(env, user, url));
 }
 
 async function markNotificationsRead(request, env, { user }) {
@@ -6942,7 +6946,7 @@ async function setPostComments(request, env, { user, params }) {
   return json(200, { commentsEnabled: enabled });
 }
 
-async function listConversations(_request, env, { user }) {
+async function conversationsPayload(env, user) {
   const rows = await env.DB.prepare(`${CONV_SELECT} WHERE c.user_a = ? OR c.user_b = ? ORDER BY c.last_message_at DESC`)
     .bind(...convParams(user.id), user.id, user.id)
     .all();
@@ -6964,7 +6968,20 @@ async function listConversations(_request, env, { user }) {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
   });
-  return json(200, { conversations });
+  return { conversations };
+}
+
+async function listConversations(_request, env, { user }) {
+  return json(200, await conversationsPayload(env, user));
+}
+
+/** Combined poll payload: conversations plus notifications in one request. */
+async function syncPayload(_request, env, { user }) {
+  const [conversations, notifications] = await Promise.all([
+    conversationsPayload(env, user),
+    notificationsPayload(env, user, null),
+  ]);
+  return json(200, { ...conversations, ...notifications });
 }
 
 async function openConversation(request, env, { user }) {
@@ -9709,6 +9726,7 @@ const routes = [
   ['GET', /^\/api\/hashtags\/([^/]+)$/, false, getHashtag],
   ['POST', /^\/api\/hashtags\/([^/]+)\/follow$/, true, followHashtag],
   ['DELETE', /^\/api\/hashtags\/([^/]+)\/follow$/, true, unfollowHashtag],
+  ['GET', /^\/api\/sync$/, true, syncPayload],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['DELETE', /^\/api\/notifications$/, true, clearNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],

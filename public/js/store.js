@@ -38,6 +38,8 @@ export function setUser(user) {
     accountEpoch += 1;
     conversationsRequest = null;
     notificationsRequest = null;
+    syncRequest = null;
+    lastSyncAt = 0;
     state.conversations = [];
     state.notifications = [];
     state.unread = 0;
@@ -50,6 +52,20 @@ export function setUser(user) {
 let accountEpoch = 0;
 let conversationsRequest = null;
 let notificationsRequest = null;
+let syncRequest = null;
+let lastSyncAt = 0;
+
+function applyConversations(conversations) {
+  state.conversations = conversations;
+  state.unread = conversations.reduce((total, conversation) => total + (conversation.unread || 0), 0);
+  emit('conversations', conversations);
+}
+
+function applyNotifications(notifications, unread) {
+  state.notifications = notifications;
+  state.notificationsUnread = unread || 0;
+  emit('notifications', notifications);
+}
 
 export async function refreshConversations() {
   if (!state.user) return;
@@ -59,9 +75,7 @@ export async function refreshConversations() {
   try {
     const { conversations } = await api.conversations();
     if (epoch !== accountEpoch) return;
-    state.conversations = conversations;
-    state.unread = conversations.reduce((total, conversation) => total + (conversation.unread || 0), 0);
-    emit('conversations', conversations);
+    applyConversations(conversations);
   } catch {
     /* transient; the next tick will retry */
   }
@@ -79,9 +93,7 @@ export async function refreshNotifications() {
   try {
     const { notifications, unread } = await api.notifications();
     if (epoch !== accountEpoch) return;
-    state.notifications = notifications;
-    state.notificationsUnread = unread || 0;
-    emit('notifications', notifications);
+    applyNotifications(notifications, unread);
   } catch {
     /* transient; the next tick will retry */
   }
@@ -89,6 +101,30 @@ export async function refreshNotifications() {
   notificationsRequest = pending;
   await pending;
   if (notificationsRequest === pending) notificationsRequest = null;
+}
+
+/** One poll request refreshes both the conversation list and notification
+ *  badge. A sync that just completed is reused for a moment so a boot refresh
+ *  followed immediately by the first poll tick does not fetch twice. */
+export async function refreshSync({ fresh = false } = {}) {
+  if (!state.user) return;
+  if (syncRequest) return syncRequest;
+  if (!fresh && Date.now() - lastSyncAt < 1000) return;
+  const epoch = accountEpoch;
+  const pending = (async () => {
+  try {
+    const data = await api.sync();
+    if (epoch !== accountEpoch) return;
+    lastSyncAt = Date.now();
+    if (Array.isArray(data.conversations)) applyConversations(data.conversations);
+    if (Array.isArray(data.notifications)) applyNotifications(data.notifications, data.unread);
+  } catch {
+    /* transient; the next tick will retry */
+  }
+  })();
+  syncRequest = pending;
+  await pending;
+  if (syncRequest === pending) syncRequest = null;
 }
 
 // Route-scoped subscriptions: cleared before each new view renders.

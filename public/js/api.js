@@ -697,6 +697,7 @@ export const api = {
   deleteComment: (id) => request('DELETE', `/api/comments/${id}`),
 
   conversations: () => request('GET', '/api/conversations'),
+  sync: () => request('GET', '/api/sync'),
   openConversation: (username) => request('POST', '/api/conversations', { username }),
   openSelfChat: () => request('POST', '/api/conversations/self'),
   deleteConversation: (id) => request('DELETE', `/api/conversations/${id}`),

@@ -580,6 +580,21 @@ try {
   }
   console.log('ok  online status privacy: independent toggles, profiles, conversations, mutes');
 
+  /* --------------------- Combined poll endpoint -------------------- */
+  {
+    const anon = new Client();
+    const denied = await anon.call('GET', '/api/sync');
+    check(denied.status === 401, 'sync endpoint requires sign-in');
+    const sync = await bob.call('GET', '/api/sync');
+    check(sync.status === 200 && Array.isArray(sync.data.conversations) && Array.isArray(sync.data.notifications), 'sync returns conversations and notifications together');
+    const plainNotes = await bob.call('GET', '/api/notifications');
+    check(sync.data.unread === plainNotes.data.unread && sync.data.notifications.length === plainNotes.data.notifications.length, 'sync notification payload matches its dedicated endpoint');
+    const plainConvs = await bob.call('GET', '/api/conversations');
+    check(sync.data.conversations.length === plainConvs.data.conversations.length, 'sync conversation payload matches its dedicated endpoint');
+    check((sync.data.conversations[0]?.id ?? null) === (plainConvs.data.conversations[0]?.id ?? null), 'sync conversation order matches');
+  }
+  console.log('ok  combined poll endpoint: auth, conversations, notifications');
+
   /* ------------------------ Digital ID card ------------------------ */
   {
     const anon = new Client();

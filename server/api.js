@@ -4636,11 +4636,11 @@ async function setNotificationCategories(req, res, { user }) {
   json(res, 200, { categories: prefs });
 }
 
-function listNotifications(req, res, { user, url }) {
-  const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
-  const filter = String(url.searchParams.get('filter') || 'all');
-  const q = String(url.searchParams.get('q') || '').trim();
-  const before = Number(url.searchParams.get('before')) || null;
+function notificationsPayload(user, url) {
+  const limit = Math.min(50, Math.max(1, Number(url && url.searchParams.get('limit')) || 30));
+  const filter = String((url && url.searchParams.get('filter')) || 'all');
+  const q = String((url && url.searchParams.get('q')) || '').trim();
+  const before = Number(url && url.searchParams.get('before')) || null;
   const clauses = ['n.user_id = ?'];
   const params = [user.id];
   const filterClause = notificationFilterClause(filter);
@@ -4655,11 +4655,15 @@ function listNotifications(req, res, { user, url }) {
     .prepare(`${NOTIF_SELECT} WHERE ${clauses.join(' AND ')} ORDER BY n.id DESC LIMIT ?`)
     .all(...params, limit);
   const nextBefore = rows.length === limit ? Number(rows[rows.length - 1].id) : null;
-  json(res, 200, {
+  return {
     notifications: rows.map(notificationView),
     unread: unreadCount(user.id),
     nextBefore,
-  });
+  };
+}
+
+function listNotifications(req, res, { user, url }) {
+  json(res, 200, notificationsPayload(user, url));
 }
 
 async function markNotificationsRead(req, res, { user }) {
@@ -6587,7 +6591,7 @@ async function setPostComments(req, res, { user, params }) {
   json(res, 200, { commentsEnabled: enabled });
 }
 
-function listConversations(_req, res, { user }) {
+function conversationsPayload(user) {
   const rows = db
     .prepare(`${CONV_SELECT} WHERE c.user_a = ? OR c.user_b = ? ORDER BY c.last_message_at DESC`)
     .all(...CONV_PARAMS(user.id), user.id, user.id);
@@ -6605,7 +6609,19 @@ function listConversations(_req, res, { user }) {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
   });
-  json(res, 200, { conversations });
+  return { conversations };
+}
+
+function listConversations(_req, res, { user }) {
+  json(res, 200, conversationsPayload(user));
+}
+
+/** Combined poll payload: conversations plus notifications in one request. */
+function syncState(_req, res, { user }) {
+  json(res, 200, {
+    ...conversationsPayload(user),
+    ...notificationsPayload(user, null),
+  });
 }
 
 async function openConversation(req, res, { user }) {
@@ -9258,6 +9274,7 @@ const routes = [
   ['GET', /^\/api\/hashtags\/([^/]+)$/, false, getHashtag],
   ['POST', /^\/api\/hashtags\/([^/]+)\/follow$/, true, followHashtag],
   ['DELETE', /^\/api\/hashtags\/([^/]+)\/follow$/, true, unfollowHashtag],
+  ['GET', /^\/api\/sync$/, true, syncState],
   ['GET', /^\/api\/notifications$/, true, listNotifications],
   ['DELETE', /^\/api\/notifications$/, true, clearNotifications],
   ['POST', /^\/api\/notifications\/read$/, true, markNotificationsRead],
