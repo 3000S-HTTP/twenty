@@ -8,12 +8,12 @@
  * durations. Starting muted, syncing mid-program and handling media that is
  * removed or hidden while playing all follow from that one calculation.
  *
- * Station videos are fully downloaded into memory (as a Blob) before playback
- * starts: the player shows real download progress, cancels stale downloads when
- * the item changes or the view is disposed, recalculates the live position once
- * the file is ready, seeks there and only then plays. Audio tracks stream as
- * before. Used on the creator's profile (with owner controls) and as a Home
- * feed section.
+ * Station videos stream progressively from `/img/` with the browser's native
+ * Range requests, so playback starts as soon as the part at the live position
+ * is buffered instead of waiting for the whole file. The player recalculates
+ * the live position once metadata and seekable data are ready, seeks there
+ * and only then plays. Audio tracks stream the same way. Used on the creator's
+ * profile (with owner controls) and as a Home feed section.
  */
 import { el, icon, clear, toast, timeAgo, openModal, confirmDialog } from './ui.js';
 import { api } from './api.js';
@@ -73,9 +73,22 @@ const MAX_STATION_MEDIA_BYTES = 100 * 1024 * 1024;
  *  still capped at 25 MB). Keeps memory use bounded on phones and desktops. */
 const MAX_STATION_VIDEO_SOURCE_BYTES = 100 * 1024 * 1024;
 const VIDEO_READY_TIMEOUT_MS = 20000;
-const VIDEO_RANGE_BYTES = 1024 * 1024;
-const VIDEO_RANGE_RETRIES = 3;
-const VIDEO_RANGE_RETRY_BASE_MS = 400;
+const VIDEO_SYNC_TOLERANCE = 0.35;
+/* One seek to the live position once metadata is known, plus at most one
+ * catch-up seek if the clock moved while that first seek was buffering. More
+ * than that would cancel each download in turn on slow connections and never
+ * start playback; the regular drift correction keeps sync afterwards. */
+const MAX_PRE_START_SEEKS = 2;
+/* A catch-up seek before playback starts is only worth it when the first seek
+ * was quick; on a slow connection it merely restarts the download further
+ * ahead while the live clock keeps moving. */
+const PRE_START_CATCHUP_MAX_COST = 0.75;
+/* Drift correction while streaming: live spots that are already buffered are
+ * jumped to at once, while a spot that still has to be downloaded is only
+ * chased after the lag exceeds the measured cost of the last such seek. */
+const STREAM_RESYNC_MIN_SECONDS = 2.5;
+const STREAM_RESYNC_MAX_SECONDS = 12;
+const STREAM_RESYNC_MARGIN_SECONDS = 0.5;
 
 const PIXEL_COVER = '<svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path fill="#1a1b3c" d="M0 0h16v16H0z"/><path fill="#f4c877" d="M9 2h4v4H9z"/><path fill="#4a3f6b" d="M0 11h3V9h3v2h2V9h3V8h3v1h2v7H0z"/><path fill="#f0875f" d="M0 13h16v1H0z"/></svg>';
 const STATION_ARM = '<svg viewBox="0 0 212 212" aria-hidden="true"><g class="needle"><path d="M186 26V96L160 134" fill="none" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round"/><path d="M159 126l12 8-12 19-12-8z" fill="var(--st-trim)" stroke="var(--ink)" stroke-width="2"/></g><circle cx="186" cy="26" r="13" fill="var(--card)" stroke="var(--ink)" stroke-width="3"/><circle cx="186" cy="26" r="4" fill="var(--st-trim)"/></svg>';
@@ -427,15 +440,23 @@ export function stationSection(source) {
   let queueSignature = '';
   let infoSignature = '';
 
-  /* Loading state for the current video. Only the active item is fetched; the
-   * rest of the playlist is never downloaded ahead of time. */
+  /* Loading state for the current video. Only the active item is requested;
+   * the rest of the playlist is never downloaded ahead of time. */
   let loadToken = 0;
-  let videoAbort = null;
-  let videoObjectUrl = null;
   let videoLoading = false;
   let pendingReadyToken = 0;
   let pendingReadyKind = '';
   let readyTimer = null;
+  let readyTimerToken = 0;
+  let readyTimerKind = '';
+  let videoPreSeeks = 0;
+  let shownLoadPercent = null;
+  /* Start time and element of a seek to a spot that was not buffered yet, so
+   * its real network cost can be measured on `seeked`, and the last measured
+   * cost in seconds (0 until the first such seek completes). */
+  let seekWaitStart = 0;
+  let seekWaitMedia = null;
+  let networkSeekCost = 0;
 
   const instance = {
     id,
@@ -553,6 +574,7 @@ export function stationSection(source) {
 
   const paintLoading = (visible, percent = null, phase = 'download') => {
     if (!visible) {
+      shownLoadPercent = null;
       loadBox.hidden = true;
       loadBar.classList.remove('is-indeterminate');
       root.classList.remove('is-loading');
@@ -561,15 +583,18 @@ export function stationSection(source) {
     loadBox.hidden = false;
     root.classList.add('is-loading');
     if (phase === 'preparing') {
+      shownLoadPercent = 100;
       loadText.textContent = t('station.videoPreparing');
       loadFill.style.width = '100%';
       loadBar.classList.remove('is-indeterminate');
     } else if (typeof percent === 'number' && Number.isFinite(percent)) {
       const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      shownLoadPercent = clamped;
       loadText.textContent = t('station.videoLoading', { percent: formatNumber(clamped) });
       loadFill.style.width = `${clamped}%`;
       loadBar.classList.remove('is-indeterminate');
     } else {
+      shownLoadPercent = null;
       loadText.textContent = t('station.videoLoadingUnknown');
       loadFill.style.width = '100%';
       loadBar.classList.add('is-indeterminate');
@@ -606,20 +631,8 @@ export function stationSection(source) {
   const clearReadyTimer = () => {
     if (readyTimer) clearTimeout(readyTimer);
     readyTimer = null;
-  };
-
-  const abortVideoFetch = () => {
-    if (videoAbort) {
-      try { videoAbort.abort(); } catch { /* ignore */ }
-      videoAbort = null;
-    }
-  };
-
-  const revokeVideoObjectUrl = () => {
-    if (videoObjectUrl) {
-      try { URL.revokeObjectURL(videoObjectUrl); } catch { /* ignore */ }
-      videoObjectUrl = null;
-    }
+    readyTimerToken = 0;
+    readyTimerKind = '';
   };
 
   const clearVideoElement = () => {
@@ -637,13 +650,16 @@ export function stationSection(source) {
 
   const resetMediaState = () => {
     loadToken += 1;
-    abortVideoFetch();
     clearVideoElement();
-    revokeVideoObjectUrl();
     clearAudioElement();
     clearReadyTimer();
     pendingReadyToken = 0;
     pendingReadyKind = '';
+    readyTimerToken = 0;
+    readyTimerKind = '';
+    videoPreSeeks = 0;
+    seekWaitStart = 0;
+    seekWaitMedia = null;
     videoLoading = false;
     paintLoading(false);
     index = -1;
@@ -696,35 +712,140 @@ export function stationSection(source) {
     }
   };
 
+  /* Whether `time` sits inside data the browser has already downloaded. */
+  const isRangeBuffered = (media, time) => {
+    try {
+      const buffered = media.buffered;
+      for (let i = 0; i < buffered.length; i += 1) {
+        if (time >= buffered.start(i) - 0.05 && time <= buffered.end(i) - 0.05) return true;
+      }
+    } catch { /* ignore */ }
+    return false;
+  };
+
+  /* Sets `currentTime`, remembering when a not-yet-buffered spot was asked
+   * for. Its download time is measured on `seeked` (which only fires once the
+   * new spot is playable), and that cost paces later live resyncs. */
+  const seekMedia = (media, target) => {
+    if (!media) return;
+    if (!isRangeBuffered(media, target) && Math.abs((Number(media.currentTime) || 0) - target) > 0.01) {
+      seekWaitStart = performance.now();
+      seekWaitMedia = media;
+    }
+    try { media.currentTime = target; } catch { /* ignore */ }
+  };
+
+  const settleSeekCost = (media) => {
+    if (seekWaitMedia !== media || !seekWaitStart) return;
+    const cost = (performance.now() - seekWaitStart) / 1000;
+    seekWaitStart = 0;
+    seekWaitMedia = null;
+    if (cost > 0.02) networkSeekCost = cost;
+  };
+
+  /* How far behind the live clock a streamed item may fall before paying for
+   * another network seek. Derived from the measured cost of the previous one
+   * so the player lands with room to play instead of seeking again at once. */
+  const resyncLimit = () => Math.min(
+    STREAM_RESYNC_MAX_SECONDS,
+    Math.max(STREAM_RESYNC_MIN_SECONDS, networkSeekCost * 2 + STREAM_RESYNC_MARGIN_SECONDS),
+  );
+
   const seekToFreshPosition = (media, item, fresh) => {
     if (!media || media.readyState < 1) return false;
     const limit = mediaLimit(media, item);
     const target = Math.max(0, Math.min(Number(fresh.offset) || 0, limit));
-    try { media.currentTime = target; } catch { /* ignore */ }
+    seekMedia(media, target);
     return true;
   };
 
+  /* The video streams straight from `/img/` with the browser's own Range
+   * requests. Once metadata arrives the player seeks to the live clock
+   * position; when that spot is playable (`readyState >= 3`) and the seek has
+   * settled, the loading cover hides and playback begins. If the live position
+   * moved while buffering, one catch-up seek re-aligns it when that is cheap;
+   * a slow connection that cannot finish that seek in time starts playback
+   * from where it landed and the drift correction takes over. */
   const prepareVideoReady = (token) => {
     if (disposed || token !== loadToken || token !== pendingReadyToken) return;
-    if (pendingReadyKind !== 'video') return;
-    if (videoEl.readyState < 3) return; // wait for canplay
-    pendingReadyToken = 0;
-    pendingReadyKind = '';
-    clearReadyTimer();
+    if (pendingReadyKind !== 'video' || activeKind !== 'video') return;
+    if (videoEl.readyState < 3 || videoEl.seeking || !videoEl.getAttribute('src')) return;
     const fresh = computePosition();
     if (!fresh || fresh.index < 0) return;
     const freshItem = items[fresh.index];
     if (!freshItem || freshItem.key !== currentKey) {
+      pendingReadyToken = 0;
+      pendingReadyKind = '';
+      videoLoading = false;
+      paintLoading(false);
+      clearReadyTimer();
       applyClock({ forceSeek: true });
       return;
     }
+    const limit = mediaLimit(videoEl, freshItem);
+    const target = Math.max(0, Math.min(Number(fresh.offset) || 0, limit));
+    const drift = Math.abs((videoEl.currentTime || 0) - target);
+    if (drift > VIDEO_SYNC_TOLERANCE && videoPreSeeks < MAX_PRE_START_SEEKS
+      && (isRangeBuffered(videoEl, target) || networkSeekCost <= PRE_START_CATCHUP_MAX_COST)) {
+      videoPreSeeks += 1;
+      seekMedia(videoEl, target);
+      if (videoEl.seeking || Math.abs((videoEl.currentTime || 0) - target) > VIDEO_SYNC_TOLERANCE) return;
+    }
+    pendingReadyToken = 0;
+    pendingReadyKind = '';
+    clearReadyTimer();
     errorRetries = 0;
     videoLoading = false;
     paintLoading(false);
-    seekToFreshPosition(videoEl, freshItem, fresh);
     paintNow(fresh);
+    syncPlayingClass();
     safePlay(token);
     syncPlayingClass();
+  };
+
+  /* The first seek once metadata is known: jump to the live clock position.
+   * If that spot is not downloaded yet the browser fetches just that part. */
+  const startPendingVideo = (token) => {
+    if (disposed || token !== loadToken || token !== pendingReadyToken || pendingReadyKind !== 'video') return;
+    if (activeKind !== 'video' || videoEl.readyState < 1) return;
+    if (videoPreSeeks === 0) {
+      videoPreSeeks = 1;
+      const fresh = computePosition();
+      const freshItem = fresh && fresh.index >= 0 ? items[fresh.index] : null;
+      if (freshItem && freshItem.key === currentKey) {
+        const target = Math.max(0, Math.min(Number(fresh.offset) || 0, mediaLimit(videoEl, freshItem)));
+        seekMedia(videoEl, target);
+      }
+    }
+    prepareVideoReady(token);
+  };
+
+  const videoBufferedPercent = () => {
+    const duration = Number(videoEl.duration);
+    if (!Number.isFinite(duration) || duration <= 0) return null;
+    const buffered = videoEl.buffered;
+    if (!buffered || !buffered.length) return null;
+    const fresh = computePosition();
+    let target = fresh && fresh.index >= 0 ? Number(fresh.offset) || 0 : Number(videoEl.currentTime) || 0;
+    target = Math.max(0, Math.min(target, duration));
+    let edge = null;
+    for (let i = 0; i < buffered.length; i += 1) {
+      const start = buffered.start(i);
+      const end = buffered.end(i);
+      if (target >= start - 0.25 && target <= end + 0.25) { edge = end; break; }
+      if (start > target && edge === null) edge = end;
+    }
+    if (edge === null) edge = buffered.end(buffered.length - 1);
+    const ahead = Math.max(0, edge - target);
+    const remaining = Math.max(1, duration - target);
+    return Math.min(99, Math.floor((ahead / remaining) * 100));
+  };
+
+  const paintVideoProgress = () => {
+    if (disposed || !videoLoading || activeKind !== 'video' || pendingReadyKind !== 'video') return;
+    const percent = videoBufferedPercent();
+    if (percent === null || percent === shownLoadPercent) return;
+    paintLoading(true, percent);
   };
 
   const prepareAudioReady = (token) => {
@@ -748,16 +869,24 @@ export function stationSection(source) {
     syncPlayingClass();
   };
 
-  const startReadyTimeout = (token, kind) => {
-    clearReadyTimer();
+  /* While streaming, the timeout only fires when the network stops making
+   * progress (the progress listener re-arms it). A slow connection that is
+   * still receiving data must not be treated as a failed load. */
+  const armReadyTimeout = () => {
+    if (!readyTimerToken) return;
+    clearTimeout(readyTimer);
+    const token = readyTimerToken;
+    const kind = readyTimerKind;
     readyTimer = window.setTimeout(() => {
       readyTimer = null;
+      readyTimerToken = 0;
+      readyTimerKind = '';
       if (disposed || token !== loadToken || token !== pendingReadyToken) return;
       pendingReadyToken = 0;
       pendingReadyKind = '';
       const media = kind === 'video' ? videoEl : audioEl;
       if (media.getAttribute('src')) {
-        if (kind === 'video') { clearVideoElement(); revokeVideoObjectUrl(); }
+        if (kind === 'video') clearVideoElement();
         else clearAudioElement();
       }
       videoLoading = false;
@@ -767,6 +896,12 @@ export function stationSection(source) {
         userMessage: t(kind === 'audio' ? 'songs.playError' : 'station.videoLoadError'),
       });
     }, VIDEO_READY_TIMEOUT_MS);
+  };
+
+  const startReadyTimeout = (token, kind) => {
+    readyTimerToken = token;
+    readyTimerKind = kind;
+    armReadyTimeout();
   };
 
   const scheduleAutoRetry = () => {
@@ -783,16 +918,19 @@ export function stationSection(source) {
 
   const failCurrent = (token, failure) => {
     if (disposed || token !== loadToken) return;
-    abortVideoFetch();
     if (activeKind === 'video') {
       clearVideoElement();
-      revokeVideoObjectUrl();
     } else if (activeKind === 'audio') {
       clearAudioElement();
     }
     clearReadyTimer();
     pendingReadyToken = 0;
     pendingReadyKind = '';
+    readyTimerToken = 0;
+    readyTimerKind = '';
+    videoPreSeeks = 0;
+    seekWaitStart = 0;
+    seekWaitMedia = null;
     videoLoading = false;
     paintLoading(false);
     errored = true;
@@ -832,10 +970,9 @@ export function stationSection(source) {
     if (!media.getAttribute('src')) return;
     if (activeKind !== kind) return;
     const token = loadToken;
-    failCurrent(token, {
-      code: 'media',
-      userMessage: t(kind === 'audio' ? 'songs.playError' : 'video.unavailable'),
-    });
+    let userMessage = t(kind === 'audio' ? 'songs.playError' : 'station.videoLoadError');
+    if (kind === 'video' && media.error && media.error.code === 4) userMessage = t('video.unavailable');
+    failCurrent(token, { code: 'media', userMessage });
   };
 
   /* ---- item loading ---- */
@@ -849,240 +986,20 @@ export function stationSection(source) {
     if (audioEl.readyState >= 1) prepareAudioReady(token);
   };
 
-  const loadVideoItem = async (item, token) => {
+  const loadVideoItem = (item, token) => {
+    pendingReadyToken = token;
+    pendingReadyKind = 'video';
+    videoPreSeeks = 0;
+    seekWaitStart = 0;
+    seekWaitMedia = null;
+    videoLoading = true;
     videoEl.preload = 'auto';
     videoEl.poster = item.poster || item.image || '';
-    videoLoading = true;
-    paintLoading(true, 0);
-    const controller = new AbortController();
-    videoAbort = controller;
-    const signal = controller.signal;
-    const stale = () => disposed || token !== loadToken || signal.aborted;
-    const abortError = () => {
-      const error = new Error('Aborted');
-      error.name = 'AbortError';
-      return error;
-    };
-    const rangeError = (code, userMessage, retryable = true) => {
-      const error = new Error(code);
-      error.code = code;
-      error.userMessage = userMessage;
-      error.retryable = retryable;
-      return error;
-    };
-    const wait = (ms) => new Promise((resolve, reject) => {
-      if (signal.aborted) { reject(abortError()); return; }
-      const timer = setTimeout(() => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      }, ms);
-      const onAbort = () => {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        reject(abortError());
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    const readLength = (value, required) => {
-      const text = value == null ? '' : String(value).trim();
-      if (!text) {
-        if (required) throw rangeError('incomplete', t('station.videoLoadError'));
-        return null;
-      }
-      if (!/^\d+$/.test(text)) throw rangeError('incomplete', t('station.videoLoadError'));
-      const length = Number(text);
-      if (!Number.isSafeInteger(length)) throw rangeError('incomplete', t('station.videoLoadError'));
-      return length;
-    };
-    const parseContentRange = (value) => {
-      const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(String(value || '').trim());
-      if (!match) return null;
-      const start = Number(match[1]);
-      const end = Number(match[2]);
-      const total = Number(match[3]);
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total)) return null;
-      if (total <= 0 || start < 0 || end < start || end >= total) return null;
-      return { start, end, total };
-    };
-    const requestRange = async (rangeStart, rangeEnd, knownTotal, onBytes) => {
-      if (stale()) throw abortError();
-      const response = await fetch(item.url, {
-        credentials: 'same-origin',
-        signal,
-        headers: { Range: `bytes=${rangeStart}-${rangeEnd}` },
-      });
-      if (stale()) {
-        try { if (response.body && typeof response.body.cancel === 'function') await response.body.cancel(); } catch { /* ignore */ }
-        throw abortError();
-      }
-      const cancelBody = async () => {
-        try {
-          if (response.body && typeof response.body.cancel === 'function') await response.body.cancel();
-        } catch { /* ignore */ }
-      };
-      let reader = null;
-      try {
-        if (!response.ok) {
-          if (response.status === 404) throw rangeError('missing', t('video.unavailable'), false);
-          throw rangeError('network', t('station.videoLoadError'));
-        }
-        if (response.status !== 200 && response.status !== 206) {
-          throw rangeError('network', t('station.videoLoadError'));
-        }
-        const encoding = String(response.headers.get('content-encoding') || '').trim().toLowerCase();
-        if (encoding && encoding !== 'identity') {
-          throw rangeError('incomplete', t('station.videoLoadError'));
-        }
-        const type = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        if (!type.startsWith('video/')) {
-          throw rangeError('type', t('station.videoLoadError'));
-        }
-        if (response.status === 200 && (rangeStart !== 0 || knownTotal !== null)) {
-          throw rangeError('incomplete', t('station.videoLoadError'));
-        }
-        const declaredLength = readLength(response.headers.get('content-length'), true);
-        if (declaredLength <= 0) throw rangeError('incomplete', t('station.videoLoadError'));
-        let range = null;
-        let expectedLength = declaredLength;
-        if (response.status === 206) {
-          range = parseContentRange(response.headers.get('content-range'));
-          if (!range || range.start !== rangeStart || range.end > rangeEnd) {
-            throw rangeError('incomplete', t('station.videoLoadError'));
-          }
-          if (knownTotal !== null && range.total !== knownTotal) {
-            throw rangeError('incomplete', t('station.videoLoadError'));
-          }
-          expectedLength = range.end - range.start + 1;
-          if (expectedLength <= 0 || declaredLength !== expectedLength) {
-            throw rangeError('incomplete', t('station.videoLoadError'));
-          }
-        }
-        const progressTotal = range ? range.total : declaredLength;
-        const chunks = [];
-        let bytes = 0;
-        const onChunk = () => {
-          if (typeof onBytes === 'function' && progressTotal) onBytes(bytes, progressTotal);
-        };
-        if (response.body && typeof response.body.getReader === 'function') {
-          reader = response.body.getReader();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (stale()) {
-              try { await reader.cancel(); } catch { /* ignore */ }
-              reader = null;
-              throw abortError();
-            }
-            if (value && value.byteLength) {
-              chunks.push(value);
-              bytes += value.byteLength;
-              onChunk();
-            }
-          }
-          reader = null;
-        } else {
-          const buffer = await response.arrayBuffer();
-          if (stale()) throw abortError();
-          if (buffer.byteLength) {
-            chunks.push(new Uint8Array(buffer));
-            bytes = buffer.byteLength;
-            onChunk();
-          }
-        }
-        if (stale()) throw abortError();
-        if (!bytes || bytes !== expectedLength) {
-          throw rangeError('incomplete', t('station.videoLoadError'));
-        }
-        if (response.status === 200 && bytes !== declaredLength) {
-          throw rangeError('incomplete', t('station.videoLoadError'));
-        }
-        return { status: response.status, type, range, chunks, bytes };
-      } catch (error) {
-        if (reader) {
-          try { await reader.cancel(); } catch { /* ignore */ }
-        } else {
-          await cancelBody();
-        }
-        throw error;
-      }
-    };
-    try {
-      const chunks = [];
-      let received = 0;
-      let total = null;
-      let mediaType = '';
-      let nextStart = 0;
-      let done = false;
-      while (!done) {
-        if (stale()) return;
-        const rangeEnd = nextStart + VIDEO_RANGE_BYTES - 1;
-        let result = null;
-        let retry = 0;
-        for (;;) {
-          try {
-            result = await requestRange(nextStart, rangeEnd, total, (localBytes, progressTotal) => {
-              if (stale()) return;
-              const percent = Math.min(99, Math.floor(((received + localBytes) / progressTotal) * 100));
-              paintLoading(true, percent);
-            });
-            break;
-          } catch (error) {
-            if (stale() || (error && error.name === 'AbortError')) throw abortError();
-            if (error && error.retryable === false) throw error;
-            if (retry >= VIDEO_RANGE_RETRIES) throw error;
-            retry += 1;
-            if (total) paintLoading(true, Math.min(99, Math.floor((received / total) * 100)));
-            await wait(VIDEO_RANGE_RETRY_BASE_MS * (2 ** (retry - 1)));
-            if (stale()) throw abortError();
-          }
-        }
-        if (stale()) return;
-        if (!mediaType) mediaType = result.type;
-        if (result.status === 200) {
-          for (const chunk of result.chunks) chunks.push(chunk);
-          received += result.bytes;
-          total = result.bytes;
-          done = true;
-        } else {
-          const range = result.range;
-          if (total === null) total = range.total;
-          else if (total !== range.total) {
-            throw rangeError('incomplete', t('station.videoLoadError'));
-          }
-          for (const chunk of result.chunks) chunks.push(chunk);
-          received += result.bytes;
-          const percent = total ? Math.min(99, Math.floor((received / total) * 100)) : null;
-          paintLoading(true, percent);
-          if (range.end >= total - 1) done = true;
-          else nextStart = range.end + 1;
-        }
-      }
-      if (stale()) return;
-      if (!received || total === null || received !== total) {
-        throw rangeError('incomplete', t('station.videoLoadError'));
-      }
-      const blob = new Blob(chunks, { type: mediaType || 'video/mp4' });
-      chunks.length = 0;
-      videoAbort = null;
-      if (stale()) return;
-      const objectUrl = URL.createObjectURL(blob);
-      videoObjectUrl = objectUrl;
-      paintLoading(true, 100, 'preparing');
-      pendingReadyToken = token;
-      pendingReadyKind = 'video';
-      startReadyTimeout(token, 'video');
-      videoEl.src = objectUrl;
-      try { videoEl.load(); } catch { /* ignore */ }
-      if (videoEl.readyState >= 3) prepareVideoReady(token);
-    } catch (error) {
-      if (disposed || token !== loadToken) return;
-      if (error && error.name === 'AbortError') return;
-      videoAbort = null;
-      const failure = error && error.userMessage
-        ? error
-        : { code: (error && error.code) || 'network', userMessage: t('station.videoLoadError') };
-      failCurrent(token, failure);
-    }
+    paintLoading(true, null);
+    startReadyTimeout(token, 'video');
+    videoEl.src = item.url;
+    try { videoEl.load(); } catch { /* ignore */ }
+    if (videoEl.readyState >= 1) startPendingVideo(token);
   };
 
   const loadCurrent = (pos, { force = false } = {}) => {
@@ -1092,13 +1009,16 @@ export function stationSection(source) {
     if (!force && currentKey === item.key && currentUrl === item.url && activeKind === kind && !errored) return;
     const previousKey = currentKey;
     const token = ++loadToken;
-    abortVideoFetch();
     clearVideoElement();
-    revokeVideoObjectUrl();
     clearAudioElement();
     clearReadyTimer();
     pendingReadyToken = 0;
     pendingReadyKind = '';
+    readyTimerToken = 0;
+    readyTimerKind = '';
+    videoPreSeeks = 0;
+    seekWaitStart = 0;
+    seekWaitMedia = null;
     videoLoading = false;
     paintLoading(false);
     if (item.key !== previousKey) errorRetries = 0;
@@ -1150,11 +1070,21 @@ export function stationSection(source) {
     if (videoLoading) { syncPlayingClass(); return; }
     const media = activeMedia();
     if (media && media.readyState >= 1) {
-      const drift = Math.abs((media.currentTime || 0) - pos.offset);
+      const target = Math.max(0, Math.min(pos.offset, mediaLimit(media, item)));
+      const current = Number(media.currentTime) || 0;
+      const drift = Math.abs(current - target);
       if ((forceSeek || drift > DRIFT_LIMIT) && !media.seeking) {
-        try {
-          media.currentTime = Math.max(0, Math.min(pos.offset, mediaLimit(media, item)));
-        } catch { /* ignore */ }
+        /* A jump to a spot that is already buffered is instant and keeps the
+         * player on the live clock. Jumping to a spot that still has to be
+         * downloaded costs latency plus buffering, so on a slow connection it
+         * waits until the lag has grown past the measured cost of the last
+         * such seek; seeking earlier would cancel and restart the download
+         * before any of it had a chance to play. A backward wrap or an
+         * explicit resync always seeks. */
+        const backward = target < current - 0.05;
+        if (forceSeek || backward || isRangeBuffered(media, target) || drift > resyncLimit()) {
+          seekMedia(media, target);
+        }
       }
     }
     if (media && media.paused && !blocked && !document.hidden) safePlay(loadToken);
@@ -1168,20 +1098,31 @@ export function stationSection(source) {
 
   /* ---- single set of media event listeners (no per-load duplicates) ---- */
   videoEl.addEventListener('loadedmetadata', () => {
-    if (pendingReadyToken === loadToken && pendingReadyKind === 'video' && videoEl.readyState >= 3) {
-      prepareVideoReady(loadToken);
+    if (pendingReadyToken === loadToken && pendingReadyKind === 'video') {
+      startPendingVideo(loadToken);
     }
+  });
+  videoEl.addEventListener('seeked', () => {
+    settleSeekCost(videoEl);
+    if (pendingReadyToken === loadToken && pendingReadyKind === 'video') prepareVideoReady(loadToken);
   });
   videoEl.addEventListener('canplay', () => {
     if (pendingReadyToken === loadToken && pendingReadyKind === 'video') {
       prepareVideoReady(loadToken);
     }
   });
+  videoEl.addEventListener('progress', () => {
+    if (pendingReadyToken !== loadToken || pendingReadyKind !== 'video') return;
+    // Data is still arriving, so this is not a stalled load.
+    armReadyTimeout();
+    paintVideoProgress();
+  });
   audioEl.addEventListener('loadedmetadata', () => {
     if (pendingReadyToken === loadToken && pendingReadyKind === 'audio') {
       prepareAudioReady(loadToken);
     }
   });
+  audioEl.addEventListener('seeked', () => { settleSeekCost(audioEl); });
   for (const [media, kind] of [[videoEl, 'video'], [audioEl, 'audio']]) {
     media.addEventListener('play', syncPlayingClass);
     media.addEventListener('playing', () => {
@@ -1343,6 +1284,8 @@ export function stationSection(source) {
   cleanups.push(() => document.removeEventListener('visibilitychange', onVisibility));
 
   syncTimer = window.setInterval(() => {
+    // A hidden tab does not play audio or video, so it has no reason to poll;
+    // onVisibility() refreshes as soon as the visitor comes back.
     if (document.hidden || disposed) return;
     refresh();
   }, STATION_REFRESH_MS);
