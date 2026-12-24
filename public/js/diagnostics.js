@@ -132,7 +132,9 @@ export function openNetworkDiagnostics() {
 
       let staticOk = false;
       try {
-        const { res, elapsed } = await timedFetch('/js/app.js');
+        const entryScript = document.querySelector('script[type="module"][src]');
+        const entryUrl = entryScript ? entryScript.getAttribute('src') : '/js/app.js';
+        const { res, elapsed } = await timedFetch(entryUrl);
         staticOk = res.ok;
         rows.push(diagRow('diag.assets', staticOk ? t('diag.yes') : t('diag.no'), staticOk ? 'ok' : 'bad', t('diag.ms', { ms: formatNumber(elapsed) })));
         lines.push(`static assets: ${staticOk ? 'ok' : 'fail'}`);

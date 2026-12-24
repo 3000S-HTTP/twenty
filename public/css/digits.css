@@ -2,13 +2,13 @@
 @font-face {
   font-family: 'Twenty Digits'; font-style: normal; font-weight: 400 500;
   font-display: swap;
-  src: url('../fonts/twenty-digits/TwentyDigits-Regular.woff2') format('woff2');
+  src: url('/fonts/twenty-digits/TwentyDigits-Regular.woff2') format('woff2');
   unicode-range: U+0030-0039;
 }
 @font-face {
   font-family: 'Twenty Digits'; font-style: normal; font-weight: 600 900;
   font-display: swap;
-  src: url('../fonts/twenty-digits/TwentyDigits-Bold.woff2') format('woff2');
+  src: url('/fonts/twenty-digits/TwentyDigits-Bold.woff2') format('woff2');
   unicode-range: U+0030-0039;
 }
 html[lang='en'] {

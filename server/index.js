@@ -196,7 +196,8 @@ const server = createServer(async (req, res) => {
     let pathname = decodeURIComponent(url.pathname);
     if (pathname.endsWith('/')) pathname += 'index.html';
     const assetPath = join(PUBLIC_DIR, pathname);
-    if (withinDir(PUBLIC_DIR, assetPath) && (await serveFile(res, assetPath, { method: req.method }))) return;
+    const immutable = withinDir(join(PUBLIC_DIR, 'assets', 'app'), assetPath);
+    if (withinDir(PUBLIC_DIR, assetPath) && (await serveFile(res, assetPath, { method: req.method, immutable }))) return;
 
     // Single-page fallback.
     if (await serveFile(res, join(PUBLIC_DIR, 'index.html'), { method: req.method })) return;

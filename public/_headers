@@ -10,6 +10,10 @@
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
 
+# Hashed, content-addressed bundles rebuilt by scripts/build-client.mjs.
+/assets/app/*
+  Cache-Control: public, max-age=31536000, immutable
+
 /css/*
   Cache-Control: no-cache
 

@@ -35,7 +35,7 @@
   --doom-empty: #1c2023;
   --doom-overlay: #080a0bd9;
   --doom-error: #301e27;
-  --doom-citadel: url('../assets/doom/citadel.svg');
+  --doom-citadel: url('/assets/doom/citadel.svg');
   --bw: 2px;
 }
 
@@ -74,7 +74,7 @@
   --doom-empty: #f0eee4;
   --doom-overlay: #141a18b3;
   --doom-error: #f8e6e8;
-  --doom-citadel: url('../assets/doom/citadel-day.svg');
+  --doom-citadel: url('/assets/doom/citadel-day.svg');
 }
 
 [data-theme='doom'] ::selection { background: var(--doom-gold); color: var(--bg); }
@@ -199,20 +199,20 @@
 [data-theme='doom'] .spinner { border-color: var(--line); border-top-color: var(--accent); }
 [data-theme='doom'] .auth-card {
   border-top-color: var(--doom-gold);
-  background-image: url('../assets/doom/sovereign.svg');
+  background-image: url('/assets/doom/sovereign.svg');
   background-position: right 14px top 12px; background-size: 48px 54px; background-repeat: no-repeat;
 }
 
 /* The preview is independent of the current theme, including its artwork. */
 .theme-option[data-theme-id='doom'] .theme-preview {
-  background: #101719 url('../assets/doom/citadel.svg') center bottom / cover no-repeat;
+  background: #101719 url('/assets/doom/citadel.svg') center bottom / cover no-repeat;
   border-color: #718783;
 }
 .theme-option[data-theme-id='doom'] .pv-mark {
-  width: 22px; height: 26px; border: 0; background: url('../assets/doom/sovereign.svg') center / contain no-repeat;
+  width: 22px; height: 26px; border: 0; background: url('/assets/doom/sovereign.svg') center / contain no-repeat;
 }
 .theme-option[data-theme-id='doom'] .pv-avatar {
-  background: #23282b url('../assets/doom/sovereign.svg') center / contain no-repeat;
+  background: #23282b url('/assets/doom/sovereign.svg') center / contain no-repeat;
   border-color: #cbb577;
 }
 .theme-option[data-theme-id='doom'] .pv-card { border-top-color: #cbb577; }
@@ -232,7 +232,7 @@
 [data-theme='doom'] :is(.settings-card, .modal, .composer-stage, .profile-favorites)::after { right: 4px; border-right: 2px solid var(--doom-gold); }
 [data-theme='doom'] .page-title::after {
   content: ''; width: 64px; height: 16px; flex: none; opacity: .8;
-  background: url('../assets/doom/regalia.svg') center / contain no-repeat; pointer-events: none;
+  background: url('/assets/doom/regalia.svg') center / contain no-repeat; pointer-events: none;
 }
 [data-theme='doom'] :is(.post, .chat-panel > .frame) { border-top-color: var(--doom-gold); }
 [data-theme='doom'] .post-head {
@@ -246,7 +246,7 @@
 [data-theme='doom'] .song-cover { box-shadow: inset 0 0 0 2px var(--doom-edge); }
 [data-theme='doom'] .profile-music-head { border-bottom: 1px solid var(--doom-gold); padding-bottom: .35rem; }
 [data-theme='doom'] .empty-state {
-  background-image: url('../assets/doom/regalia.svg'); background-position: center 12px; background-size: 130px 18px; background-repeat: no-repeat;
+  background-image: url('/assets/doom/regalia.svg'); background-position: center 12px; background-size: 130px 18px; background-repeat: no-repeat;
 }
 [data-theme='doom'] .skeleton { background-image: repeating-linear-gradient(135deg, transparent 0 9px, var(--doom-brush) 9px 10px); }
 [data-theme='doom'] .skeleton::after { background: linear-gradient(90deg, transparent, var(--doom-ambient), transparent); }
@@ -471,7 +471,7 @@
 }
 [data-theme='doom'] .profile-card::before {
   content: ''; position: absolute; inset-inline-end: 12px; top: 10px; width: 42px; height: 42px;
-  background: url('../assets/doom/emblem.svg') center / contain no-repeat;
+  background: url('/assets/doom/emblem.svg') center / contain no-repeat;
   opacity: .34; pointer-events: none;
 }
 [data-theme='doom'] .profile-head > .avatar {
@@ -658,7 +658,7 @@
 [data-theme='doom'] .modal-head h2 { color: var(--doom-silver); }
 [data-theme='doom'] .modal-head h2::before {
   content: ''; display: inline-block; width: 15px; height: 15px; margin-inline-end: 7px; vertical-align: -2px;
-  background: url('../assets/doom/emblem.svg') center / contain no-repeat;
+  background: url('/assets/doom/emblem.svg') center / contain no-repeat;
 }
 [data-theme='doom'] .modal-actions { border-top: 1px solid var(--doom-edge); padding-top: .6rem; }
 
