@@ -262,6 +262,50 @@ writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 
 }
 
 /* ------------------------------------------------------------------ */
+/* 20270101 migration: Web Push preferences (Part 2)                   */
+/* ------------------------------------------------------------------ */
+{
+  const migration = readFileSync(join(ROOT, 'migrations', '20270101_push_preferences.sql'), 'utf8');
+  const checkDb = new DatabaseSync(join(work, 'migration-push-prefs-check.db'));
+  checkDb.exec('PRAGMA foreign_keys = ON;');
+  checkDb.exec(`
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY, username TEXT,
+      notifications_enabled INTEGER DEFAULT 1, notification_preview INTEGER DEFAULT 1
+    );
+    INSERT INTO users (id, username, notifications_enabled, notification_preview)
+    VALUES (1, 'legacy', 1, 1);
+  `);
+  checkDb.exec(migration);
+  checkDb.exec(migration);
+  checkDb.prepare('INSERT INTO push_preferences (user_id, updated_at) VALUES (1, 123)').run();
+  const row = checkDb.prepare('SELECT * FROM push_preferences WHERE user_id = 1').get();
+  const legacy = checkDb.prepare(
+    'SELECT username, notifications_enabled, notification_preview FROM users WHERE id = 1',
+  ).get();
+  assert.ok(row && Number(row.messages) === 1 && Number(row.comments) === 1 && Number(row.friends) === 1
+    && Number(row.window_of_day) === 1 && Number(row.roll_developed) === 1
+    && Number(row.preview) === 0 && row.lang === 'en' && Number(row.updated_at) === 123,
+  'push preferences migration defaults: all types on, preview off, English');
+  assert.ok(legacy.username === 'legacy' && Number(legacy.notifications_enabled) === 1
+    && Number(legacy.notification_preview) === 1,
+  'push preferences migration leaves legacy user columns untouched');
+  assert.equal(checkDb.prepare('PRAGMA foreign_key_check').all().length, 0);
+  checkDb.prepare('DELETE FROM users WHERE id = 1').run();
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM push_preferences').get().n, 0);
+  checkDb.close();
+  const fresh = new DatabaseSync(join(work, 'schema-push-prefs-check.db'));
+  fresh.exec('PRAGMA foreign_keys = ON;');
+  fresh.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  assert.ok(!!fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'push_preferences'").get(),
+    'schema.sql mirrors push_preferences');
+  assert.ok(!!fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'push_subscriptions'").get(),
+    'schema.sql keeps the existing push_subscriptions table');
+  fresh.close();
+  console.log('ok  migration 20270101: push_preferences additive, idempotent, legacy rows preserved, mirrored in schema.sql');
+}
+
+/* ------------------------------------------------------------------ */
 /* Boot the isolated server or the Cloudflare handler shim             */
 /* ------------------------------------------------------------------ */
 let child = null;
@@ -269,11 +313,25 @@ let inspect = null;
 let cfDispatch = null;
 let cfQueryCount = 0;
 let cfQueryLog = [];
+let flushBackground = null;
+
+/* Web Push test setup: an ephemeral VAPID key pair, a fresh mock log, and a
+ * fetch interceptor for https://push.test (never used by the app itself). */
+const PUSH_LOG = join(work, 'push-mock.jsonl');
+const PUSH_MOCK_URL = pathToFileURL(join(ROOT, 'scripts', 'fixtures', 'push-fetch-mock.mjs')).href;
+const vapidKeys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const VAPID_PUBLIC_KEY = Buffer.from(await crypto.subtle.exportKey('raw', vapidKeys.publicKey)).toString('base64url');
+const VAPID_PRIVATE_JWK = JSON.stringify(await crypto.subtle.exportKey('jwk', vapidKeys.privateKey));
+const PUSH_ENV = {
+  VAPID_PUBLIC_KEY,
+  VAPID_PRIVATE_KEY: VAPID_PRIVATE_JWK,
+  VAPID_SUBJECT: 'mailto:push-test@twenty.local',
+};
 
 if (TARGET === 'node') {
-  child = spawn(process.execPath, ['server/index.js'], {
+  child = spawn(process.execPath, ['--import', PUSH_MOCK_URL, 'server/index.js'], {
     cwd: work,
-    env: { ...process.env, PORT: String(PORT) },
+    env: { ...process.env, PORT: String(PORT), PUSH_MOCK_LOG: PUSH_LOG, ...PUSH_ENV },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';
@@ -339,6 +397,20 @@ if (TARGET === 'node') {
   const { onRequest } = await import(handlerUrl);
   const imgHandlerUrl = pathToFileURL(join(ROOT, 'functions', 'img', '[[path]].js')).href;
   const { onRequest: onImgRequest } = await import(imgHandlerUrl);
+  // Collect promises passed to waitUntil so push delivery (which runs after the
+  // response) can be awaited deterministically from the tests.
+  const pending = new Set();
+  const waitUntil = (promise) => {
+    const task = Promise.resolve(promise);
+    pending.add(task);
+    task.finally(() => pending.delete(task)).catch(() => {});
+  };
+  flushBackground = async () => {
+    while (pending.size) await Promise.allSettled([...pending]);
+  };
+  process.env.PUSH_MOCK_LOG = PUSH_LOG;
+  await import(PUSH_MOCK_URL);
+  const cfEnv = { DB: D1, ...PUSH_ENV };
   cfDispatch = async (url, options) => {
     const request = new Request(url, options);
     const pathname = new URL(url).pathname;
@@ -346,7 +418,7 @@ if (TARGET === 'node') {
       const key = decodeURIComponent(pathname.slice('/img/'.length));
       return onImgRequest({ request, env: { DB: D1 }, params: { path: [key] } });
     }
-    return onRequest({ request, env: { DB: D1 }, waitUntil() {} });
+    return onRequest({ request, env: cfEnv, waitUntil });
   };
 }
 
@@ -2430,6 +2502,384 @@ try {
     check((await serve(bob, maxMedia.url)).status === 404, '25 MiB chunked video bytes are gone after deletion');
   }
   console.log('ok  station chunked upload: init/part/status/complete/cancel, retries, resume, validation, quota, expiry, 25 MiB playback');
+
+  /* ------------------------- Web Push (Part 2) ---------------------- */
+  {
+    const anon = new Client();
+    const pushA = new Client();
+    const pushB = new Client();
+    const pa = await signup(pushA, 'v10pusha');
+    const pb = await signup(pushB, 'v10pushb');
+
+    const b64urlToBytes = (value) => Buffer.from(String(value), 'base64url');
+    const hkdfBits = async (salt, ikm, info, length) => {
+      const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+      return new Uint8Array(await crypto.subtle.deriveBits(
+        { name: 'HKDF', hash: 'SHA-256', salt, info },
+        key,
+        length * 8,
+      ));
+    };
+    const makeSubscriptionKeys = async () => {
+      const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+      const publicRaw = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey));
+      const auth = Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
+      return { pair, publicRaw, auth, p256dh: publicRaw.toString('base64url'), authKey: auth.toString('base64url') };
+    };
+    /** Decrypt an aes128gcm push body as the browser would (RFC 8291). */
+    const decryptWebPush = async (keys, bodyBase64) => {
+      const body = Buffer.from(bodyBase64, 'base64');
+      assert.equal(body[20], 65, 'push body carries an uncompressed P-256 server key');
+      assert.equal(body.readUInt32BE(16), 4096, 'push body uses the 4096 record size');
+      const salt = body.subarray(0, 16);
+      const serverPublic = body.subarray(21, 86);
+      const cipher = body.subarray(86);
+      const serverKey = await crypto.subtle.importKey(
+        'raw', serverPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
+      );
+      const shared = new Uint8Array(await crypto.subtle.deriveBits(
+        { name: 'ECDH', public: serverKey }, keys.pair.privateKey, 256,
+      ));
+      const info = Buffer.concat([
+        Buffer.from('WebPush: info', 'ascii'), Buffer.from([0]), keys.publicRaw, serverPublic,
+      ]);
+      const ikm = await hkdfBits(keys.auth, shared, info, 32);
+      const cekInfo = Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]);
+      const cek = await hkdfBits(salt, ikm, cekInfo, 16);
+      const nonce = await hkdfBits(salt, ikm, Buffer.concat([cekInfo, Buffer.from([2])]), 12);
+      const aes = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
+      const plain = Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aes, cipher));
+      assert.equal(plain[plain.length - 1], 2, 'push plaintext ends with the last-record delimiter');
+      return JSON.parse(plain.subarray(0, plain.length - 1).toString('utf8'));
+    };
+
+    const readLog = () => {
+      if (!existsSync(PUSH_LOG)) return [];
+      return readFileSync(PUSH_LOG, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          try { return JSON.parse(line); } catch { return null; }
+        })
+        .filter(Boolean);
+    };
+    const entriesFor = (endpoint) => readLog().filter((entry) => entry.endpoint === endpoint && entry.status === 201);
+    const payloadFrom = async (keys, entry) => decryptWebPush(keys, entry.body);
+    const waitForEntries = async (endpoint, previous, label) => {
+      const started = Date.now();
+      for (;;) {
+        if (flushBackground) await flushBackground();
+        if (entriesFor(endpoint).length > previous) return true;
+        if (Date.now() - started > 5000) throw new Error(`Timed out waiting for push (${label})`);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+    };
+
+    /* Every push route requires a session. */
+    const guarded = [
+      ['GET', '/api/push/key'],
+      ['POST', '/api/push/subscribe', { endpoint: 'https://push.test/ok/x', keys: { p256dh: 'x', auth: 'y' } }],
+      ['POST', '/api/push/unsubscribe', { endpoint: 'https://push.test/ok/x' }],
+      ['POST', '/api/push/test'],
+      ['GET', '/api/push/preferences'],
+      ['PUT', '/api/push/preferences', { preferences: { preview: true } }],
+    ];
+    for (const [method, path, body] of guarded) {
+      const res = await anon.call(method, path, body);
+      check(res.status === 401, `push ${method} ${path} requires sign-in`);
+    }
+
+    const key = await pushA.call('GET', '/api/push/key');
+    check(key.status === 200 && key.data.enabled === true && key.data.publicKey === VAPID_PUBLIC_KEY && key.data.devices === 0,
+      'push key endpoint reports the configured VAPID key and zero devices');
+
+    const defaults = await pushA.call('GET', '/api/push/preferences');
+    const d = defaults.data.preferences;
+    check(defaults.status === 200
+      && d.messages === true && d.comments === true && d.friends === true && d.windowOfDay === true && d.rollDeveloped === true
+      && d.preview === false && d.lang === 'en',
+      'push preferences default to all types on, previews off, English');
+
+    const updated = await pushA.call('PUT', '/api/push/preferences', {
+      preferences: { preview: true, rollDeveloped: false, lang: 'fa', messages: 'no', bogus: true },
+    });
+    const u = updated.data.preferences;
+    check(updated.status === 200 && u.preview === true && u.rollDeveloped === false && u.messages === true
+      && u.lang === 'fa' && !('bogus' in u),
+      'push preferences accept partial updates and ignore wrong types or unknown keys');
+    const badLang = await pushA.call('PUT', '/api/push/preferences', { preferences: { lang: 'de', windowOfDay: false } });
+    check(badLang.status === 200 && badLang.data.preferences.lang === 'fa'
+      && badLang.data.preferences.windowOfDay === false && badLang.data.preferences.preview === true,
+      'unsupported push language is ignored while valid fields still save');
+    const prefRow = inspect.prepare('SELECT * FROM push_preferences WHERE user_id = ?').get(pa.id);
+    check(!!prefRow && Number(prefRow.preview) === 1 && Number(prefRow.window_of_day) === 0
+      && Number(prefRow.roll_developed) === 0 && prefRow.lang === 'fa',
+      'push preferences persist in the additive push_preferences table');
+
+    const ka1 = await makeSubscriptionKeys();
+    const kb = await makeSubscriptionKeys();
+    const badSubs = [
+      { endpoint: 'http://push.test/ok/insecure', keys: { p256dh: ka1.p256dh, auth: ka1.authKey } },
+      { endpoint: 'not a url', keys: { p256dh: ka1.p256dh, auth: ka1.authKey } },
+      { endpoint: 'https://push.test/ok/nokeys', keys: {} },
+    ];
+    for (const body of badSubs) {
+      const bad = await pushA.call('POST', '/api/push/subscribe', body);
+      check(bad.status === 400, `push subscribe rejects an invalid payload (${body.endpoint})`);
+    }
+    check((await pushA.call('POST', '/api/push/unsubscribe', {})).status === 400,
+      'push unsubscribe requires an endpoint');
+
+    const EP_A1 = 'https://push.test/ok/a1';
+    const EP_B1 = 'https://push.test/ok/b1';
+    const subA1 = await pushA.call('POST', '/api/push/subscribe', {
+      endpoint: EP_A1, keys: { p256dh: ka1.p256dh, auth: ka1.authKey }, lang: 'fa',
+    });
+    check(subA1.status === 200 && subA1.data.ok === true && subA1.data.devices === 1,
+      'a valid subscription is stored and counted');
+    const afterSub = await pushA.call('GET', '/api/push/preferences');
+    check(afterSub.data.preferences.lang === 'fa' && afterSub.data.preferences.preview === true
+      && afterSub.data.preferences.rollDeveloped === false,
+      'subscribing with a language updates only lang and keeps other push preferences');
+
+    // One browser endpoint belongs to the account currently signed in on it.
+    await pushB.call('POST', '/api/push/subscribe', {
+      endpoint: 'https://push.test/ok/shared', keys: { p256dh: kb.p256dh, auth: kb.authKey }, lang: 'en',
+    });
+    const aShared = await pushA.call('POST', '/api/push/subscribe', {
+      endpoint: 'https://push.test/ok/shared', keys: { p256dh: ka1.p256dh, auth: ka1.authKey }, lang: 'fa',
+    });
+    const bAfterTakeover = await pushB.call('GET', '/api/push/key');
+    const sharedRow = inspect.prepare('SELECT user_id FROM push_subscriptions WHERE endpoint = ?')
+      .get('https://push.test/ok/shared');
+    check(aShared.status === 200 && aShared.data.devices === 2 && bAfterTakeover.data.devices === 0
+      && sharedRow && Number(sharedRow.user_id) === Number(pa.id),
+      're-subscribing the same endpoint moves it to the signed-in account');
+    await pushA.call('POST', '/api/push/unsubscribe', { endpoint: 'https://push.test/ok/shared' });
+
+    // Dead, transient, network-failing and impossible-key endpoints.
+    for (const endpoint of [
+      'https://push.test/gone/dead',
+      'https://push.test/missing/m1',
+      'https://push.test/fail/f1',
+      'https://push.test/neterr/n1',
+    ]) {
+      await pushA.call('POST', '/api/push/subscribe', {
+        endpoint, keys: { p256dh: ka1.p256dh, auth: ka1.authKey },
+      });
+    }
+    await pushA.call('POST', '/api/push/subscribe', {
+      endpoint: 'https://push.test/ok/badkeys', keys: { p256dh: 'AAAA', auth: 'BBBB' },
+    });
+    const beforeTestPush = entriesFor(EP_A1).length;
+    const testPush = await pushA.call('POST', '/api/push/test');
+    check(testPush.status === 200 && testPush.data.ok === true && testPush.data.delivered === 1,
+      'test push delivers only to working devices');
+    const rowsAfterTest = inspect.prepare(
+      'SELECT endpoint, fail_count, last_used_at FROM push_subscriptions WHERE user_id = ? ORDER BY endpoint',
+    ).all(pa.id);
+    const rowMap = new Map(rowsAfterTest.map((row) => [row.endpoint, row]));
+    check(!rowMap.has('https://push.test/gone/dead') && !rowMap.has('https://push.test/missing/m1')
+      && !rowMap.has('https://push.test/ok/badkeys')
+      && rowMap.has(EP_A1) && rowMap.has('https://push.test/fail/f1') && rowMap.has('https://push.test/neterr/n1'),
+      '410/404 endpoints and impossible keys are pruned; transient failures are kept');
+    check(Number(rowMap.get(EP_A1).fail_count) === 0 && rowMap.get(EP_A1).last_used_at != null
+      && Number(rowMap.get('https://push.test/fail/f1').fail_count) === 1
+      && Number(rowMap.get('https://push.test/neterr/n1').fail_count) === 1,
+      'delivery resets fail_count on success and increments it on 5xx and network errors');
+
+    const a1Entries = entriesFor(EP_A1);
+    check(a1Entries.length === beforeTestPush + 1, 'the working device received the test push');
+    const testEntry = a1Entries[a1Entries.length - 1];
+    const testPayload = await payloadFrom(ka1, testEntry);
+    const testNote = testPayload.notification;
+    check(testPayload.web_push === 8030 && testNote.title === 'twenty' && testNote.lang === 'fa' && testNote.dir === 'rtl'
+      && testNote.body === 'اعلان‌ها روی این دستگاه کار می‌کنند.'
+      && testNote.navigate === `${BASE}/#/settings` && testNote.data.kind === 'test',
+      'test push uses the declarative shape, Persian text and RTL direction');
+    const ph = testEntry.headers;
+    check(ph['content-encoding'] === 'aes128gcm' && ph['content-type'] === 'application/octet-stream'
+      && ph.ttl === '2419200' && typeof ph.authorization === 'string'
+      && ph.authorization.startsWith('vapid t=') && ph.authorization.endsWith(`, k=${VAPID_PUBLIC_KEY}`),
+      'push request carries aes128gcm encryption and a VAPID authorization header');
+
+    await pushA.call('POST', '/api/push/unsubscribe', { endpoint: 'https://push.test/fail/f1' });
+    await pushA.call('POST', '/api/push/unsubscribe', { endpoint: 'https://push.test/neterr/n1' });
+
+    const foreignUnsub = await pushB.call('POST', '/api/push/unsubscribe', { endpoint: EP_A1 });
+    const stillThere = inspect.prepare('SELECT user_id FROM push_subscriptions WHERE endpoint = ?').get(EP_A1);
+    check(foreignUnsub.status === 200 && foreignUnsub.data.devices === 0
+      && stillThere && Number(stillThere.user_id) === Number(pa.id),
+      'unsubscribe is scoped to the signed-in account');
+
+    const dmPrefs = await pushA.call('PUT', '/api/push/preferences', {
+      preferences: {
+        preview: false, lang: 'en', windowOfDay: true, rollDeveloped: true,
+        messages: true, comments: true, friends: true,
+      },
+    });
+    check(dmPrefs.status === 200 && dmPrefs.data.preferences.preview === false
+      && dmPrefs.data.preferences.lang === 'en' && dmPrefs.data.preferences.windowOfDay === true,
+      'push preferences can be restored to defaults');
+
+    const convRes = await pushB.call('POST', '/api/conversations', { username: 'v10pusha' });
+    const convId = convRes.data.conversation.id;
+    const sendFromB = (body = 'gated message', extra = {}) => pushB.call(
+      'POST', `/api/conversations/${convId}/messages`, { body, ...extra },
+    );
+
+    let before = entriesFor(EP_A1).length;
+    const msg1 = await sendFromB('secret lunch plan');
+    await waitForEntries(EP_A1, before, 'direct message');
+    let note = (await payloadFrom(ka1, entriesFor(EP_A1).at(-1))).notification;
+    check(msg1.status === 201 && note.title === 'V10PUSHB' && note.body === 'New message'
+      && note.lang === 'en' && note.dir === 'ltr'
+      && note.navigate === `${BASE}/#/messages/${convId}`
+      && note.tag === `twenty-conv-${convId}` && note.data.kind === 'message'
+      && Number(note.data.conversationId) === Number(convId),
+      'message push hides text by default, names the sender and links to the conversation');
+
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { preview: true } });
+    before = entriesFor(EP_A1).length;
+    await sendFromB('secret lunch plan');
+    await waitForEntries(EP_A1, before, 'message preview');
+    note = (await payloadFrom(ka1, entriesFor(EP_A1).at(-1))).notification;
+    check(note.body === 'secret lunch plan', 'message push includes text only when preview is enabled');
+
+    before = entriesFor(EP_A1).length;
+    await sendFromB('still private', { previewDisabled: true });
+    await waitForEntries(EP_A1, before, 'message preview disabled');
+    note = (await payloadFrom(ka1, entriesFor(EP_A1).at(-1))).notification;
+    check(note.body === 'New message' && !note.body.includes('still private'),
+      'per-message previewDisabled hides text even when preview is on');
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { preview: false } });
+
+    const noNewPush = async (action, label) => {
+      const countBefore = entriesFor(EP_A1).length;
+      await action();
+      if (flushBackground) await flushBackground();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (flushBackground) await flushBackground();
+      check(entriesFor(EP_A1).length === countBefore, `no push when ${label}`);
+    };
+
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { messages: false } });
+    await noNewPush(() => sendFromB('type off'), 'the messages switch is off');
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { messages: true } });
+    before = entriesFor(EP_A1).length;
+    await sendFromB('type back on');
+    check(await waitForEntries(EP_A1, before, 'message switch restored') === true,
+      'message push resumes after enabling the switch');
+
+    await pushA.call('PUT', '/api/me/notification-categories', { categories: { dms: false } });
+    await noNewPush(() => sendFromB('category off'), 'the Direct messages category is off');
+    await pushA.call('PUT', '/api/me/notification-categories', { categories: { dms: true } });
+
+    await pushA.call('POST', `/api/conversations/${convId}/mute`);
+    await noNewPush(() => sendFromB('muted chat'), 'the conversation is muted');
+    await pushA.call('DELETE', `/api/conversations/${convId}/mute`);
+
+    await pushA.call('POST', '/api/users/v10pushb/mute');
+    await noNewPush(() => sendFromB('recipient muted sender'), 'the recipient muted the sender');
+    await pushA.call('DELETE', '/api/users/v10pushb/mute');
+
+    await pushB.call('POST', '/api/users/v10pusha/mute');
+    await noNewPush(() => sendFromB('sender muted recipient'), 'the sender muted the recipient');
+    await pushB.call('DELETE', '/api/users/v10pusha/mute');
+
+    const postRes = await pushA.call('POST', '/api/posts', { caption: 'Push notification post' });
+    const postId = postRes.data.post.id;
+    check(postRes.status === 201 && postId > 0, 'push test post created');
+
+    before = entriesFor(EP_A1).length;
+    const commentRes = await pushB.call('POST', `/api/posts/${postId}/comments`, { body: 'Nice shot secret' });
+    await waitForEntries(EP_A1, before, 'comment push');
+    note = (await payloadFrom(ka1, entriesFor(EP_A1).at(-1))).notification;
+    check(commentRes.status === 201 && note.title === 'V10PUSHB' && note.body === 'Commented on your post'
+      && note.navigate === `${BASE}/#/p/${postId}` && note.tag === `twenty-post-${postId}` && note.data.kind === 'comment',
+      'comment push names the actor, hides text and links to the post');
+    const commentId = commentRes.data.comment.id;
+
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { comments: false } });
+    await noNewPush(() => pushB.call('POST', `/api/posts/${postId}/comments`, { body: 'switch off' }),
+      'the comments switch is off');
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { comments: true } });
+
+    await pushA.call('PUT', '/api/me/notification-categories', { categories: { comments: false } });
+    await noNewPush(() => pushB.call('POST', `/api/posts/${postId}/comments`, { body: 'category off' }),
+      'the comments category is off');
+    await pushA.call('PUT', '/api/me/notification-categories', { categories: { comments: true } });
+
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { preview: true } });
+    before = entriesFor(EP_A1).length;
+    await pushB.call('POST', `/api/posts/${postId}/comments`, { body: 'Nice shot secret' });
+    await waitForEntries(EP_A1, before, 'comment preview');
+    note = (await payloadFrom(ka1, entriesFor(EP_A1).at(-1))).notification;
+    check(note.body === 'Nice shot secret', 'comment push includes text only when preview is enabled');
+
+    const subB = await pushB.call('POST', '/api/push/subscribe', {
+      endpoint: EP_B1, keys: { p256dh: kb.p256dh, auth: kb.authKey }, lang: 'en',
+    });
+    check(subB.status === 200 && subB.data.devices === 1, 'the second account subscribes its own device');
+
+    before = entriesFor(EP_B1).length;
+    const replyRes = await pushA.call('POST', `/api/posts/${postId}/comments`, {
+      body: 'Thanks, glad you like it', parentId: commentId,
+    });
+    await waitForEntries(EP_B1, before, 'reply push');
+    note = (await payloadFrom(kb, entriesFor(EP_B1).at(-1))).notification;
+    check(replyRes.status === 201 && note.title === 'V10PUSHA' && note.body === 'Replied to your comment'
+      && note.lang === 'en',
+      'reply push follows the recipient’s own preview setting (off) even when the replier has preview on');
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { preview: false } });
+
+    before = entriesFor(EP_A1).length;
+    const friendReq = await pushB.call('POST', '/api/users/v10pusha/friend');
+    await waitForEntries(EP_A1, before, 'friend request push');
+    note = (await payloadFrom(ka1, entriesFor(EP_A1).at(-1))).notification;
+    check(friendReq.status === 200 && note.title === 'V10PUSHB' && note.body === 'Sent you a friend request'
+      && note.navigate === `${BASE}/#/friends` && note.tag === `twenty-friend-${pb.id}`
+      && note.data.kind === 'friend_request',
+      'friend request push names the requester and links to friends');
+
+    before = entriesFor(EP_B1).length;
+    const accept = await pushA.call('POST', '/api/users/v10pushb/friend');
+    await waitForEntries(EP_B1, before, 'friend accept push');
+    note = (await payloadFrom(kb, entriesFor(EP_B1).at(-1))).notification;
+    check(accept.status === 200 && note.title === 'V10PUSHA' && note.body === 'Accepted your friend request'
+      && note.navigate === `${BASE}/#/friends` && note.tag === `twenty-friend-${pa.id}`
+      && note.data.kind === 'friend_accept',
+      'friend acceptance push goes to the requester');
+
+    await pushA.call('DELETE', '/api/users/v10pushb/friend');
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { friends: false } });
+    await noNewPush(() => pushB.call('POST', '/api/users/v10pusha/friend'), 'the friends switch is off');
+    await pushA.call('PUT', '/api/push/preferences', { preferences: { friends: true } });
+    await pushA.call('DELETE', '/api/users/v10pushb/friend');
+    before = entriesFor(EP_A1).length;
+    await pushB.call('POST', '/api/users/v10pusha/friend');
+    check(await waitForEntries(EP_A1, before, 'friend push restored') === true,
+      'friend request push resumes after enabling the switch');
+
+    const special = await pushA.call('PUT', '/api/push/preferences', {
+      preferences: { windowOfDay: false, rollDeveloped: false },
+    });
+    const specialGet = await pushA.call('GET', '/api/push/preferences');
+    check(special.status === 200 && specialGet.data.preferences.windowOfDay === false
+      && specialGet.data.preferences.rollDeveloped === false,
+      'Window of the Day and roll developed switches persist for Parts 3 and 4');
+
+    const unsubA1 = await pushA.call('POST', '/api/push/unsubscribe', { endpoint: EP_A1 });
+    const keyAfterUnsub = await pushA.call('GET', '/api/push/key');
+    const beforeUnsubTest = entriesFor(EP_A1).length;
+    const testAfterUnsub = await pushA.call('POST', '/api/push/test');
+    check(unsubA1.status === 200 && unsubA1.data.devices === 0 && keyAfterUnsub.data.devices === 0
+      && testAfterUnsub.status === 200 && testAfterUnsub.data.delivered === 0
+      && entriesFor(EP_A1).length === beforeUnsubTest,
+      'opting out removes the device and test pushes no longer reach it');
+
+    console.log('ok  web push: VAPID key, preferences, subscribe/unsubscribe, encryption, gating, localization, dead-subscription pruning');
+  }
 
   /* ------------------- Existing profile update intact --------------- */
   {
