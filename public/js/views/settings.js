@@ -8,6 +8,7 @@ import { DENSITIES, getDensity, setDensity } from '../density.js';
 import { REACTIONS, getReaction, setReaction } from '../reactions.js';
 import { SOUNDS, getSoundPrefs, setSoundsEnabled, setSoundEnabled, setVolume, previewSound, playSound } from '../sounds.js';
 import { NOTIFICATION_CATEGORIES, getNotificationCategories, saveNotificationCategories } from '../notif-prefs.js';
+import { pushStatus, enablePush, disablePush, sendTestPush, loadPushPreferences, savePushPreferences } from '../push.js';
 import { openEditProfile } from '../components.js';
 import { openVersionHistory } from '../release-history.js';
 import { APP_VERSION, openWhatsNew } from '../whats-new.js';
@@ -547,6 +548,171 @@ export function renderSettings(mount) {
         ...rows,
         el('p', { class: 'hint', text: t('notifcat.historyNote') }),
       ]));
+    }
+
+    /* ---- push notifications ---- */
+    {
+      const PUSH_TYPE_ROWS = [
+        { key: 'messages', icon: 'chat', labelKey: 'notify.typeMessages', hintKey: 'notify.typeMessagesHint' },
+        { key: 'comments', icon: 'commentsOn', labelKey: 'notify.typeComments', hintKey: 'notify.typeCommentsHint' },
+        { key: 'friends', icon: 'people', labelKey: 'notify.typeFriends', hintKey: 'notify.typeFriendsHint' },
+        { key: 'windowOfDay', icon: 'sun', labelKey: 'notify.typeWindow', hintKey: 'notify.typeWindowHint' },
+        { key: 'rollDeveloped', icon: 'images', labelKey: 'notify.typeRoll', hintKey: 'notify.typeRollHint' },
+      ];
+      const pushPrefs = {
+        messages: true,
+        comments: true,
+        friends: true,
+        windowOfDay: true,
+        rollDeveloped: true,
+        preview: false,
+      };
+      const prefInputs = new Map();
+      let prefsEpoch = 0;
+
+      const pushToggle = (key, iconName, titleKey, hintKey) => {
+        const id = `push-${key}`;
+        const input = el('input', { type: 'checkbox', class: 'switch-input', id });
+        input.checked = !!pushPrefs[key];
+        prefInputs.set(key, input);
+        input.addEventListener('change', async () => {
+          const next = input.checked;
+          const epoch = ++prefsEpoch;
+          input.disabled = true;
+          try {
+            const saved = await savePushPreferences({ [key]: next });
+            if (epoch === prefsEpoch) {
+              Object.assign(pushPrefs, saved);
+              for (const [prefKey, prefInput] of prefInputs) prefInput.checked = !!pushPrefs[prefKey];
+            } else {
+              input.checked = next;
+            }
+            toast(t('notify.saved'), 'success');
+          } catch (error) {
+            input.checked = !next;
+            toast(error.message, 'error');
+          } finally {
+            input.disabled = false;
+          }
+        });
+        return el('label', { class: 'switch-row', for: id },
+          el('span', { class: 'switch-copy' },
+            el('span', { class: 'switch-title' }, icon(iconName, 'sm'), ' ', t(titleKey)),
+            el('span', { class: 'hint', text: t(hintKey) }),
+          ),
+          el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+        );
+      };
+
+      const loadPushPrefs = async () => {
+        const epoch = ++prefsEpoch;
+        try {
+          const loaded = await loadPushPreferences();
+          if (epoch !== prefsEpoch) return;
+          Object.assign(pushPrefs, loaded);
+          for (const [key, input] of prefInputs) {
+            if (!input.disabled) input.checked = !!pushPrefs[key];
+          }
+        } catch {
+          /* offline or older backend: keep the safe defaults (previews off) */
+        }
+      };
+
+      const notifStatusLine = el('p', { class: 'notify-status', role: 'status', 'aria-live': 'polite', text: t('notify.checking') });
+      const notifActions = el('div', { class: 'settings-row notify-actions' });
+      const notifHint = el('p', { class: 'hint notify-hint' });
+      const notifDevice = el('div', { class: 'notify-device' },
+        el('span', { class: 'settings-label', text: t('notify.deviceTitle') }),
+        notifStatusLine,
+        notifActions,
+        notifHint,
+      );
+
+      let pushSnapshot = null;
+
+      function paintNotifDevice() {
+        const s = pushSnapshot || { supported: false, configured: false };
+        clear(notifActions);
+
+        let statusKey = 'notify.statusOff';
+        let cls = 'notify-status';
+        if (!s.supported) { statusKey = 'notify.statusUnsupported'; cls += ' warn'; }
+        else if (s.needsInstall) { statusKey = 'notify.statusNeedsInstall'; cls += ' warn'; }
+        else if (!s.configured) { statusKey = 'notify.notConfigured'; cls += ' warn'; }
+        else if (s.permission === 'denied') { statusKey = 'notify.statusBlocked'; cls += ' error'; }
+        else if (s.permission === 'granted' && s.subscribed) { statusKey = 'notify.statusOn'; cls += ' ok'; }
+        notifStatusLine.className = cls;
+        notifStatusLine.textContent = t(statusKey);
+
+        if (s.needsInstall) notifHint.textContent = t('notify.hintIosInstall');
+        else if (!s.supported) notifHint.textContent = t('notify.hintUnsupported');
+        else if (s.permission === 'denied') notifHint.textContent = t('notify.hintBlocked');
+        else notifHint.textContent = t('notify.hint');
+
+        if (!s.supported || s.needsInstall || !s.configured || s.permission === 'denied') return;
+
+        if (s.permission === 'granted' && s.subscribed) {
+          const testBtn = el('button', { class: 'btn sm', type: 'button' }, icon('bell', 'sm'), t('notify.test'));
+          testBtn.addEventListener('click', async () => {
+            testBtn.disabled = true;
+            try {
+              const result = await sendTestPush();
+              toast(t(result.delivered ? 'notify.testSent' : 'notify.testNone'), result.delivered ? 'success' : 'error');
+            } catch (error) {
+              toast(error.message, 'error');
+            } finally {
+              testBtn.disabled = false;
+            }
+          });
+          const offBtn = el('button', { class: 'btn sm btn-ghost', type: 'button' }, icon('volumeOff', 'sm'), t('notify.disableDevice'));
+          offBtn.addEventListener('click', async () => {
+            offBtn.disabled = true;
+            await disablePush();
+            await refreshNotifDevice();
+          });
+          notifActions.append(testBtn, offBtn);
+        } else {
+          const onBtn = el('button', { class: 'btn sm btn-primary', type: 'button' }, icon('bell', 'sm'), t('notify.enableDevice'));
+          onBtn.addEventListener('click', async () => {
+            onBtn.disabled = true;
+            const result = await enablePush();
+            if (result.ok) {
+              toast(t('notify.enabled'), 'success');
+            } else {
+              const reasons = {
+                denied: 'notify.enableDenied',
+                dismissed: 'notify.enableDismissed',
+                unsupported: 'notify.statusUnsupported',
+                'not-configured': 'notify.notConfigured',
+                failed: 'notify.enableFailed',
+              };
+              toast(t(reasons[result.reason] || 'notify.enableFailed'), 'error');
+            }
+            await refreshNotifDevice();
+          });
+          notifActions.append(onBtn);
+        }
+      }
+
+      const refreshNotifDevice = async () => {
+        try {
+          pushSnapshot = await pushStatus();
+        } catch {
+          pushSnapshot = { supported: false, configured: false };
+        }
+        paintNotifDevice();
+      };
+
+      body.appendChild(card('bell', 'notify.settingsTitle', [
+        el('p', { class: 'hint', text: t('notify.settingsHint') }),
+        notifDevice,
+        el('span', { class: 'settings-label push-types-label', text: t('notify.typesTitle') }),
+        el('p', { class: 'hint', text: t('notify.typesHint') }),
+        ...PUSH_TYPE_ROWS.map((row) => pushToggle(row.key, row.icon, row.labelKey, row.hintKey)),
+        pushToggle('preview', 'lock', 'notify.preview', 'notify.previewHint'),
+      ]));
+      refreshNotifDevice();
+      loadPushPrefs();
     }
 
     /* ---- media and storage tools ---- */

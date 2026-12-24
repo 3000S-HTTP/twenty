@@ -66,6 +66,9 @@ export function t(key, vars) {
 
 const errorKeys = {
   'Something went wrong on our side.': 'err.generic',
+  'That push subscription is not valid.': 'err.pushInvalid',
+  'Missing subscription endpoint.': 'err.pushMissing',
+  'Notifications are not configured on this server.': 'err.pushNotConfigured',
   'You appear to be offline.': 'err.offline',
   'Please sign in first.': 'err.auth',
   'That username is already taken.': 'err.usernameTaken',

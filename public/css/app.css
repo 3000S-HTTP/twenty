@@ -3359,6 +3359,18 @@ a.repost-by:hover { color: var(--accent); }
   display: flex; align-items: center; gap: 1rem;
   padding: .65rem 0; border-top: 2px solid var(--line); cursor: pointer;
 }
+
+.push-types-label { margin-top: .35rem; }
+.notify-device {
+  display: flex; flex-direction: column; gap: .5rem;
+  margin-top: .2rem; padding-top: .8rem; border-top: 2px dashed var(--line);
+}
+.notify-status { margin: 0; font-size: .88rem; line-height: 1.45; color: var(--muted); }
+.notify-status.ok { color: var(--green); }
+.notify-status.warn { color: var(--accent); }
+.notify-status.error { color: var(--danger); }
+.notify-actions { gap: .5rem; }
+.notify-hint { margin: 0; }
 .switch-copy { display: flex; flex-direction: column; gap: .15rem; min-width: 0; flex: 1; }
 .switch-title { font-family: var(--font-pixel); font-weight: 600; }
 .switch { position: relative; flex: none; width: 46px; height: 26px; }

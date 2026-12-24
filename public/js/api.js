@@ -619,6 +619,16 @@ export const api = {
   clearNotifications: () => request('DELETE', '/api/notifications'),
   notificationCategories: () => request('GET', '/api/me/notification-categories'),
   setNotificationCategories: (categories) => request('PUT', '/api/me/notification-categories', { categories }),
+  pushKey: () => request('GET', '/api/push/key'),
+  pushSubscribe: (subscription, lang) => request('POST', '/api/push/subscribe', {
+    endpoint: subscription.endpoint,
+    keys: subscription.keys,
+    lang,
+  }),
+  pushUnsubscribe: (endpoint) => request('POST', '/api/push/unsubscribe', { endpoint }),
+  pushTest: () => request('POST', '/api/push/test'),
+  pushPreferences: () => request('GET', '/api/push/preferences'),
+  setPushPreferences: (preferences) => request('PUT', '/api/push/preferences', { preferences }),
 
   lookupMedia: (hash) => request('GET', `/api/me/media/lookup${qs({ hash })}`),
   mediaHealth: () => request('GET', '/api/me/media/health'),

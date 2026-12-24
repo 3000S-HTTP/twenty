@@ -3,12 +3,13 @@ import { el, icon, clear, brandIcon, avatar, closeModals } from './ui.js';
 import { state, setUser, navigate, on, emit, refreshConversations, refreshNotifications, refreshSync, clearRouteBindings } from './store.js';
 import { startRealtime } from './realtime.js';
 import { initPerf } from './perf.js';
-import { t, formatNumber, applyDocumentLanguage } from './i18n.js';
+import { t, getLang, formatNumber, applyDocumentLanguage } from './i18n.js';
 import { initTheme } from './theme.js';
 import { initDensity } from './density.js';
 import { initContentTypography } from './text.js';
 import { initSounds, playSound } from './sounds.js';
 import { loadNotificationCategories, categoryEnabled, resetNotificationCategories } from './notif-prefs.js';
+import { syncPushSession, detachPushSubscription, onPushNavigate } from './push.js';
 import { themeCrest, themePersianBand, themeWoodcutBand, themeDoomBand } from './decor.js';
 import { renderAuth } from './views/auth.js';
 import { renderNotFound } from './views/notfound.js';
@@ -180,6 +181,14 @@ function updateNotifBadge() {
 }
 
 async function logout() {
+  // Remove this device from the account before the session ends, so a shared
+  // device stops receiving the signed-out account's notifications. The browser
+  // subscription itself is kept for whoever signs in next.
+  try {
+    await detachPushSubscription();
+  } catch {
+    /* ignore */
+  }
   try {
     await api.logout();
   } catch {
@@ -197,6 +206,11 @@ async function logout() {
   notifBadgeEl = null;
   if (location.hash && location.hash !== '#/') location.hash = '/';
   else route();
+}
+
+function syncPushForSession() {
+  if (!state.user || state.user.deactivated || state.user.suspended) return;
+  syncPushSession(getLang());
 }
 
 function startRealtimeSession() {
@@ -348,13 +362,6 @@ async function boot() {
   initPerf();
   applyDocumentLanguage();
   initContentTypography();
-  // Push notifications were removed. Unregister any service worker left behind
-  // by an older release so no background worker keeps running on this device.
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.getRegistrations()
-      .then((registrations) => Promise.all(registrations.map((registration) => registration.unregister())))
-      .catch(() => {});
-  }
 
   try {
     const { user, realtime, releaseSeen } = await Promise.race([
@@ -376,6 +383,7 @@ async function boot() {
     if (!state.user?.suspended) refreshSync({ fresh: true });
     else refreshNotifications();
     loadNotificationCategories();
+    syncPushForSession();
     // Honor a deep link (for example a shared URL after an expired session);
     // otherwise the router falls back to the feed.
     route();
@@ -393,8 +401,30 @@ async function boot() {
   });
   on('lang', () => {
     applyDocumentLanguage();
+    if (state.user) syncPushForSession();
     forceShell = true;
     route();
+  });
+
+  // A tapped notification asks the page to route to its target when the
+  // worker could not navigate the window directly (older iOS builds).
+  onPushNavigate((rawUrl) => {
+    try {
+      const target = new URL(rawUrl, location.href);
+      if (target.origin !== location.origin) {
+        location.href = target.href;
+        return;
+      }
+      if (target.pathname !== location.pathname) {
+        location.href = target.href;
+        return;
+      }
+      const hash = target.hash || '#/';
+      if (location.hash === hash) route();
+      else location.hash = hash;
+    } catch {
+      /* Ignore malformed targets. */
+    }
   });
 
   // The skip link targets in-page content, not a hash route — keep the router out of it.
@@ -413,6 +443,7 @@ async function boot() {
     if (!state.user.suspended) refreshSync({ fresh: true });
     else refreshNotifications();
     loadNotificationCategories();
+    syncPushForSession();
   }
   route();
   /* One-time "What's new" pop-up for the current release. It is shown to every
