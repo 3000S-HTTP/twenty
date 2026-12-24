@@ -49,6 +49,11 @@ import {
   isMandatoryNotificationType,
 } from '../shared/moderation.js';
 import {
+  loadVapid, deliverPush, parsePushPrefs, mergePushPrefs, pushPrefsParams, normalizeLang,
+  notificationPushType, messageNotification, commentNotification, friendNotification,
+  testNotification, PUSH_LANGS,
+} from '../shared/webpush.js';
+import {
   HttpError,
   USERNAME_RE,
   EMAIL_RE,
@@ -4329,7 +4334,7 @@ async function addFriend(_req, res, { user, params }) {
     db.prepare(
       'INSERT INTO friendships (requester_id, addressee_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
     ).run(user.id, target.id, 'pending', now(), now());
-    notify(target.id, user.id, 'friend_request');
+    notify(target.id, user.id, 'friend_request', { origin: requestOrigin(_req) });
   } else if (existing.status === 'pending' && existing.requester_id === target.id) {
     db.prepare('UPDATE friendships SET status = ?, updated_at = ? WHERE requester_id = ? AND addressee_id = ?').run(
       'accepted',
@@ -4341,7 +4346,7 @@ async function addFriend(_req, res, { user, params }) {
       user.id,
       target.id,
     );
-    notify(target.id, user.id, 'friend_accept');
+    notify(target.id, user.id, 'friend_accept', { origin: requestOrigin(_req) });
   }
 
   json(res, 200, { relation: relationBetween(user.id, target.id), friends: friendCount(target.id) });
@@ -4527,7 +4532,9 @@ function notificationView(row) {
 }
 
 /** Record an activity for someone and, on the dev server, push it live. */
-function notify(userId, actorId, type, { postId = null, commentId = null, messageId = null, body = null } = {}) {
+function notify(userId, actorId, type, {
+  postId = null, commentId = null, messageId = null, body = null, origin = '',
+} = {}) {
   if (!userId || !actorId || userId === actorId) return;
   // Respect the recipient's category preference: a category that is switched
   // off simply records nothing. Existing history stays exactly as it was.
@@ -4540,6 +4547,19 @@ function notify(userId, actorId, type, { postId = null, commentId = null, messag
     .run(userId, actorId, type, postId, commentId, messageId, body, now());
   const row = db.prepare(`${NOTIF_SELECT} WHERE n.id = ?`).get(Number(result.lastInsertRowid));
   sse.sendTo(userId, 'notification', { notification: notificationView(row) });
+  // Web Push mirrors only the activity types a person can opt into. The
+  // helper re-checks type/category switches, mutes and account state, and is
+  // fire-and-forget so a slow push service never delays the response.
+  const pushType = notificationPushType(type);
+  if (pushType) {
+    const actor = userRow(actorId);
+    const actorName = actor && !actor.deleted_at
+      ? (actor.display_name || actor.username || 'twenty')
+      : 'twenty';
+    pushForActivity(userId, pushType, type, {
+      actorId, actorName, body, postId, commentId, origin,
+    }).catch(() => {});
+  }
 }
 
 function unreadCount(userId) {
@@ -4583,6 +4603,11 @@ const NOTIFICATION_TYPE_CATEGORY = {
   appeal_new: 'account',
   appeal_update: 'account',
   login_alert: 'account',
+  // Push-only activity keys: messages belong to Direct messages, while the
+  // daily window and developed rolls live under Posts and reactions.
+  message: 'dms',
+  window_of_day: 'posts',
+  roll_developed: 'posts',
 };
 
 function notificationCategoryFor(type) {
@@ -4634,6 +4659,221 @@ async function setNotificationCategories(req, res, { user }) {
   }
   db.prepare('UPDATE users SET notification_categories = ? WHERE id = ?').run(JSON.stringify(prefs), user.id);
   json(res, 200, { categories: prefs });
+}
+
+/* ------------------------------------------------------------------ */
+/* Web Push                                                            */
+/* ------------------------------------------------------------------ */
+
+const pushDb = {
+  all: (sql, ...params) => db.prepare(sql).all(...params),
+  run: (sql, ...params) => db.prepare(sql).run(...params),
+  get: (sql, ...params) => db.prepare(sql).get(...params),
+};
+
+function requestOrigin(req) {
+  const forwardedProto = String((req.headers && req.headers['x-forwarded-proto']) || '').split(',')[0].trim();
+  const host = (req.headers && req.headers.host) || 'localhost';
+  return `${forwardedProto || (req.socket && req.socket.encrypted ? 'https' : 'http')}://${host}`;
+}
+
+/** Stored push preferences for a user; missing rows fall back to safe defaults. */
+function pushPrefsFor(userId) {
+  try {
+    return parsePushPrefs(db.prepare('SELECT * FROM push_preferences WHERE user_id = ?').get(userId));
+  } catch {
+    // A database that has not run the additive migration yet still gets defaults.
+    return parsePushPrefs(null);
+  }
+}
+
+function savePushPrefs(userId, prefs) {
+  db.prepare(
+    `INSERT INTO push_preferences
+       (user_id, messages, comments, friends, window_of_day, roll_developed, preview, lang, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       messages = excluded.messages,
+       comments = excluded.comments,
+       friends = excluded.friends,
+       window_of_day = excluded.window_of_day,
+       roll_developed = excluded.roll_developed,
+       preview = excluded.preview,
+       lang = excluded.lang,
+       updated_at = excluded.updated_at`,
+  ).run(...pushPrefsParams(userId, prefs, now()));
+}
+
+/**
+ * Return the recipient's push preferences only when a push is allowed:
+ * account active and not suspended, the per-type switch on, the matching
+ * notification category on, no mute in either direction with the actor, and
+ * (for Direct messages) the conversation not muted by the recipient.
+ */
+function pushGate(userId, pushType, { actorId = null, conversationId = null, notifType = null } = {}) {
+  if (!userId || !pushType) return null;
+  try {
+    const recipient = userRow(userId);
+    if (!recipient || recipient.deleted_at || recipient.deactivated_at) return null;
+    const moderation = moderationStateFor(userId);
+    if (moderation && moderation.suspension) return null;
+    const prefs = pushPrefsFor(userId);
+    if (!prefs[pushType]) return null;
+    if (notifType && !notificationCategoryAllowed(userId, notifType)) return null;
+    if (actorId && Number(actorId) !== Number(userId) && mutedEither(userId, actorId)) return null;
+    if (conversationId) {
+      const muted = db.prepare('SELECT 1 AS x FROM conversation_mutes WHERE conversation_id = ? AND user_id = ?')
+        .get(conversationId, userId);
+      if (muted) return null;
+    }
+    return prefs;
+  } catch {
+    return null;
+  }
+}
+
+/** Deliver one typed push to one user. Never throws. */
+async function deliverTypedPush(userId, pushType, buildPayload, {
+  actorId = null,
+  conversationId = null,
+  notifType = null,
+  origin = '',
+} = {}) {
+  try {
+    const prefs = pushGate(userId, pushType, { actorId, conversationId, notifType });
+    if (!prefs) return 0;
+    const vapid = await loadVapid(process.env);
+    if (!vapid) return 0;
+    const payload = buildPayload({ preview: prefs.preview, lang: prefs.lang, origin });
+    return await deliverPush(pushDb, userId, payload, vapid);
+  } catch {
+    return 0;
+  }
+}
+
+/** Direct message push for the recipient of a freshly stored message. */
+async function pushForMessage(recipientId, sender, {
+  conversationId, messageId, body, kind, previewDisabled, origin,
+}) {
+  if (!recipientId || !sender || Number(recipientId) === Number(sender.id)) return 0;
+  const senderName = sender.deleted_at ? 'twenty' : (sender.display_name || sender.username || 'twenty');
+  return deliverTypedPush(recipientId, 'messages', ({ preview, lang, origin: base }) => messageNotification({
+    senderName,
+    body,
+    kind,
+    conversationId,
+    messageId,
+    preview,
+    previewDisabled,
+    origin: base,
+    lang,
+  }), { actorId: sender.id, conversationId, notifType: 'message', origin });
+}
+
+/** Social push (comment/reply/friend request) triggered from notify(). */
+async function pushForActivity(userId, pushType, activityType, {
+  actorId, actorName, body, postId, commentId, origin,
+}) {
+  return deliverTypedPush(userId, pushType, ({ preview, lang, origin: base }) => {
+    if (pushType === 'friends') {
+      return friendNotification({ actorName, actorId, kind: activityType, origin: base, lang });
+    }
+    return commentNotification({
+      actorName,
+      body,
+      postId,
+      commentId,
+      reply: activityType === 'reply',
+      mention: activityType === 'mention',
+      preview,
+      origin: base,
+      lang,
+    });
+  }, { actorId, notifType: activityType, origin });
+}
+
+async function pushKey(_req, res, { user }) {
+  const vapid = await loadVapid(process.env);
+  let devices = 0;
+  try {
+    devices = Number(db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(user.id)?.n) || 0;
+  } catch { /* table is created by the base schema */ }
+  json(res, 200, {
+    enabled: !!vapid,
+    publicKey: vapid ? vapid.publicKey : '',
+    devices,
+  });
+}
+
+async function pushSubscribe(req, res, { user }) {
+  const body = (await readJson(req)) || {};
+  const endpoint = clampText(body.endpoint, 1500);
+  const keys = body.keys && typeof body.keys === 'object' ? body.keys : {};
+  const p256dh = clampText(keys.p256dh, 400);
+  const auth = clampText(keys.auth, 200);
+  let valid = false;
+  try {
+    const parsed = new URL(endpoint);
+    valid = parsed.protocol === 'https:' && !!p256dh && !!auth;
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new HttpError(400, 'That push subscription is not valid.');
+  const ua = clampText(req.headers['user-agent'], 200);
+  db.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at, last_used_at, fail_count)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, 0)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       user_id = excluded.user_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       user_agent = excluded.user_agent,
+       fail_count = 0`,
+  ).run(user.id, endpoint, p256dh, auth, ua, now());
+  const lang = String(body.lang || '').trim().toLowerCase();
+  if (PUSH_LANGS.includes(lang)) {
+    try {
+      const row = db.prepare('SELECT * FROM push_preferences WHERE user_id = ?').get(user.id);
+      if (!row || normalizeLang(row.lang) !== lang) {
+        savePushPrefs(user.id, mergePushPrefs(parsePushPrefs(row), { lang }));
+      }
+    } catch { /* unmigrated database: default language stays English */ }
+  }
+  const count = db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(user.id).n;
+  json(res, 200, { ok: true, devices: Number(count) || 0 });
+}
+
+async function pushUnsubscribe(req, res, { user }) {
+  const body = (await readJson(req)) || {};
+  const endpoint = clampText(body.endpoint, 1500);
+  if (!endpoint) throw new HttpError(400, 'Missing subscription endpoint.');
+  db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').run(endpoint, user.id);
+  const count = db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(user.id).n;
+  json(res, 200, { ok: true, devices: Number(count) || 0 });
+}
+
+/** Deliver a visible test notification to the caller's own devices only. */
+async function pushTest(req, res, { user }) {
+  const vapid = await loadVapid(process.env);
+  if (!vapid) throw new HttpError(503, 'Notifications are not configured on this server.');
+  const prefs = pushPrefsFor(user.id);
+  const delivered = await deliverPush(pushDb, user.id, testNotification({
+    origin: requestOrigin(req),
+    lang: prefs.lang,
+  }), vapid);
+  json(res, 200, { ok: true, delivered });
+}
+
+function getPushPreferences(_req, res, { user }) {
+  json(res, 200, { preferences: pushPrefsFor(user.id) });
+}
+
+async function setPushPreferences(req, res, { user }) {
+  const body = (await readJson(req)) || {};
+  const incoming = body.preferences && typeof body.preferences === 'object' ? body.preferences : body;
+  const prefs = mergePushPrefs(pushPrefsFor(user.id), incoming);
+  savePushPrefs(user.id, prefs);
+  json(res, 200, { preferences: prefs });
 }
 
 function notificationsPayload(user, url) {
@@ -6409,9 +6649,10 @@ async function addComment(req, res, { user, params }) {
   const parent = parentId
     ? db.prepare('SELECT user_id FROM comments WHERE id = ?').get(parentId)
     : null;
-  notify(post.user_id, user.id, parentId ? 'reply' : 'comment', { postId: id, commentId, body: text });
+  const origin = requestOrigin(req);
+  notify(post.user_id, user.id, parentId ? 'reply' : 'comment', { postId: id, commentId, body: text, origin });
   if (parent && parent.user_id !== post.user_id) {
-    notify(parent.user_id, user.id, 'reply', { postId: id, commentId, body: text });
+    notify(parent.user_id, user.id, 'reply', { postId: id, commentId, body: text, origin });
   }
 
   const row = db.prepare(`${COMMENT_SELECT} WHERE c.id = ?`).get(user.id, user.id, commentId);
@@ -6808,6 +7049,16 @@ async function sendMessage(req, res, { user, params }) {
       conversation: conversationById(id, otherId),
       message: { ...message, mine: false },
     });
+    // Server-triggered Web Push for the recipient. The message is already
+    // stored, so delivery is fire-and-forget and never delays the sender.
+    pushForMessage(otherId, user, {
+      conversationId: id,
+      messageId,
+      body: text,
+      kind: attachment ? attachment.kind : '',
+      previewDisabled,
+      origin: requestOrigin(req),
+    }).catch(() => {});
   }
 
   json(res, 201, { message });
@@ -9283,6 +9534,12 @@ const routes = [
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
   ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
   ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
+  ['GET', /^\/api\/push\/key$/, true, pushKey],
+  ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
+  ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
+  ['POST', /^\/api\/push\/test$/, true, pushTest],
+  ['GET', /^\/api\/push\/preferences$/, true, getPushPreferences],
+  ['PUT', /^\/api\/push\/preferences$/, true, setPushPreferences],
   ['GET', /^\/api\/me\/media\/lookup$/, true, lookupDuplicateMedia],
   ['GET', /^\/api\/me\/media\/health$/, true, mediaHealth],
   ['GET', /^\/api\/me\/storage$/, true, storageBreakdown],

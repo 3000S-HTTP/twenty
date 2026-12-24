@@ -65,6 +65,11 @@ import {
   DASHBOARD_RANGES,
   isMandatoryNotificationType,
 } from '../../shared/moderation.js';
+import {
+  loadVapid, deliverPush, parsePushPrefs, mergePushPrefs, pushPrefsParams, normalizeLang,
+  notificationPushType, messageNotification, commentNotification, friendNotification,
+  testNotification, PUSH_LANGS,
+} from '../../shared/webpush.js';
 
 const SESSION_COOKIE = 'pg_session';
 /* A long-lived, HttpOnly per-browser id groups the sessions that belong to one
@@ -4572,10 +4577,11 @@ async function isMuted(env, viewerId, targetId) {
  * Send a friend request, or accept one that is already waiting. Returns the
  * viewer's new relationship and the target's friend count.
  */
-async function addFriend(_request, env, { user, params }) {
+async function addFriend(_request, env, { user, params, context }) {
   const target = await userByName(env, params.username);
   if (!target || target.deleted_at || target.deactivated_at) throw new HttpError(404, 'That profile does not exist.');
   if (target.id === user.id) throw new HttpError(400, 'You cannot add yourself.');
+  const origin = requestOriginOf(_request);
 
   const existing = await env.DB.prepare(
     `SELECT requester_id, status FROM friendships
@@ -4590,7 +4596,7 @@ async function addFriend(_request, env, { user, params }) {
     )
       .bind(user.id, target.id, 'pending', Date.now(), Date.now())
       .run();
-    await notify(env, target.id, user.id, 'friend_request');
+    await notify(env, target.id, user.id, 'friend_request', { origin, context });
   } else if (existing.status === 'pending' && existing.requester_id === target.id) {
     await env.DB.prepare('UPDATE friendships SET status = ?, updated_at = ? WHERE requester_id = ? AND addressee_id = ?')
       .bind('accepted', Date.now(), target.id, user.id)
@@ -4598,7 +4604,7 @@ async function addFriend(_request, env, { user, params }) {
     await env.DB.prepare(`DELETE FROM notifications WHERE user_id = ? AND actor_id = ? AND type = 'friend_request'`)
       .bind(user.id, target.id)
       .run();
-    await notify(env, target.id, user.id, 'friend_accept');
+    await notify(env, target.id, user.id, 'friend_accept', { origin, context });
   }
 
   return json(200, {
@@ -4799,7 +4805,9 @@ function notificationView(row) {
 }
 
 /** Record an activity for someone. Realtime on Pages is poll-based. */
-async function notify(env, userId, actorId, type, { postId = null, commentId = null, messageId = null, body = null } = {}) {
+async function notify(env, userId, actorId, type, {
+  postId = null, commentId = null, messageId = null, body = null, origin = '', context = null,
+} = {}) {
   if (!userId || !actorId || userId === actorId) return;
   if (!(await notificationCategoryAllowed(env, userId, type))) return;
   await env.DB.prepare(
@@ -4808,6 +4816,21 @@ async function notify(env, userId, actorId, type, { postId = null, commentId = n
   )
     .bind(userId, actorId, type, postId, commentId, messageId, body, Date.now())
     .run();
+  // Web Push mirrors only the activity types a person can opt into. The
+  // helper re-checks type/category switches, mutes and account state, and runs
+  // after the response via waitUntil whenever the runtime provides it.
+  const pushType = notificationPushType(type);
+  if (pushType) {
+    const actor = await userRow(env, actorId);
+    const actorName = actor && !actor.deleted_at
+      ? (actor.display_name || actor.username || 'twenty')
+      : 'twenty';
+    const task = pushForActivity(env, userId, pushType, type, {
+      actorId, actorName, body, postId, commentId, origin,
+    }).catch(() => {});
+    if (context && typeof context.waitUntil === 'function') context.waitUntil(task);
+    else await task;
+  }
 }
 
 async function unreadCount(env, userId) {
@@ -4847,6 +4870,11 @@ const NOTIFICATION_TYPE_CATEGORY = {
   appeal_new: 'account',
   appeal_update: 'account',
   login_alert: 'account',
+  // Push-only activity keys: messages belong to Direct messages, while the
+  // daily window and developed rolls live under Posts and reactions.
+  message: 'dms',
+  window_of_day: 'posts',
+  roll_developed: 'posts',
 };
 
 function notificationCategoryFor(type) {
@@ -4897,6 +4925,247 @@ async function setNotificationCategories(request, env, { user }) {
     .bind(JSON.stringify(prefs), user.id)
     .run();
   return json(200, { categories: prefs });
+}
+
+/* ------------------------------------------------------------------ */
+/* Web Push                                                            */
+/* ------------------------------------------------------------------ */
+
+function pushDbFor(env) {
+  return {
+    all: async (sql, ...params) => {
+      const result = await env.DB.prepare(sql).bind(...params).all();
+      return result.results || [];
+    },
+    run: (sql, ...params) => env.DB.prepare(sql).bind(...params).run(),
+    get: (sql, ...params) => env.DB.prepare(sql).bind(...params).first(),
+  };
+}
+
+function requestOriginOf(request) {
+  try {
+    return new URL(request.url).origin;
+  } catch {
+    return '';
+  }
+}
+
+/** Stored push preferences for a user; missing rows fall back to safe defaults. */
+async function pushPrefsFor(env, userId) {
+  try {
+    const row = await env.DB.prepare('SELECT * FROM push_preferences WHERE user_id = ?').bind(userId).first();
+    return parsePushPrefs(row);
+  } catch {
+    // A database that has not run the additive migration yet still gets defaults.
+    return parsePushPrefs(null);
+  }
+}
+
+async function savePushPrefs(env, userId, prefs) {
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO push_preferences
+       (user_id, messages, comments, friends, window_of_day, roll_developed, preview, lang, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       messages = excluded.messages,
+       comments = excluded.comments,
+       friends = excluded.friends,
+       window_of_day = excluded.window_of_day,
+       roll_developed = excluded.roll_developed,
+       preview = excluded.preview,
+       lang = excluded.lang,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(...pushPrefsParams(userId, prefs, now))
+    .run();
+}
+
+/**
+ * Return the recipient's push preferences only when a push is allowed:
+ * account active and not suspended, the per-type switch on, the matching
+ * notification category on, no mute in either direction with the actor, and
+ * (for Direct messages) the conversation not muted by the recipient.
+ */
+async function pushGate(env, userId, pushType, {
+  actorId = null, conversationId = null, notifType = null,
+} = {}) {
+  if (!userId || !pushType) return null;
+  try {
+    const recipient = await userRow(env, userId);
+    if (!recipient || recipient.deleted_at || recipient.deactivated_at) return null;
+    const moderation = await moderationStateFor(env, userId);
+    if (moderation && moderation.suspension) return null;
+    const prefs = await pushPrefsFor(env, userId);
+    if (!prefs[pushType]) return null;
+    if (notifType && !(await notificationCategoryAllowed(env, userId, notifType))) return null;
+    if (actorId && Number(actorId) !== Number(userId) && await mutedEither(env, userId, actorId)) return null;
+    if (conversationId) {
+      const muted = await env.DB.prepare(
+        'SELECT 1 AS x FROM conversation_mutes WHERE conversation_id = ? AND user_id = ?',
+      ).bind(conversationId, userId).first();
+      if (muted) return null;
+    }
+    return prefs;
+  } catch {
+    return null;
+  }
+}
+
+/** Deliver one typed push to one user. Never throws. */
+async function deliverTypedPush(env, userId, pushType, buildPayload, {
+  actorId = null,
+  conversationId = null,
+  notifType = null,
+  origin = '',
+} = {}) {
+  try {
+    const prefs = await pushGate(env, userId, pushType, { actorId, conversationId, notifType });
+    if (!prefs) return 0;
+    const vapid = await loadVapid(env);
+    if (!vapid) return 0;
+    const payload = buildPayload({ preview: prefs.preview, lang: prefs.lang, origin });
+    return await deliverPush(pushDbFor(env), userId, payload, vapid);
+  } catch {
+    return 0;
+  }
+}
+
+/** Direct message push for the recipient of a freshly stored message. */
+async function pushForMessage(env, recipientId, sender, {
+  conversationId, messageId, body, kind, previewDisabled, origin,
+}) {
+  if (!recipientId || !sender || Number(recipientId) === Number(sender.id)) return 0;
+  const senderName = sender.deleted_at ? 'twenty' : (sender.display_name || sender.username || 'twenty');
+  return deliverTypedPush(env, recipientId, 'messages', ({ preview, lang, origin: base }) => messageNotification({
+    senderName,
+    body,
+    kind,
+    conversationId,
+    messageId,
+    preview,
+    previewDisabled,
+    origin: base,
+    lang,
+  }), { actorId: sender.id, conversationId, notifType: 'message', origin });
+}
+
+/** Social push (comment/reply/mention/friend request) triggered from notify(). */
+async function pushForActivity(env, userId, pushType, activityType, {
+  actorId, actorName, body, postId, commentId, origin,
+}) {
+  return deliverTypedPush(env, userId, pushType, ({ preview, lang, origin: base }) => {
+    if (pushType === 'friends') {
+      return friendNotification({ actorName, actorId, kind: activityType, origin: base, lang });
+    }
+    return commentNotification({
+      actorName,
+      body,
+      postId,
+      commentId,
+      reply: activityType === 'reply',
+      mention: activityType === 'mention',
+      preview,
+      origin: base,
+      lang,
+    });
+  }, { actorId, notifType: activityType, origin });
+}
+
+async function pushKey(_request, env, { user }) {
+  const vapid = await loadVapid(env);
+  let devices = 0;
+  try {
+    const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
+      .bind(user.id)
+      .first();
+    devices = Number(row && row.n) || 0;
+  } catch { /* table is created by the base schema */ }
+  return json(200, {
+    enabled: !!vapid,
+    publicKey: vapid ? vapid.publicKey : '',
+    devices,
+  });
+}
+
+async function pushSubscribe(request, env, { user }) {
+  const body = (await readJson(request)) || {};
+  const endpoint = clampText(body.endpoint, 1500);
+  const keys = body.keys && typeof body.keys === 'object' ? body.keys : {};
+  const p256dh = clampText(keys.p256dh, 400);
+  const auth = clampText(keys.auth, 200);
+  let valid = false;
+  try {
+    const parsed = new URL(endpoint);
+    valid = parsed.protocol === 'https:' && !!p256dh && !!auth;
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw new HttpError(400, 'That push subscription is not valid.');
+  const ua = clampText(request.headers.get('user-agent'), 200);
+  const now = Date.now();
+  await env.DB.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at, last_used_at, fail_count)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, 0)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       user_id = excluded.user_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       user_agent = excluded.user_agent,
+       fail_count = 0`,
+  )
+    .bind(user.id, endpoint, p256dh, auth, ua, now)
+    .run();
+  const lang = String(body.lang || '').trim().toLowerCase();
+  if (PUSH_LANGS.includes(lang)) {
+    try {
+      const row = await env.DB.prepare('SELECT * FROM push_preferences WHERE user_id = ?').bind(user.id).first();
+      if (!row || normalizeLang(row.lang) !== lang) {
+        await savePushPrefs(env, user.id, mergePushPrefs(parsePushPrefs(row), { lang }));
+      }
+    } catch { /* unmigrated database: default language stays English */ }
+  }
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
+    .bind(user.id)
+    .first();
+  return json(200, { ok: true, devices: Number(count && count.n) || 0 });
+}
+
+async function pushUnsubscribe(request, env, { user }) {
+  const body = (await readJson(request)) || {};
+  const endpoint = clampText(body.endpoint, 1500);
+  if (!endpoint) throw new HttpError(400, 'Missing subscription endpoint.');
+  await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?')
+    .bind(endpoint, user.id)
+    .run();
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?')
+    .bind(user.id)
+    .first();
+  return json(200, { ok: true, devices: Number(count && count.n) || 0 });
+}
+
+/** Deliver a visible test notification to the caller's own devices only. */
+async function pushTest(request, env, { user }) {
+  const vapid = await loadVapid(env);
+  if (!vapid) throw new HttpError(503, 'Notifications are not configured on this server.');
+  const prefs = await pushPrefsFor(env, user.id);
+  const delivered = await deliverPush(pushDbFor(env), user.id, testNotification({
+    origin: requestOriginOf(request),
+    lang: prefs.lang,
+  }), vapid);
+  return json(200, { ok: true, delivered });
+}
+
+async function getPushPreferences(_request, env, { user }) {
+  return json(200, { preferences: await pushPrefsFor(env, user.id) });
+}
+
+async function setPushPreferences(request, env, { user }) {
+  const body = (await readJson(request)) || {};
+  const incoming = body.preferences && typeof body.preferences === 'object' ? body.preferences : body;
+  const prefs = mergePushPrefs(await pushPrefsFor(env, user.id), incoming);
+  await savePushPrefs(env, user.id, prefs);
+  return json(200, { preferences: prefs });
 }
 
 async function notificationsPayload(env, user, url) {
@@ -6708,7 +6977,7 @@ async function listComments(_request, env, { user, params }) {
   });
 }
 
-async function addComment(request, env, { user, params }) {
+async function addComment(request, env, { user, params, context }) {
   const id = toStringId(params.id);
   const post = await env.DB.prepare('SELECT id, user_id, comments_enabled FROM posts WHERE id = ?').bind(id).first();
   if (!post || await postIsRemoved(env, id)) throw new HttpError(404, 'That post is gone.');
@@ -6742,13 +7011,16 @@ async function addComment(request, env, { user, params }) {
   const parent = parentId
     ? await env.DB.prepare('SELECT user_id FROM comments WHERE id = ?').bind(parentId).first()
     : null;
+  const origin = requestOriginOf(request);
   await notify(env, post.user_id, user.id, parentId ? 'reply' : 'comment', {
-    postId: id, commentId, body: text,
+    postId: id, commentId, body: text, origin, context,
   });
   // A reply also lets the person being answered know, without double-notifying
   // the post owner when they are the same person.
   if (parent && parent.user_id !== post.user_id) {
-    await notify(env, parent.user_id, user.id, 'reply', { postId: id, commentId, body: text });
+    await notify(env, parent.user_id, user.id, 'reply', {
+      postId: id, commentId, body: text, origin, context,
+    });
   }
 
   const row = await env.DB.prepare(`${COMMENT_SELECT} WHERE c.id = ?`)
@@ -7077,7 +7349,7 @@ async function listMessages(_request, env, { user, params, url }) {
   });
 }
 
-async function sendMessage(request, env, { user, params }) {
+async function sendMessage(request, env, { user, params, context }) {
   const id = toStringId(params.id);
   const conv = await env.DB.prepare('SELECT * FROM conversations WHERE id = ? AND (user_a = ? OR user_b = ?)')
     .bind(id, user.id, user.id)
@@ -7164,6 +7436,22 @@ async function sendMessage(request, env, { user, params }) {
     .run();
   // Sending automatically stops the typing indicator.
   await env.DB.prepare('DELETE FROM typing WHERE conversation_id = ? AND user_id = ?').bind(id, user.id).run();
+
+  // Server-triggered Web Push for the recipient. The message is already stored;
+  // run delivery after the response via waitUntil when the runtime supports it.
+  if (conv.user_a !== conv.user_b) {
+    const recipientId = conv.user_a === user.id ? conv.user_b : conv.user_a;
+    const task = pushForMessage(env, recipientId, user, {
+      conversationId: id,
+      messageId,
+      body: text,
+      kind: attachment ? attachment.kind : '',
+      previewDisabled,
+      origin: requestOriginOf(request),
+    }).catch(() => {});
+    if (context && typeof context.waitUntil === 'function') context.waitUntil(task);
+    else await task;
+  }
 
   return json(201, { message: messageView(row, user.id, emptyReactions(), attachmentRow) });
 }
@@ -9735,6 +10023,12 @@ const routes = [
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
   ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
   ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
+  ['GET', /^\/api\/push\/key$/, true, pushKey],
+  ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
+  ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
+  ['POST', /^\/api\/push\/test$/, true, pushTest],
+  ['GET', /^\/api\/push\/preferences$/, true, getPushPreferences],
+  ['PUT', /^\/api\/push\/preferences$/, true, setPushPreferences],
   ['GET', /^\/api\/me\/media\/lookup$/, true, lookupDuplicateMedia],
   ['GET', /^\/api\/me\/media\/health$/, true, mediaHealth],
   ['GET', /^\/api\/me\/storage$/, true, storageBreakdown],
