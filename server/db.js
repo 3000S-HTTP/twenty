@@ -408,6 +408,20 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   UNIQUE (endpoint)
 );
 
+-- Web Push preferences (additive, per account). Missing rows mean every type
+-- is on, text previews are off, language English.
+CREATE TABLE IF NOT EXISTS push_preferences (
+  user_id        INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  messages       INTEGER NOT NULL DEFAULT 1,
+  comments       INTEGER NOT NULL DEFAULT 1,
+  friends        INTEGER NOT NULL DEFAULT 1,
+  window_of_day  INTEGER NOT NULL DEFAULT 1,
+  roll_developed INTEGER NOT NULL DEFAULT 1,
+  preview        INTEGER NOT NULL DEFAULT 0,
+  lang           TEXT NOT NULL DEFAULT 'en',
+  updated_at     INTEGER NOT NULL
+);
+
 -- Private per-user, per-conversation mute. Not blocking: the chat still works,
 -- only push and in-app message alerts stop for the muting person.
 CREATE TABLE IF NOT EXISTS conversation_mutes (

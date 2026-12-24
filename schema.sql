@@ -441,6 +441,23 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   UNIQUE (endpoint)
 );
 
+-- Web Push preferences (additive, per account). One row per user; missing rows
+-- mean every notification type is on, text previews are off (lock-screen
+-- privacy), and payloads use English. Legacy users.notifications_enabled /
+-- users.notification_preview columns are kept for old databases but are no
+-- longer read.
+CREATE TABLE IF NOT EXISTS push_preferences (
+  user_id        INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  messages       INTEGER NOT NULL DEFAULT 1,
+  comments       INTEGER NOT NULL DEFAULT 1,
+  friends        INTEGER NOT NULL DEFAULT 1,
+  window_of_day  INTEGER NOT NULL DEFAULT 1,
+  roll_developed INTEGER NOT NULL DEFAULT 1,
+  preview        INTEGER NOT NULL DEFAULT 0,
+  lang           TEXT NOT NULL DEFAULT 'en',
+  updated_at     INTEGER NOT NULL
+);
+
 -- Private, per-user, per-conversation mute. Muting a chat is not blocking: the
 -- muted chat keeps receiving messages and keeping its history and unread count,
 -- but stops sending the muting user push and in-app message alerts. Each
