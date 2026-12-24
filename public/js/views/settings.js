@@ -263,9 +263,9 @@ export function renderSettings(mount) {
         el('span', { text: t(key) }),
         active ? icon('check', 'sm') : null,
       );
-      button.addEventListener('click', () => {
+      button.addEventListener('click', async () => {
         if (getLang() === code) return;
-        setLang(code);
+        await setLang(code);
         emit('lang', code);
       });
       langRow.appendChild(button);

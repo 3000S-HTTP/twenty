@@ -20,9 +20,9 @@ export function renderAuth(mount, options = {}) {
       type: 'button',
       lang: code,
       'aria-pressed': String(active),
-      onClick: () => {
+      onClick: async () => {
         if (getLang() === code) return;
-        setLang(code);
+        await setLang(code);
         emit('lang', code);
       },
     }, code === 'fa' ? 'فارسی' : 'EN'));
