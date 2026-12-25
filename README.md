@@ -1,5 +1,7 @@
 # .twenty
 
+**English** · [فارسی](./README.fa.md)
+
 **.twenty** (the `twenty` repository) is a tiny, cozy **pixel-art photo community** —
 share photos, carousels, clips, music and notes, leave comments, and send little
 messages. It is deliberately calm: no algorithm, no stories, no ads and no clutter.
