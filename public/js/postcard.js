@@ -278,43 +278,68 @@ function repostSheet(post, onChange) {
 }
 
 /**
- * Swipeable, keyboard-accessible carousel. One post keeps one set of likes and
- * comments; this only changes which slide is visible.
+ * Swipeable, keyboard-accessible horizontal photo slider. One post keeps one
+ * set of likes and comments; this only changes which slide is active.
+ *
+ * Every slide shares one height and takes its width from the photo's own
+ * aspect ratio (capped at 92% of the frame), so mixed portrait, square and
+ * landscape photos sit side by side without letterboxing. Scroll-snap keeps
+ * the active slide centered while neighbors peek in; the track always runs
+ * left to right, even on RTL pages.
  */
-function carouselViewer(post, slides) {
+function carouselViewer(post, slides, dashesSlot = null) {
   const total = slides.length;
   let index = 0;
+  let pendingIndex = -1;
+  let settleTimer = 0;
+  let pointerTracking = false;
+  let pointerStartX = 0;
+  let pointerStartY = 0;
   let dragMoved = false;
 
-  const first = slides[0] || {};
   const frame = el('div', {
     class: 'carousel-frame',
     role: 'region',
     'aria-label': t('carousel.media'),
     tabindex: '0',
   });
-  // Reserve the slide area up front so lazy images never shift the page.
-  frame.style.aspectRatio = first.width && first.height
-    ? `${first.width} / ${first.height}`
-    : '4 / 3';
 
   const track = el('div', { class: 'carousel-track' });
   const imageEls = [];
   const slideEls = slides.map((slide, i) => {
+    const hasSize = Number(slide.width) > 0 && Number(slide.height) > 0;
+    const slideEl = el('div', {
+      class: `carousel-slide${i === 0 ? ' active' : ''}`,
+      role: 'group',
+      'aria-roledescription': 'slide',
+      'aria-label': t('carousel.slide', { current: formatNumber(i + 1), total: formatNumber(total) }),
+    });
+    // Missing dimensions fall back to 4/3 until the real photo loads.
+    slideEl.style.aspectRatio = hasSize ? `${slide.width} / ${slide.height}` : '4 / 3';
+
     const img = el('img', {
       alt: post.caption || t('card.photoBy', { name: authorName(post.author) }),
       loading: i === 0 ? 'eager' : 'lazy',
       decoding: 'async',
       draggable: 'false',
     });
+    if (!hasSize) {
+      img.addEventListener('load', () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          slideEl.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+        }
+      }, { once: true });
+    }
+    // Only the current photo and its two neighbors become real images; the
+    // rest stay as data-src until they enter that window.
     if (i === 0) img.src = slide.image;
     else img.dataset.src = slide.image;
     imageEls.push(img);
-    const slideEl = el('div', {
-      class: `carousel-slide${i === 0 ? ' active' : ''}`,
-      role: 'group',
-      'aria-roledescription': 'slide',
-    }, img);
+    slideEl.appendChild(img);
+    if (!hasSize && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      slideEl.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+    }
+
     const covered = (post.spoiler && post.spoiler.enabled) || slide.spoiler;
     if (covered && !isRevealedSession(sessionKey(post.id, slide.id ?? i))) {
       const cover = el('button', { class: 'spoiler-cover slide-cover', type: 'button', 'aria-label': t('spoiler.reveal') },
@@ -339,46 +364,142 @@ function carouselViewer(post, slides) {
     'aria-label': t('carousel.next'), title: t('carousel.next'),
   }, icon('nextSlide'));
 
-  const dots = el('div', { class: 'carousel-dots' });
-  const dotEls = slides.map((_, i) => {
-    const dot = el('button', {
-      class: 'carousel-dot', type: 'button',
-      'aria-label': t('carousel.slide', { current: formatNumber(i + 1), total: formatNumber(total) }),
-      'aria-current': 'false',
-    });
-    dot.addEventListener('click', (event) => { event.stopPropagation(); show(i); });
-    dots.appendChild(dot);
-    return dot;
-  });
-
-  const counter = el('span', { class: 'carousel-count', 'aria-live': 'polite' });
-  const badge = el('span', { class: 'carousel-badge' },
-    icon('images', 'sm'),
-    t('carousel.count', { count: formatNumber(total) }),
-  );
-
-  frame.append(badge, prev, next, dots, counter);
-
-  function show(target) {
-    const nextIndex = Math.max(0, Math.min(total - 1, target));
-    index = nextIndex;
-    slideEls.forEach((node, i) => node.classList.toggle('active', i === index));
-    dotEls.forEach((dot, i) => {
-      dot.classList.toggle('active', i === index);
-      dot.setAttribute('aria-current', i === index ? 'true' : 'false');
-    });
-    const img = imageEls[index];
-    if (!img.src && img.dataset.src) img.src = img.dataset.src;
-    counter.textContent = `${formatNumber(index + 1)} / ${formatNumber(total)}`;
-    prev.disabled = index === 0;
-    next.disabled = index === total - 1;
-    frame.setAttribute('aria-label', t('carousel.slide', {
-      current: formatNumber(index + 1), total: formatNumber(total),
-    }));
+  // Position dashes live under the author's name in the post header; the
+  // frame itself keeps no dots, counter or count badge.
+  const dashes = el('div', { class: 'carousel-dashes', 'aria-hidden': 'true' });
+  const dashEls = slides.map(() => dashes.appendChild(el('i')));
+  if (dashesSlot) {
+    clear(dashesSlot);
+    dashesSlot.appendChild(dashes);
   }
 
-  prev.addEventListener('click', (event) => { event.stopPropagation(); show(index - 1); });
-  next.addEventListener('click', (event) => { event.stopPropagation(); show(index + 1); });
+  // Screen-reader announcement of the current position ("Slide 2 of 4").
+  const live = el('span', { class: 'sr-only carousel-live', 'aria-live': 'polite' });
+  frame.append(prev, next, live);
+
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const maxScroll = () => Math.max(0, track.scrollWidth - track.clientWidth);
+  const reducedMotion = () => {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+  };
+
+  function loadAround(center) {
+    for (let i = Math.max(0, center - 1); i <= Math.min(total - 1, center + 1); i += 1) {
+      const img = imageEls[i];
+      if (img && !img.getAttribute('src') && img.dataset.src) img.src = img.dataset.src;
+    }
+  }
+
+  function centerLeft(target) {
+    const el = slideEls[target];
+    if (!el) return 0;
+    return clamp(el.offsetLeft - (track.clientWidth - el.offsetWidth) / 2, 0, maxScroll());
+  }
+
+  function activeIndexFromScroll() {
+    const max = maxScroll();
+    if (max <= 0.5) return index;
+    const left = track.scrollLeft;
+    // At the ends the first/last photo cannot be centered; trust the edge so
+    // the dashes and nav arrows never claim a different slide there.
+    if (left <= 0.5) return 0;
+    if (left >= max - 0.5) return total - 1;
+    const mid = left + track.clientWidth / 2;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < slideEls.length; i += 1) {
+      const el = slideEls[i];
+      const dist = Math.abs(el.offsetLeft + el.offsetWidth / 2 - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  function show(target) {
+    index = Math.max(0, Math.min(total - 1, target));
+    slideEls.forEach((node, i) => node.classList.toggle('active', i === index));
+    dashEls.forEach((dash, i) => dash.classList.toggle('active', i === index));
+    loadAround(index);
+    prev.disabled = index === 0;
+    next.disabled = index === total - 1;
+    const label = t('carousel.slide', {
+      current: formatNumber(index + 1), total: formatNumber(total),
+    });
+    frame.setAttribute('aria-label', label);
+    if (live.textContent !== label) live.textContent = label;
+  }
+
+  function cancelPending() {
+    if (pendingIndex === -1) return;
+    pendingIndex = -1;
+    window.clearTimeout(settleTimer);
+  }
+
+  function settle() {
+    if (pendingIndex === -1) return;
+    const target = pendingIndex;
+    pendingIndex = -1;
+    window.clearTimeout(settleTimer);
+    const targetEl = slideEls[target];
+    if (targetEl) {
+      const raw = targetEl.offsetLeft - (track.clientWidth - targetEl.offsetWidth) / 2;
+      // If the chosen photo cannot be centered any further (it is pinned at
+      // the end of the track), keep it active instead of skipping to the last.
+      if (raw > maxScroll() + 0.5) return;
+    }
+    const derived = activeIndexFromScroll();
+    if (derived !== index) show(derived);
+  }
+
+  function goTo(target, behavior = 'smooth') {
+    const nextIndex = Math.max(0, Math.min(total - 1, target));
+    show(nextIndex);
+    const max = maxScroll();
+    if (max <= 0.5) {
+      // Every slide already fits; there is no scroll position to move to.
+      cancelPending();
+      return;
+    }
+    const left = centerLeft(nextIndex);
+    if (Math.abs(left - track.scrollLeft) < 1) {
+      cancelPending();
+      return;
+    }
+    // While a programmatic smooth scroll runs, keep the chosen dash/arrow
+    // state instead of flickering through intermediate slides.
+    pendingIndex = nextIndex;
+    window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(settle, 900);
+    try {
+      track.scrollTo({ left, behavior: reducedMotion() ? 'auto' : behavior });
+    } catch {
+      track.scrollLeft = left;
+    }
+  }
+
+  prev.addEventListener('click', (event) => { event.stopPropagation(); goTo(index - 1); });
+  next.addEventListener('click', (event) => { event.stopPropagation(); goTo(index + 1); });
+
+  track.addEventListener('scroll', () => {
+    if (pendingIndex !== -1) {
+      // Fallback for engines without scrollend: wait until the programmatic
+      // scroll actually stops instead of settling in the middle of it.
+      window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(settle, 160);
+      return;
+    }
+    const derived = activeIndexFromScroll();
+    if (derived !== index) show(derived);
+  }, { passive: true });
+  // Modern engines fire scrollend; the timeout above covers older ones.
+  track.addEventListener('scrollend', settle);
+  // Any direct gesture takes over from a button/keyboard smooth scroll.
+  track.addEventListener('wheel', cancelPending, { passive: true });
+  track.addEventListener('touchstart', cancelPending, { passive: true });
+  track.addEventListener('pointerdown', cancelPending, { passive: true });
 
   // Tap or Enter on the slide opens the post; swipes and control clicks do not.
   frame.addEventListener('click', (event) => {
@@ -387,58 +508,46 @@ function carouselViewer(post, slides) {
     navigate(`/p/${post.id}`);
   });
   frame.addEventListener('keydown', (event) => {
-    const rtl = document.documentElement.dir === 'rtl';
-    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+    // The track stays LTR in every language, so Left/Right always mean the
+    // previous/next photo, even when the page is RTL.
+    if (event.key === 'ArrowRight') {
       event.preventDefault();
-      const right = event.key === 'ArrowRight';
-      show(index + (right !== rtl ? 1 : -1));
+      goTo(index + 1);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      goTo(index - 1);
     } else if (event.key === 'Home') {
       event.preventDefault();
-      show(0);
+      goTo(0);
     } else if (event.key === 'End') {
       event.preventDefault();
-      show(total - 1);
+      goTo(total - 1);
     } else if (event.key === 'Enter') {
+      if (event.target !== frame && event.target.closest('button, a, input, textarea, select')) return;
+      event.preventDefault();
       navigate(`/p/${post.id}`);
     }
   });
 
-  let startX = 0;
-  let startY = 0;
-  let tracking = false;
+  // Track horizontal pointer travel only to tell taps from swipes. The actual
+  // swipe and trackpad scrolling stay native (overflow-x + scroll-snap).
   frame.addEventListener('pointerdown', (event) => {
     if (event.target.closest('button')) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    tracking = true;
+    pointerTracking = true;
     dragMoved = false;
-    startX = event.clientX;
-    startY = event.clientY;
-    // Keep receiving pointerup even if the finger leaves the frame mid-swipe.
-    if (frame.setPointerCapture) {
-      try { frame.setPointerCapture(event.pointerId); } catch { /* older engines */ }
-    }
+    pointerStartX = event.clientX;
+    pointerStartY = event.clientY;
   });
   frame.addEventListener('pointermove', (event) => {
-    if (!tracking) return;
-    const dx = event.clientX - startX;
-    const dy = event.clientY - startY;
+    if (!pointerTracking) return;
+    const dx = event.clientX - pointerStartX;
+    const dy = event.clientY - pointerStartY;
     if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) dragMoved = true;
   });
-  const endSwipe = (event) => {
-    if (!tracking) return;
-    tracking = false;
-    const dx = event.clientX - startX;
-    const dy = event.clientY - startY;
-    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
-      // Swipe follows the reading direction: left goes forward in LTR.
-      const rtl = document.documentElement.dir === 'rtl';
-      const forward = rtl ? dx > 0 : dx < 0;
-      show(index + (forward ? 1 : -1));
-      dragMoved = true;
-    }
-  };
-  frame.addEventListener('pointerup', endSwipe);
-  frame.addEventListener('pointercancel', () => { tracking = false; });
+  const endPointer = () => { pointerTracking = false; };
+  frame.addEventListener('pointerup', endPointer);
+  frame.addEventListener('pointercancel', endPointer);
 
   show(0);
   return frame;
@@ -1187,7 +1296,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
       // A carousel keeps its own slide index/listeners, so rebuild it from the
       // saved order and crops rather than leaving stale slides on screen.
       if (isCarousel && Array.isArray(updated.media)) {
-        const next = carouselViewer(post, postSlides(post));
+        const next = carouselViewer(post, postSlides(post), carouselDashesSlot);
         media.replaceWith(next);
         media = next;
       }
@@ -1353,6 +1462,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   // small screens it can take a full-width row of its own instead of being
   // squeezed into the width left over beside the username.
   const musicChipSlot = el('span', { class: 'music-head-slot' });
+  const carouselDashesSlot = isCarousel ? el('span', { class: 'carousel-dashes-slot' }) : null;
 
   const head = el('div', { class: 'post-head' },
     avatar(post.author, 42),
@@ -1369,6 +1479,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         el('span', { text: timeAgo(post.createdAt) }),
         collabAttribution(post),
       ),
+      carouselDashesSlot,
     ),
     musicChipSlot,
     el('div', { class: 'spacer' }),
@@ -1412,7 +1523,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     media = withWeather(media, post.weather);
   } else if (!isNote && !isPoll) {
     if (isCarousel) {
-      media = carouselViewer(post, slides);
+      media = carouselViewer(post, slides, carouselDashesSlot);
     } else {
       const anchor = el('a', { class: 'post-media', href: `#/p/${post.id}`, 'aria-label': t('card.open') }, mediaImg);
       const covered = (post.spoiler && post.spoiler.enabled) || (slides[0] && slides[0].spoiler);
