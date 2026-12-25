@@ -175,6 +175,13 @@
 [data-theme='doom'] .music-chip-play { background: var(--doom-emerald); color: var(--accent); }
 [data-theme='doom'] .music-chip-play:hover { background: var(--accent); color: var(--accent-ink); }
 [data-theme='doom'] .music-chip-play.is-error { background: var(--doom-error); color: var(--danger); }
+[data-theme='doom'] .music-dock { background: var(--doom-bar); border-top-color: var(--doom-gold); }
+[data-theme='doom'] .music-dock-player { background: linear-gradient(115deg, var(--doom-music), var(--card-2) 65%); }
+[data-theme='doom'] .music-dock-toggle { background: var(--doom-emerald); color: var(--accent); border-color: var(--accent); box-shadow: none; }
+[data-theme='doom'] .music-dock-toggle:hover { background: var(--accent); color: var(--accent-ink); }
+[data-theme='doom'] .music-dock-toggle.is-error { background: var(--doom-error); color: var(--danger); border-color: var(--danger); }
+[data-theme='doom'] .music-dock-info { background: var(--doom-input); border-color: var(--line); }
+[data-theme='doom'] .music-dock-sheet { background: var(--doom-music); }
 [data-theme='doom'] :is(.song-card, .music-player, .music-chip).is-error { border-color: var(--danger); }
 [data-theme='doom'] :is(.song-status, .music-status) {
   background: var(--doom-error); color: var(--danger);

@@ -6387,6 +6387,234 @@ body.chat-open .messages-layout .bubbles {
 .music-chip-artist { flex: 0 1 auto; max-width: 45%; color: var(--muted); }
 .music-chip-sep { flex: none; color: var(--muted); }
 
+/* ---------- Floating music player ---------------------------------- */
+/* One player for the whole app, mounted inside the sticky top bar (outside
+   every routed view). It sits in normal flow, so it pushes the page down and
+   never covers headers, the chat composer or the bottom navigation. */
+
+.music-dock {
+  border-top: var(--bw) solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+}
+.music-dock[hidden] { display: none; }
+.music-dock-inner {
+  max-width: var(--wide); margin: 0 auto;
+  padding: .38rem 1rem .42rem;
+}
+.music-dock-player {
+  display: flex; flex-direction: column; min-width: 0;
+  border: 2px solid var(--line);
+  background: var(--card-2);
+  box-shadow: calc(2px * var(--shadow-dir)) 2px 0 0 color-mix(in srgb, var(--shadow) 52%, transparent);
+}
+.music-dock-bar {
+  display: flex; align-items: center; gap: .45rem;
+  padding: .32rem .42rem; min-width: 0;
+}
+
+/* Mini turntable: a pixel record that spins only while sound is advancing. */
+.music-dock-deck {
+  position: relative; flex: none; width: 2.15rem; height: 2.15rem;
+  display: grid; place-items: center;
+}
+.music-dock-disc {
+  display: block; width: 100%; height: 100%; border-radius: 50%;
+  border: 2px solid var(--line);
+  background:
+    radial-gradient(circle,
+      var(--card) 0 10%,
+      var(--accent) 11% 29%,
+      var(--ink) 30% 37%,
+      var(--card-2) 38% 43%,
+      var(--ink) 44% 51%,
+      var(--card-2) 52% 57%,
+      var(--ink) 58% 100%);
+}
+.music-dock-arm {
+  position: absolute; inset-inline-end: -2px; top: -2px;
+  width: 3px; height: 1.05rem;
+  background: var(--ink); border: 1px solid var(--line);
+  transform-origin: 50% 2px; transform: rotate(-18deg);
+  transition: transform .35s steps(4);
+}
+.music-dock[data-state='playing'] .music-dock-arm { transform: rotate(28deg); }
+@keyframes music-dock-spin { to { transform: rotate(360deg); } }
+.music-dock[data-state='playing'] .music-dock-disc { animation: music-dock-spin 2.6s linear infinite; }
+
+.music-dock-info {
+  flex: 1 1 auto; min-width: 0; min-height: 2.15rem;
+  display: flex; align-items: center; gap: .45rem;
+  padding: .2rem .45rem; cursor: pointer; text-align: start;
+  font: inherit; color: var(--ink);
+  border: 2px solid var(--line); background: var(--card);
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.music-dock-info:hover { background: color-mix(in srgb, var(--card) 82%, var(--accent)); }
+.music-dock-info[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--card) 78%, var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.music-dock-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .04rem; }
+.music-dock-title, .music-dock-sub {
+  display: block; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.music-dock-title {
+  font-family: var(--font-pixel); font-weight: 600; font-size: .84rem; line-height: 1.25;
+  color: var(--ink);
+}
+.music-dock-sub { font-size: .68rem; line-height: 1.3; color: var(--muted); }
+.music-dock-eq {
+  flex: none; display: inline-flex; align-items: flex-end; gap: 2px;
+  height: 14px; opacity: .45;
+  transition: opacity .15s ease;
+}
+.music-dock-eq i { display: block; width: 2px; height: 30%; background: var(--accent); }
+.music-dock-eq i:nth-child(1) { height: 45%; }
+.music-dock-eq i:nth-child(2) { height: 80%; }
+.music-dock-eq i:nth-child(3) { height: 55%; }
+.music-dock-eq i:nth-child(4) { height: 95%; }
+.music-dock:is([data-state='playing'], [data-state='buffering']) .music-dock-eq { opacity: 1; }
+.music-dock:is([data-state='playing'], [data-state='buffering']) .music-dock-eq i {
+  animation: music-eq-bar .75s steps(3, end) infinite;
+}
+
+.music-dock-btn {
+  flex: none; width: 2.15rem; height: 2.15rem;
+  display: inline-grid; place-items: center; padding: 0; cursor: pointer;
+  color: var(--ink); background: var(--card);
+  border: 2px solid var(--line);
+  transition: background-color .12s ease, color .12s ease, transform .06s ease, box-shadow .06s ease;
+}
+.music-dock-btn:hover { background: var(--accent); color: var(--accent-ink); }
+.music-dock-btn:active { transform: translate(calc(1px * var(--shadow-dir)), 1px); }
+.music-dock-btn .pixel-icon { width: 1.05rem; height: 1.05rem; }
+.music-dock-toggle {
+  width: 2.35rem; height: 2.35rem; border-radius: 50%;
+  background: var(--accent); color: var(--accent-ink);
+  box-shadow: 0 2px 0 var(--shadow);
+}
+.music-dock-toggle:hover { background: var(--accent-2); }
+.music-dock-toggle.is-playing .pixel-icon { fill: currentColor; }
+.music-dock-toggle.is-error { background: var(--danger); color: var(--danger-ink, var(--card)); }
+.music-dock-next .pixel-icon { fill: currentColor; }
+.music-dock-close { width: 1.8rem; height: 1.8rem; background: transparent; }
+.music-dock-close .pixel-icon { width: .9rem; height: .9rem; }
+
+.music-dock :is(button, input):focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+
+.music-dock-seek {
+  display: flex; align-items: center; gap: .45rem; min-width: 0;
+  padding: 0 .5rem .36rem;
+}
+.music-dock-time {
+  flex: none; min-width: 2.1rem;
+  font-family: var(--font-pixel); font-size: .68rem; line-height: 1;
+  color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.music-dock-total { text-align: end; }
+.music-dock-seek-input {
+  --p: 0%;
+  flex: 1 1 auto; min-width: 0; height: 22px; margin: 0;
+  appearance: none; -webkit-appearance: none; background: none; cursor: pointer;
+}
+.music-dock-seek-input::-webkit-slider-runnable-track {
+  height: 8px; border: 2px solid var(--line);
+  background: linear-gradient(90deg, var(--accent) var(--p), var(--card) var(--p));
+}
+.music-dock-seek-input::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 12px; height: 18px; margin-top: -7px;
+  border: 2px solid var(--line); border-radius: 0;
+  background: var(--card);
+  box-shadow: calc(1px * var(--shadow-dir)) 1px 0 0 var(--shadow);
+}
+.music-dock-seek-input::-moz-range-track {
+  height: 4px; border: 2px solid var(--line); background: var(--card);
+}
+.music-dock-seek-input::-moz-range-progress { height: 4px; background: var(--accent); }
+.music-dock-seek-input::-moz-range-thumb {
+  width: 8px; height: 14px; border: 2px solid var(--line); border-radius: 0;
+  background: var(--card);
+}
+.music-dock-seek-input:disabled { opacity: .5; cursor: default; }
+
+.music-dock-sheet {
+  border-top: 2px solid var(--line);
+  padding: .4rem .5rem .5rem;
+  background: var(--card);
+  max-height: min(42vh, 20rem);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.music-dock-sheet[hidden] { display: none; }
+.music-dock-sheet-title {
+  margin: 0 0 .3rem; padding: 0 .25rem;
+  font-family: var(--font-pixel); font-size: .7rem; font-weight: 600;
+  letter-spacing: var(--track); color: var(--muted);
+}
+.music-dock-queue { display: flex; flex-direction: column; gap: .2rem; }
+.music-dock-row {
+  display: flex; align-items: center; gap: .5rem; width: 100%;
+  padding: .32rem .45rem; cursor: pointer; text-align: start;
+  font: inherit; font-size: .8rem; color: var(--ink);
+  border: 2px solid transparent; background: transparent;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.music-dock-row:hover { background: var(--card-2); }
+.music-dock-row[aria-current='true'] { background: var(--card-2); border-color: var(--line); }
+.music-dock-row em {
+  flex: none; width: 1.2rem; font-style: normal; text-align: center;
+  font-family: var(--font-pixel); font-size: .7rem; color: var(--muted);
+}
+.music-dock-row[aria-current='true'] em { color: var(--accent); }
+.music-dock-row span {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-pixel); font-weight: 600;
+}
+.music-dock-row small { flex: none; font-size: .66rem; color: var(--muted); }
+.music-dock-tools { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.music-dock-tool {
+  flex: 1 1 8rem; min-height: 2rem;
+  display: inline-flex; align-items: center; justify-content: center; gap: .35rem;
+  padding: .25rem .5rem; cursor: pointer;
+  font: inherit; font-family: var(--font-pixel); font-weight: 600; font-size: .74rem;
+  color: var(--ink); background: var(--card-2); border: 2px solid var(--line);
+  transition: background-color .12s ease, color .12s ease;
+}
+.music-dock-tool:hover { background: var(--card); }
+.music-dock-tool[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
+.music-dock-tool:disabled { opacity: .5; cursor: default; }
+.music-dock-tool .pixel-icon { width: .95rem; height: .95rem; }
+
+@media (max-width: 560px) {
+  .music-dock-inner { padding: .3rem .55rem .34rem; }
+  .music-dock-bar { gap: .28rem; padding: .28rem .3rem; }
+  .music-dock-deck { width: 1.8rem; height: 1.8rem; }
+  .music-dock-arm { height: .85rem; }
+  .music-dock-info { min-height: 2rem; padding: .16rem .35rem; gap: .3rem; }
+  .music-dock-title { font-size: .77rem; }
+  .music-dock-sub { font-size: .62rem; }
+  .music-dock-eq { height: 12px; }
+  .music-dock-btn { width: 2rem; height: 2rem; }
+  .music-dock-toggle { width: 2.25rem; height: 2.25rem; }
+  .music-dock-close { width: 1.65rem; height: 1.65rem; }
+  .music-dock-seek { gap: .3rem; padding: 0 .35rem .3rem; }
+  .music-dock-time { min-width: 1.85rem; font-size: .64rem; }
+  .music-dock-sheet { max-height: min(38vh, 17rem); padding: .35rem .35rem .45rem; }
+}
+@media (max-width: 360px) {
+  .music-dock-deck { display: none; }
+  .music-dock-eq { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-dock-disc, .music-dock-eq i { animation: none !important; }
+  .music-dock-arm { transition: none; }
+  .music-dock-info, .music-dock-btn, .music-dock-eq, .music-dock-row, .music-dock-tool { transition: none; }
+  .music-dock-btn:active { transform: none; }
+}
+
 /* ---------- Music composer + trim editor --------------------------- */
 
 .music-composer { display: flex; flex-direction: column; gap: .6rem; min-width: 0; }

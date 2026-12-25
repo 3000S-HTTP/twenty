@@ -15,7 +15,7 @@ import { openReportDialog } from '../report-center.js';
 import { openIdCardDialog, presenceBadge, presenceDot } from '../v10-ui.js';
 import { stationSection } from '../station.js';
 import {
-  createTrackController, stopPlayback, formatClock,
+  formatClock, registerMusicControl, stopMusicFor, reconcileProfileMusic, isRepeatOne, setRepeatOne,
 } from '../music.js';
 
 /* Songs may be up to 5 MB; the hosted backend splits larger clips into parts. */
@@ -30,8 +30,9 @@ export async function renderProfile(mount, { username }) {
      on reload/route change releases their media elements and listeners. */
   const musicCleanups = [];
   const trackMusic = (dispose) => { musicCleanups.push(dispose); };
+  /* Leaving the route only detaches this page's music controls; playback
+     itself lives in the floating player and keeps going across routes. */
   const releaseMusic = () => {
-    stopPlayback();
     for (const dispose of musicCleanups.splice(0)) {
       try { dispose(); } catch { /* ignore */ }
     }
@@ -67,6 +68,7 @@ export async function renderProfile(mount, { username }) {
     if (!mount.isConnected) return;
     clear(content);
     const songs = profile.songs || [];
+    reconcileProfileMusic(`/u/${encodeURIComponent(profile.user.username)}`, songs);
     content.appendChild(headCard(profile, songs, trackMusic));
     const station = stationSection(profile);
     if (station) {
@@ -572,6 +574,7 @@ function musicCard(user, songs, reload, trackMusic) {
       if (!ok) return;
       try {
         await api.deleteSong(current[0].id);
+        stopMusicFor(`song:${current[0].id}`);
         toast(t('songs.deleted'), 'success');
         reload();
       } catch (error) {
@@ -671,11 +674,6 @@ function songCard(song, user, trackMusic) {
     live,
   );
 
-  let repeat = false;
-  let controller = null;
-  let disposed = false;
-  let restartQueued = false;
-
   const paintProgress = (next) => {
     const elapsedTime = Number.isFinite(next.elapsed) ? next.elapsed : 0;
     const totalTime = Number.isFinite(next.total) ? next.total : 0;
@@ -712,50 +710,33 @@ function songCard(song, user, trackMusic) {
       : state === 'buffering' ? t('music.stateBuffering') : '';
   };
 
-  const restartAfterEnd = () => {
-    if (disposed || restartQueued || !controller) return;
-    restartQueued = true;
-    queueMicrotask(() => {
-      restartQueued = false;
-      if (disposed || !repeat || !controller) return;
-      if (deck.dataset.state !== 'ended') return;
-      controller.toggle();
-    });
-  };
-
-  const handleState = (state) => {
-    paintState(state);
-    if (state === 'ended' && repeat) restartAfterEnd();
-  };
-
-  controller = createTrackController({
-    url: song.audio || '',
-    startAt: 0,
-    endAt: null,
-    duration: knownDuration,
-    // One metadata read on the owner's profile gives the real total before the
-    // first tap; the network cost is a single small probe and it never autoplays.
-    preload: 'metadata',
-    onState: handleState,
-    onProgress: paintProgress,
-    onError: () => toast(t('songs.playError'), 'error'),
-  });
-  trackMusic(() => {
-    disposed = true;
-    controller.dispose();
-  });
-
   paintProgress({ elapsed: 0, total: knownDuration });
   paintState('idle');
-  controller.prepare();
 
-  playBtn.addEventListener('click', () => controller.toggle());
-  retryBtn.addEventListener('click', () => controller.toggle());
-  repeatBtn.addEventListener('click', () => {
-    repeat = !repeat;
-    repeatBtn.setAttribute('aria-pressed', String(repeat));
-    if (repeat && deck.dataset.state === 'ended') restartAfterEnd();
+  const control = registerMusicControl({
+    id: `song:${song.id}`,
+    music: {
+      title: song.title || '',
+      artist: song.artist || '',
+      audio: song.audio || '',
+      cover: song.cover || '',
+      duration: knownDuration,
+    },
+    source: { kind: 'profile', path: `/u/${encodeURIComponent(user.username)}` },
+    node: deck,
+    onPaint: (snapshot) => {
+      paintState(snapshot.active ? snapshot.state : 'idle');
+      if (snapshot.active && snapshot.progress) paintProgress(snapshot.progress);
+      else paintProgress({ elapsed: 0, total: knownDuration });
+      repeatBtn.setAttribute('aria-pressed', String(!!snapshot.repeatOne));
+    },
+    onError: () => toast(t('songs.playError'), 'error'),
   });
+  trackMusic(() => control.unregister());
+
+  playBtn.addEventListener('click', () => control.toggle());
+  retryBtn.addEventListener('click', () => control.toggle());
+  repeatBtn.addEventListener('click', () => setRepeatOne(!isRepeatOne()));
 
   return deck;
 }

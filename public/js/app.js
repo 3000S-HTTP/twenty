@@ -15,6 +15,7 @@ import { renderAuth } from './views/auth.js';
 import { renderNotFound } from './views/notfound.js';
 import { renderDeactivated } from './views/deactivated.js';
 import { openAccountMenu } from './accounts.js';
+import { mountFloatingPlayer } from './player.js';
 import { APP_VERSION, openWhatsNew } from './whats-new.js';
 
 const app = document.getElementById('app');
@@ -140,6 +141,9 @@ function renderShell() {
     themeWoodcutBand(),
     themeDoomBand(),
   );
+  // The floating music player lives inside the sticky top bar, outside every
+  // routed view, so playback and queue survive navigation and shell rebuilds.
+  mountFloatingPlayer(topbar);
   const main = el('main', { class: 'main', id: 'main', tabindex: '-1' });
   const mobileInner = el('div', { class: 'mobile-nav-inner' });
   const mobileNav = el('nav', { class: 'mobile-nav', 'aria-label': t('nav.primary') }, mobileInner);

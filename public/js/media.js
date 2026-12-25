@@ -15,6 +15,50 @@ import { t } from './i18n.js';
 /** Hard ceiling for a single attachment, mirrored by both back ends. */
 export const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
+/* ------------------------------------------------------------------ */
+/* One sound source at a time                                          */
+/* ------------------------------------------------------------------ */
+/*
+ * Inline chat players (audio clips, voice notes and videos) never sound over
+ * the floating music player, the Station or a post video. They coordinate
+ * through the same window event the other players already use. This module
+ * stays independent of the music player (media.js is also loaded by the music
+ * editor for audio compression).
+ */
+const inlineSounds = new Set();
+
+function registerInlineSound(node) {
+  inlineSounds.add(node);
+  node.addEventListener('play', () => {
+    for (const other of [...inlineSounds]) {
+      if (other === node) continue;
+      if (!other.isConnected) { inlineSounds.delete(other); continue; }
+      if (!other.paused) {
+        try { other.pause(); } catch { /* ignore */ }
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent('twenty:sound-claimed', { detail: { source: 'inline-media' } }));
+      } catch { /* ignore */ }
+    }
+  });
+  return node;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('twenty:sound-claimed', (event) => {
+    const source = event && event.detail ? event.detail.source : null;
+    if (!source || source === 'inline-media') return;
+    for (const node of [...inlineSounds]) {
+      if (!node.isConnected) { inlineSounds.delete(node); continue; }
+      if (!node.paused) {
+        try { node.pause(); } catch { /* ignore */ }
+      }
+    }
+  });
+}
+
 const MB = 1024 * 1024;
 
 export function formatBytes(bytes) {
@@ -1210,7 +1254,7 @@ function bindSeek(track, getDuration, onSeek) {
 export function audioPlayer(attachment) {
   if (attachment.kind === 'voice') return voicePlayer(attachment);
   const box = el('div', { class: 'msg-audio' });
-  const audio = el('audio', { preload: 'metadata', src: attachment.url });
+  const audio = registerInlineSound(el('audio', { preload: 'metadata', src: attachment.url }));
   const play = el('button', { class: 'audio-play', type: 'button', 'aria-label': t('messages.play') }, icon('play', 'sm'));
   const time = el('span', { class: 'audio-time', dir: 'ltr', text: `0:00 / ${formatDuration(attachment.duration || 0)}` });
   const speed = el('button', { class: 'audio-speed', type: 'button', text: '1x', title: t('messages.speed') });
@@ -1254,7 +1298,7 @@ export function audioPlayer(attachment) {
 /** Pixel-art card used only for voice messages. */
 function voicePlayer(attachment) {
   const box = el('div', { class: 'voice-msg' });
-  const audio = el('audio', { preload: 'metadata', src: attachment.url });
+  const audio = registerInlineSound(el('audio', { preload: 'metadata', src: attachment.url }));
   const levelCount = 30;
   const levels = pseudoWave(attachment.url || attachment.name || 'voice', levelCount);
   const wave = el('div', {
@@ -1350,6 +1394,7 @@ export function videoPlayer(attachment, { note = false } = {}) {
     video.style.aspectRatio = `${attachment.width} / ${attachment.height}`;
   }
   if (attachment.thumb) video.poster = attachment.thumb;
+  registerInlineSound(video);
   box.appendChild(video);
   return box;
 }
@@ -1363,6 +1408,7 @@ function videoNote(attachment) {
     'aria-label': kindLabel(attachment.kind),
   });
   if (attachment.thumb) video.poster = attachment.thumb;
+  registerInlineSound(video);
   const mark = el('span', { class: 'vn-mark', 'aria-hidden': 'true' }, icon('camera', 'sm'));
   const fullBtn = el('button', {
     class: 'vn-full', type: 'button', 'aria-label': t('messages.fullscreen'), title: t('messages.fullscreen'),

@@ -14,7 +14,7 @@ import { openLikesModal } from './components.js';
 import { articlePreview, renderArticle, editArticleDialog } from './article.js';
 import { openReportDialog } from './report-center.js';
 import { weatherLayer, weatherChip, weatherSelectOptions, weatherLabel } from './weather.js';
-import { musicPlayer, musicHeaderChip, buildMusicComposer } from './music.js';
+import { musicPlayer, musicHeaderChip, buildMusicComposer, stopMusicFor } from './music.js';
 import { postDnaPanel } from './postdna.js';
 import { quoteCard, locationChip, locationField, postHasVideo } from './v10-ui.js';
 import { postVideoPlayer, videoGridBadge } from './post-video.js';
@@ -168,7 +168,12 @@ function contextBlock(post) {
         artist: ctx.song.artist || '',
         audio: ctx.song.audio,
         cover: ctx.song.cover || '',
-      }, { compact: true, onError: () => toast(t('music.playError'), 'error') }),
+      }, {
+        id: `context:${post.id}`,
+        source: { kind: 'post', path: `/p/${post.id}` },
+        compact: true,
+        onError: () => toast(t('music.playError'), 'error'),
+      }),
     ));
   }
   const toggle = el('button', { class: 'context-toggle', type: 'button', 'aria-expanded': 'false' },
@@ -935,7 +940,11 @@ function repaintWeather(node, mood) {
 /** The prominent body of a standalone Music Post. It never looks like a photo:
  *  it is a full-width player with large artwork, title/artist and controls. */
 function musicPostBody(post) {
-  const player = musicPlayer(post.music || {}, { onError: () => toast(t('music.playError'), 'error') });
+  const player = musicPlayer(post.music || {}, {
+    id: `post:${post.id}`,
+    source: { kind: 'post', path: `/p/${post.id}` },
+    onError: () => toast(t('music.playError'), 'error'),
+  });
   return withWeather(el('div', { class: 'music-post' }, player), post.weather);
 }
 
@@ -1061,6 +1070,8 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
       if (!ok) return;
       try {
         await api.deletePost(post.id);
+        stopMusicFor(`post:${post.id}`);
+        stopMusicFor(`context:${post.id}`);
         toast(t('card.deleted'), 'success');
         card.remove();
         onDeleted?.(post);
@@ -1141,6 +1152,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     }
     if (updated.music !== undefined) {
       post.music = updated.music || null;
+      stopMusicFor(`post:${post.id}`);
       if (isMusic) {
         const next = musicPostBody(post);
         if (media) { media.replaceWith(next); media = next; }
@@ -1150,6 +1162,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     }
     if (updated.context !== undefined) {
       post.context = updated.context;
+      stopMusicFor(`context:${post.id}`);
       const nextContext = contextBlock(post);
       if (contextNode && nextContext) contextNode.replaceWith(nextContext);
       else if (contextNode && !nextContext) { contextNode.remove(); contextNode = null; }
@@ -1367,7 +1380,11 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
     const hasMusic = !!(post.image && post.music);
     head.classList.toggle('has-music', hasMusic);
     if (hasMusic) {
-      musicChipSlot.appendChild(musicHeaderChip(post.music, { onError: () => toast(t('music.playError'), 'error') }));
+      musicChipSlot.appendChild(musicHeaderChip(post.music, {
+        id: `post:${post.id}`,
+        source: { kind: 'post', path: `/p/${post.id}` },
+        onError: () => toast(t('music.playError'), 'error'),
+      }));
     }
   }
   paintMusicChip();
