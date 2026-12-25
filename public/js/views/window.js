@@ -16,7 +16,7 @@ import {
   avatar, creatorBadge, userLink, timeAgo, clockTime,
 } from '../ui.js';
 import { api } from '../api.js';
-import { state, onRouteCleanup } from '../store.js';
+import { state, onRouteCleanup, setWindowBadge } from '../store.js';
 import { t, formatNumber, locale } from '../i18n.js';
 import { optimizeWindowImage, blobToForm } from '../img.js';
 import { openReportDialog } from '../report-center.js';
@@ -144,6 +144,7 @@ export async function renderWindow(mount, { photoId } = {}) {
     photos = Array.isArray(listRes.photos) ? listRes.photos : [];
     nextBefore = listRes.nextBefore || null;
     mutedSet = new Set((mutesRes.users || []).map((user) => user.username));
+    setWindowBadge({ open: win.open, canSubmit: win.canSubmit });
   }
 
   async function reloadAll(showToast) {
@@ -302,6 +303,7 @@ export async function renderWindow(mount, { photoId } = {}) {
       const result = await api.createWindowPhoto(form);
       if (!alive) return;
       win = result.window;
+      setWindowBadge({ open: win.open, canSubmit: win.canSubmit });
       photos = [result.photo, ...photos.filter((item) => item.id !== result.photo.id)];
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       previewUrl = '';
@@ -378,6 +380,7 @@ export async function renderWindow(mount, { photoId } = {}) {
       const result = await api.deleteWindowPhoto(photo.id);
       if (!alive) return;
       win = result.window;
+      setWindowBadge({ open: win.open, canSubmit: win.canSubmit });
       photos = photos.filter((item) => item.id !== photo.id);
       toast(t('window.deleted'), 'success');
       renderHero();

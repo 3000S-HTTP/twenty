@@ -58,7 +58,6 @@ const renderWindow = lazyView('window');
 
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
-  { path: '/window', labelKey: 'nav.window', icon: 'window', isActive: (p) => p.startsWith('/window') },
   { path: '/settings', labelKey: 'nav.settings', icon: 'gear', isActive: (p) => p.startsWith('/settings') },
   { path: '/create', labelKey: 'nav.create', icon: 'imagePlus', isActive: (p) => p.startsWith('/create') },
   { path: '/messages', labelKey: 'nav.messages', icon: 'chat', isActive: (p) => p.startsWith('/messages'), badge: true },

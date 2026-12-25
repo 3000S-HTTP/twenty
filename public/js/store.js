@@ -11,6 +11,9 @@ export const state = {
   notifications: [],
   notificationsUnread: 0,
   streaming: true,
+  // Daily Window badge piggybacked on the existing /api/sync poll:
+  // { open, canSubmit } while the Window tables exist, otherwise null.
+  window: null,
 };
 
 const handlers = new Map();
@@ -44,9 +47,22 @@ export function setUser(user) {
     state.notifications = [];
     state.unread = 0;
     state.notificationsUnread = 0;
+    state.window = null;
   }
   state.user = user;
   emit('user', user);
+}
+
+/** Update the Home header's Window of the Day dot without an extra request. */
+export function setWindowBadge(badge) {
+  const next = badge && typeof badge === 'object'
+    ? { open: !!badge.open, canSubmit: !!badge.canSubmit }
+    : null;
+  const prev = state.window;
+  if ((prev === null && next === null)
+    || (prev && next && prev.open === next.open && prev.canSubmit === next.canSubmit)) return;
+  state.window = next;
+  emit('window', next);
 }
 
 let accountEpoch = 0;
@@ -118,6 +134,7 @@ export async function refreshSync({ fresh = false } = {}) {
     lastSyncAt = Date.now();
     if (Array.isArray(data.conversations)) applyConversations(data.conversations);
     if (Array.isArray(data.notifications)) applyNotifications(data.notifications, data.unread);
+    if ('window' in data) setWindowBadge(data.window);
   } catch {
     /* transient; the next tick will retry */
   }

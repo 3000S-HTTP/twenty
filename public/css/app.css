@@ -8168,8 +8168,8 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
 
 /* ---- responsive / accessibility ------------------------------------ */
 
-/* Six destinations now share the bottom bar, so keep each caption on one line
-   and let a long translation ellipsize instead of widening its tab. */
+/* Keep each bottom-bar caption on one line and let a long translation
+   ellipsize instead of widening its tab. */
 .mobile-nav .nav-item > span:not(.badge) {
   display: block; max-width: 100%;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -8187,4 +8187,24 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
   .wotd-window.is-new { animation: none; }
   .wotd-window.is-lit { transition: none; }
   .wotd-window.is-lit:hover { transform: none; }
+}
+
+/* ============================================================ */
+/* Home header: Window of the Day button, dot and feed mode bar */
+/* ============================================================ */
+
+.wotd-header-btn { position: relative; }
+.wotd-dot {
+  position: absolute; top: .25rem; inset-inline-end: .25rem;
+  width: .5rem; height: .5rem; border-radius: 50%;
+  background: var(--danger); border: 2px solid var(--card);
+  pointer-events: none;
+}
+
+/* Feed mode tabs scroll in the remaining width; the feed controls button
+   stays at the end of the bar in both LTR and RTL. */
+.feed-mode-bar { display: flex; align-items: center; gap: .35rem; margin-bottom: var(--space-2); }
+.feed-mode-bar .seg-nav { flex: 1 1 auto; min-width: 0; margin: 0; }
+.feed-controls-btn {
+  width: 2.25rem; height: 2.25rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0;
 }

@@ -1995,6 +1995,21 @@ function windowStateFor(userId, stamp = now()) {
   };
 }
 
+/** Tiny badge state for the Home header dot. Rides on /api/sync so the
+ *  header adds no polling request of its own. Returns null on a database
+ *  that has not received migration 20270102 yet. */
+function windowBadgeFor(userId, stamp = now()) {
+  try {
+    const active = activeWindowDay(stamp);
+    const mine = db
+      .prepare('SELECT 1 AS x FROM window_photos WHERE user_id = ? AND day = ? LIMIT 1')
+      .get(userId, active.day);
+    return { open: !!active.open, canSubmit: !!active.open && !mine };
+  } catch {
+    return null;
+  }
+}
+
 function getWindowState(_req, res, { user }) {
   json(res, 200, { window: windowStateFor(user.id) });
 }
@@ -7275,11 +7290,13 @@ function listConversations(_req, res, { user }) {
   json(res, 200, conversationsPayload(user));
 }
 
-/** Combined poll payload: conversations plus notifications in one request. */
+/** Combined poll payload: conversations, notifications and the daily Window
+ *  badge in one request. */
 function syncState(_req, res, { user }) {
   json(res, 200, {
     ...conversationsPayload(user),
     ...notificationsPayload(user, null),
+    window: windowBadgeFor(user.id),
   });
 }
 

@@ -28,9 +28,15 @@ const TEMP_MUTE_OPTIONS = [
 
 export async function renderFeed(mount) {
   const wrap = el('div', { class: 'container' });
-  const settingsBtn = el('button', {
-    class: 'icon-btn', type: 'button', 'aria-label': t('feed.controls'), title: t('feed.controls'),
-  }, icon('gear'));
+  // Window of the Day entry point. The dot lights up when today's window is
+  // open and this account has not shared a photo yet; its state rides on the
+  // existing /api/sync poll, so the header adds no request of its own.
+  const windowDot = el('span', { class: 'wotd-dot', hidden: true, 'aria-hidden': 'true' });
+  const windowBtn = el('button', {
+    class: 'icon-btn wotd-header-btn', type: 'button',
+    'aria-label': t('window.title'), title: t('window.title'),
+    onClick: () => navigate('/window'),
+  }, icon('windowDay'), windowDot);
   wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('home'), t('nav.home')),
     el('div', { class: 'row' },
@@ -38,11 +44,20 @@ export async function renderFeed(mount) {
         class: 'icon-btn', type: 'button', 'aria-label': t('hashtag.title'), title: t('hashtag.title'),
         onClick: () => navigate('/tag'),
       }, icon('hash')),
-      settingsBtn,
+      windowBtn,
       el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
         icon('plus', 'sm'), t('profile.newPost')),
     ),
   ));
+
+  function paintWindowDot() {
+    const ready = !!(state.window && state.window.open && state.window.canSubmit);
+    windowDot.hidden = !ready;
+    windowBtn.classList.toggle('has-dot', ready);
+    const label = ready ? t('window.openNow') : t('window.title');
+    windowBtn.setAttribute('aria-label', label);
+    windowBtn.title = label;
+  }
 
   // Per-user feed preferences, stored on the server so the mode survives a
   // refresh and follows the user to another device.
@@ -67,7 +82,15 @@ export async function renderFeed(mount) {
       reload();
     },
   });
-  wrap.appendChild(nav.node);
+  // The feed controls (show reposts, newest first, hidden accounts, reset)
+  // sit at the end of the mode bar now that the header carries the Window
+  // of the Day button instead of the gear.
+  const controlsBtn = el('button', {
+    class: 'seg-tab feed-controls-btn', type: 'button',
+    'aria-label': t('feed.controls'), title: t('feed.controls'),
+    onClick: () => openControls(),
+  }, icon('gear', 'sm'));
+  wrap.appendChild(el('div', { class: 'feed-mode-bar' }, nav.node, controlsBtn));
 
   // Published announcements from the creator sit above the feed until
   // dismissed on this device. Dismissal never changes server data.
@@ -84,6 +107,8 @@ export async function renderFeed(mount) {
   footer.appendChild(moreBtn);
   wrap.append(stationMount, list, footer);
   mount.appendChild(wrap);
+  paintWindowDot();
+  bindRoute('window', paintWindowDot, wrap);
 
   if (state.user) {
     const station = stationSection({ context: 'home' });
@@ -367,8 +392,6 @@ export async function renderFeed(mount) {
       refreshHidden();
     });
   }
-
-  settingsBtn.addEventListener('click', openControls);
 
   bindRoute('post:new', (post) => {
     if (!post || loading || window.scrollY > 160) return;

@@ -3121,6 +3121,10 @@ try {
       check(closedState.status === 200 && closedState.data.window.open === false
         && closedState.data.window.canSubmit === false && closedState.data.window.late === false,
       'before the day window opens, the state is closed and submission is disabled');
+      const closedSync = await winC.call('GET', '/api/sync');
+      check(closedSync.status === 200 && !!closedSync.data.window
+        && closedSync.data.window.open === false && closedSync.data.window.canSubmit === false,
+      'the existing sync poll carries a closed Window badge without an extra request');
       const closedUpload = await winC.call(
         'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'closed.png' }),
       );
@@ -3160,6 +3164,10 @@ try {
       && openState.data.window.late === false && openState.data.window.canSubmit === true
       && openState.data.window.windowAt === openInfo.windowAt,
     'during the open window, the state is open and not late');
+    const openSyncA = await winA.call('GET', '/api/sync');
+    check(openSyncA.status === 200 && !!openSyncA.data.window
+      && openSyncA.data.window.open === true && openSyncA.data.window.canSubmit === true,
+    'the existing sync poll lights the Window dot when the window is open and unposted');
     const longCaption = `  ${'w'.repeat(170)}  `;
     const uploadA = await winA.call(
       'POST', '/api/window/photos',
@@ -3178,6 +3186,13 @@ try {
       && uploadA.data.window.mine.status === 'live' && uploadA.data.window.canSubmit === false
       && uploadA.data.window.count === 1,
     'the owner immediately sees their live photo and can no longer submit today');
+    const postedSyncA = await winA.call('GET', '/api/sync');
+    const unpostedSyncB = await winB.call('GET', '/api/sync');
+    check(postedSyncA.status === 200 && postedSyncA.data.window
+      && postedSyncA.data.window.open === true && postedSyncA.data.window.canSubmit === false
+      && unpostedSyncB.data.window && unpostedSyncB.data.window.open === true
+      && unpostedSyncB.data.window.canSubmit === true,
+    'the sync poll hides the dot for the poster and keeps it for everyone else');
     {
       const expected = Buffer.from(stripImageMetadata(exifJpeg));
       const servedA = await serve(new Client(), photoA.image);

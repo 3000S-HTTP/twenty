@@ -2238,6 +2238,21 @@ async function windowStateFor(env, userId, stamp = Date.now()) {
   };
 }
 
+/** Tiny badge state for the Home header dot. Rides on /api/sync so the
+ *  header adds no polling request of its own. Returns null on a database
+ *  that has not received migration 20270102 yet. */
+async function windowBadgeFor(env, userId, stamp = Date.now()) {
+  try {
+    const active = await activeWindowDay(env, stamp);
+    const mine = await env.DB.prepare(
+      'SELECT 1 AS x FROM window_photos WHERE user_id = ? AND day = ? LIMIT 1',
+    ).bind(userId, active.day).first();
+    return { open: !!active.open, canSubmit: !!active.open && !mine };
+  } catch {
+    return null;
+  }
+}
+
 async function getWindowState(_request, env, { user }) {
   return json(200, { window: await windowStateFor(env, user.id) });
 }
@@ -7651,13 +7666,15 @@ async function listConversations(_request, env, { user }) {
   return json(200, await conversationsPayload(env, user));
 }
 
-/** Combined poll payload: conversations plus notifications in one request. */
+/** Combined poll payload: conversations, notifications and the daily Window
+ *  badge in one request. */
 async function syncPayload(_request, env, { user }) {
-  const [conversations, notifications] = await Promise.all([
+  const [conversations, notifications, window] = await Promise.all([
     conversationsPayload(env, user),
     notificationsPayload(env, user, null),
+    windowBadgeFor(env, user.id),
   ]);
-  return json(200, { ...conversations, ...notifications });
+  return json(200, { ...conversations, ...notifications, window });
 }
 
 async function openConversation(request, env, { user }) {
