@@ -51,12 +51,15 @@ import {
 import {
   loadVapid, deliverPush, parsePushPrefs, mergePushPrefs, pushPrefsParams, normalizeLang,
   notificationPushType, messageNotification, commentNotification, friendNotification,
-  testNotification, windowOfDayNotification, PUSH_LANGS,
+  testNotification, windowOfDayNotification, rollDevelopedNotification, PUSH_LANGS,
 } from '../shared/webpush.js';
 import {
   tehranDayKey, addDays, windowAtForDay, isWindowPhotoLate,
   WINDOW_LATE_AFTER_MS, WINDOW_CAPTION_MAX, WINDOW_MAX_IMAGE_BYTES, WINDOW_PAGE_SIZE, WINDOW_PUSH_BATCH,
 } from '../shared/window.js';
+import {
+  ROLL_SIZE, ROLL_MAX_FRAME_BYTES, ROLL_STATUS, ROLL_ACTIVE_STATUSES,
+} from '../shared/roll.js';
 import { stripImageMetadata } from '../shared/imagestrip.js';
 import {
   HttpError,
@@ -152,6 +155,7 @@ const RESTRICTED_HANDLERS = new Set([
   'updateCreatorStation', 'uploadStationMedia', 'deleteStationMedia',
   'uploadStationInit', 'uploadStationPart', 'uploadStationComplete', 'uploadStationCancel',
   'createWindowPhoto', 'deleteWindowPhoto',
+  'createRollFrame', 'deleteRollFrame', 'discardRoll', 'publishRoll',
 ]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_POSTER_BYTES = 1_800_000;
@@ -159,7 +163,9 @@ const MAX_AVATAR_BYTES = 6 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 5_000_000; // Songs are stored as files on the dev server.
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024; // Hard cap for every Direct attachment.
 const ATTACHMENT_KINDS = new Set(['image', 'video', 'audio', 'voice', 'videoNote', 'file']);
-const MAX_CAROUSEL_IMAGES = 10;
+// A carousel is one post; 20 lets a published Roll of 20 become one film-strip
+// post. Cloudflare batch-inserts the slides in one D1 call.
+const MAX_CAROUSEL_IMAGES = 20;
 const MAX_PRONOUN_LENGTH = 24;
 const MAX_PROFILE_LINK_LENGTH = 300;
 const MAX_NOTE_LENGTH = 280;
@@ -1797,6 +1803,17 @@ function storageBreakdown(_req, res, { user }) {
     // Pre-migration database: no Window of the Day tables yet.
   }
 
+  try {
+    // Every stored roll frame counts toward the account's storage, whether it
+    // is still collecting, under review, or published. Keys reused by the
+    // published post's media rows are deduplicated by `seen` above.
+    for (const row of db.prepare(
+      'SELECT image_key FROM roll_frames WHERE user_id = ?',
+    ).all(user.id)) add(row.image_key, 'images');
+  } catch {
+    // Pre-migration database: no Roll of 20 tables yet.
+  }
+
   const total = { count: 0, size: 0 };
   for (const category of Object.keys(counts)) {
     total.count += counts[category];
@@ -2115,11 +2132,341 @@ function deleteWindowPhoto(_req, res, { user, params }) {
   json(res, 200, { ok: true, window: windowStateFor(user.id) });
 }
 
+/* ------------------------------------------------------------------ */
+/* Roll of 20                                                          */
+/* ------------------------------------------------------------------ */
+
+/** The single collecting/developed roll for an account, if any. */
+function rollActiveFor(userId) {
+  return db.prepare(
+    `SELECT * FROM rolls WHERE user_id = ? AND status IN (?, ?) ORDER BY id DESC LIMIT 1`,
+  ).get(userId, ...ROLL_ACTIVE_STATUSES) || null;
+}
+
+function rollFramesFor(rollId) {
+  return db.prepare(
+    'SELECT * FROM roll_frames WHERE roll_id = ? ORDER BY position ASC, id ASC',
+  ).all(rollId);
+}
+
+function rollFrameView(row) {
+  const id = Number(row.id);
+  return {
+    id,
+    position: Number(row.position),
+    url: `/api/roll/frames/${id}/image`,
+    width: row.width || null,
+    height: row.height || null,
+  };
+}
+
+/** The owner-only view of their latest roll. While collecting it carries ONLY
+ *  the frame counter: no ids, keys, URLs or thumbnails ever leave the server
+ *  before the roll is full. Once developed the owner sees every frame through
+ *  the authenticated frame endpoint. A published roll is only reported while
+ *  its film-strip post is still live. */
+function rollStateFor(userId) {
+  const latest = db.prepare(
+    'SELECT * FROM rolls WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+  ).get(userId) || null;
+  if (!latest) return { roll: null };
+  if (latest.status === ROLL_STATUS.collecting) {
+    const count = Number(
+      db.prepare('SELECT COUNT(*) AS n FROM roll_frames WHERE roll_id = ?').get(latest.id).n,
+    ) || 0;
+    return {
+      roll: { id: Number(latest.id), status: ROLL_STATUS.collecting, count, size: ROLL_SIZE },
+    };
+  }
+  if (latest.status === ROLL_STATUS.developed) {
+    const frames = rollFramesFor(latest.id);
+    return {
+      roll: {
+        id: Number(latest.id),
+        status: ROLL_STATUS.developed,
+        count: frames.length,
+        size: ROLL_SIZE,
+        developedAt: latest.developed_at,
+        frames: frames.map(rollFrameView),
+      },
+    };
+  }
+  if (latest.status === ROLL_STATUS.published && latest.post_id) {
+    let live = false;
+    try {
+      const post = db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(latest.post_id);
+      live = !!post && Number(post.user_id) === Number(userId) && !postIsRemoved(post.id);
+    } catch {
+      live = false;
+    }
+    if (!live) return { roll: null };
+    const frames = rollFramesFor(latest.id);
+    return {
+      roll: {
+        id: Number(latest.id),
+        status: ROLL_STATUS.published,
+        count: frames.length,
+        size: ROLL_SIZE,
+        publishedAt: latest.published_at,
+        publishedPostId: Number(latest.post_id),
+      },
+    };
+  }
+  return { roll: null };
+}
+
+function getRoll(_req, res, { user }) {
+  try {
+    json(res, 200, rollStateFor(user.id));
+  } catch (error) {
+    // A database that has not received migration 20270103 yet simply has no roll.
+    if (/no such table/i.test(String(error && error.message))) {
+      json(res, 200, { roll: null });
+      return;
+    }
+    throw error;
+  }
+}
+
+const parseRollDim = (value) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.min(20000, Math.round(n)) : null;
+};
+
+async function createRollFrame(req, res, { user }) {
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('multipart/form-data')) {
+    throw new HttpError(400, 'Choose a photo to add to your roll.');
+  }
+  const { buffer: raw, tooLarge } = await readUploadBody(req, ROLL_MAX_FRAME_BYTES + 128 * 1024);
+  if (tooLarge) throw new HttpError(413, 'That photo is too large. Please choose one under 1.8 MB.');
+  const parsed = parseMultipart(raw, contentType);
+  const file = parsed.files.find((item) => (item.name === 'image' || item.name === 'photo') && item.data && item.data.length)
+    || parsed.files.find((item) => item.data && item.data.length);
+  if (!file) throw new HttpError(400, 'Choose a photo to add to your roll.');
+  if (file.data.length > ROLL_MAX_FRAME_BYTES) {
+    throw new HttpError(413, 'That photo is too large. Please choose one under 1.8 MB.');
+  }
+  if (!detectImage(file.data)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  // Second line of defence after the client canvas re-encode: remove EXIF/GPS
+  // and text metadata containers before the bytes are stored.
+  const stripped = stripImageMetadata(file.data);
+  if (!detectImage(stripped)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  const width = parseRollDim(parsed.fields.width);
+  const height = parseRollDim(parsed.fields.height);
+  const stamp = now();
+  let roll = rollActiveFor(user.id);
+  if (roll && roll.status !== ROLL_STATUS.collecting) {
+    throw new HttpError(409, 'Your roll is full. Publish or discard it before starting a new one.', 'ROLL_FULL');
+  }
+  if (!roll) {
+    try {
+      const created = db.prepare(
+        'INSERT INTO rolls (user_id, status, created_at, updated_at) VALUES (?, ?, ?, ?)',
+      ).run(user.id, ROLL_STATUS.collecting, stamp, stamp);
+      roll = db.prepare('SELECT * FROM rolls WHERE id = ?').get(Number(created.lastInsertRowid));
+    } catch (error) {
+      // The partial unique index lost a race: use the roll that won.
+      roll = rollActiveFor(user.id);
+      if (!roll) throw error;
+      if (roll.status !== ROLL_STATUS.collecting) {
+        throw new HttpError(409, 'Your roll is full. Publish or discard it before starting a new one.', 'ROLL_FULL');
+      }
+    }
+  }
+  const existing = rollFramesFor(roll.id);
+  if (existing.length >= ROLL_SIZE) {
+    throw new HttpError(409, 'Your roll is full. Publish or discard it before starting a new one.', 'ROLL_FULL');
+  }
+  const key = saveUpload({ data: Buffer.from(stripped) }, 'roll', ROLL_MAX_FRAME_BYTES);
+  let frameId;
+  try {
+    const inserted = db.prepare(
+      `INSERT INTO roll_frames (roll_id, user_id, position, image_key, width, height, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(roll.id, user.id, existing.length, key, width, height, stamp);
+    frameId = Number(inserted.lastInsertRowid);
+    db.prepare('UPDATE rolls SET updated_at = ? WHERE id = ?').run(stamp, roll.id);
+  } catch (error) {
+    removeUpload(key);
+    throw error;
+  }
+  const newCount = existing.length + 1;
+  if (newCount >= ROLL_SIZE && frameId) {
+    const developed = db.prepare(
+      'UPDATE rolls SET status = ?, developed_at = ?, updated_at = ? WHERE id = ? AND status = ?',
+    ).run(ROLL_STATUS.developed, stamp, stamp, roll.id, ROLL_STATUS.collecting);
+    if (Number(developed.changes)) {
+      const origin = requestOrigin(req);
+      // Fire-and-forget: the frame is already saved, and push delivery must not
+      // hold up the response. Gating, localization and dead-endpoint pruning are
+      // handled by deliverTypedPush / deliverPush.
+      void deliverTypedPush(user.id, 'rollDeveloped', ({ lang, origin: base }) => rollDevelopedNotification({
+        rollId: roll.id,
+        origin: base || origin,
+        navigate: `${base || origin}/#/roll`,
+        lang,
+      }), { notifType: 'roll_developed', origin }).catch(() => {});
+    }
+  }
+  json(res, 201, rollStateFor(user.id));
+}
+
+/** Owner-only review endpoint for a developed/published frame. Frame bytes are
+ *  never reachable before the roll is full: collecting rolls, other accounts
+ *  and signed-out callers all get the same 404. */
+function rollFrameImage(req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = id
+    ? db.prepare(
+      `SELECT f.*, r.status AS roll_status, r.user_id AS roll_user_id
+         FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.id = ?`,
+    ).get(id)
+    : null;
+  const allowed = row
+    && Number(row.roll_user_id) === Number(user.id)
+    && (row.roll_status === ROLL_STATUS.developed || row.roll_status === ROLL_STATUS.published);
+  if (!allowed) throw new HttpError(404, 'That frame is not ready to view.', 'ROLL_NOT_READY');
+  let bytes;
+  try {
+    bytes = readFileSync(join(UPLOAD_DIR, basename(String(row.image_key))));
+  } catch {
+    throw new HttpError(404, 'That frame is not ready to view.', 'ROLL_NOT_READY');
+  }
+  const ext = String(row.image_key).split('.').pop().toLowerCase();
+  const type = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  }[ext] || 'application/octet-stream';
+  res.writeHead(200, {
+    'content-type': type,
+    'content-length': bytes.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(req.method === 'HEAD' ? undefined : bytes);
+}
+
+function deleteRollFrame(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = id
+    ? db.prepare(
+      `SELECT f.*, r.status AS roll_status, r.user_id AS roll_user_id
+         FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.id = ?`,
+    ).get(id)
+    : null;
+  if (!row || Number(row.roll_user_id) !== Number(user.id)) {
+    throw new HttpError(404, 'That frame is not in your roll.', 'ROLL_FRAME_MISSING');
+  }
+  if (row.roll_status === ROLL_STATUS.collecting) {
+    throw new HttpError(409, 'Your roll is still filling up.', 'ROLL_NOT_DEVELOPED');
+  }
+  if (row.roll_status === ROLL_STATUS.published) {
+    throw new HttpError(409, 'A published roll cannot be changed.', 'ROLL_PUBLISHED');
+  }
+  if (row.roll_status !== ROLL_STATUS.developed) {
+    throw new HttpError(404, 'That frame is not in your roll.', 'ROLL_FRAME_MISSING');
+  }
+  const count = Number(
+    db.prepare('SELECT COUNT(*) AS n FROM roll_frames WHERE roll_id = ?').get(row.roll_id).n,
+  ) || 0;
+  if (count <= 1) {
+    throw new HttpError(409, 'Your roll needs at least one frame.', 'ROLL_EMPTY');
+  }
+  db.prepare('DELETE FROM roll_frames WHERE id = ? AND roll_id = ?').run(row.id, row.roll_id);
+  db.prepare('UPDATE rolls SET updated_at = ? WHERE id = ?').run(now(), row.roll_id);
+  removeUpload(row.image_key);
+  json(res, 200, rollStateFor(user.id));
+}
+
+function discardRoll(_req, res, { user }) {
+  const active = rollActiveFor(user.id);
+  if (!active) throw new HttpError(409, 'There is no active roll.', 'ROLL_NONE');
+  const frames = rollFramesFor(active.id);
+  db.prepare('DELETE FROM roll_frames WHERE roll_id = ?').run(active.id);
+  db.prepare(
+    'UPDATE rolls SET status = ?, updated_at = ? WHERE id = ? AND status IN (?, ?)',
+  ).run(ROLL_STATUS.discarded, now(), active.id, ...ROLL_ACTIVE_STATUSES);
+  for (const frame of frames) removeUpload(frame.image_key);
+  json(res, 200, { ok: true, roll: null });
+}
+
+function publishRoll(_req, res, { user }) {
+  const active = rollActiveFor(user.id);
+  if (!active) throw new HttpError(409, 'There is no active roll.', 'ROLL_NONE');
+  if (active.status !== ROLL_STATUS.developed) {
+    throw new HttpError(409, 'Your roll is still filling up.', 'ROLL_NOT_DEVELOPED');
+  }
+  const frames = rollFramesFor(active.id);
+  if (!frames.length) throw new HttpError(409, 'Your roll needs at least one frame.', 'ROLL_EMPTY');
+  if (frames.length > MAX_CAROUSEL_IMAGES) {
+    throw new HttpError(409, 'Your roll is too long to publish.');
+  }
+  const createdAt = now();
+  const cover = frames[0];
+  let id;
+  try {
+    const result = db.prepare(
+      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, article_title, article_body, comments_enabled, preview_disabled, weather, edit_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?)',
+    ).run(user.id, cover.image_key, cover.width || null, cover.height || null, '', '', '', '', 0, '', createdAt);
+    id = Number(result.lastInsertRowid);
+    const insertMedia = db.prepare(
+      'INSERT INTO post_media (post_id, image, width, height, crop, position, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    frames.forEach((frame, position) => {
+      insertMedia.run(
+        id,
+        frame.image_key,
+        frame.width || null,
+        frame.height || null,
+        '',
+        position,
+        '',
+        createdAt,
+      );
+    });
+    const claimed = db.prepare(
+      'UPDATE rolls SET status = ?, published_at = ?, post_id = ?, updated_at = ? WHERE id = ? AND status = ?',
+    ).run(ROLL_STATUS.published, createdAt, id, createdAt, active.id, ROLL_STATUS.developed);
+    if (!Number(claimed.changes)) {
+      throw new HttpError(409, 'Your roll is still filling up.', 'ROLL_NOT_DEVELOPED');
+    }
+  } catch (error) {
+    if (id) {
+      try { db.prepare('DELETE FROM post_media WHERE post_id = ?').run(id); } catch { /* ignore */ }
+      try { db.prepare('DELETE FROM posts WHERE id = ?').run(id); } catch { /* ignore */ }
+    }
+    throw error;
+  }
+  const row = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(user.id, user.id, id);
+  const post = postView(row);
+  sse.broadcast('post', { post }, { except: user.id });
+  json(res, 201, { post, ...rollStateFor(user.id) });
+}
+
 /** True when an upload belongs to a deleted or moderation-removed window photo,
  *  so the public /img route must refuse it. Moderation removals keep the bytes
  *  (blocked here) so an accepted appeal can restore the same photo. */
 export function uploadIsHidden(key) {
-  if (!key || !String(key).startsWith('window_')) return false;
+  if (!key) return false;
+  const text = String(key);
+  if (text.startsWith('roll_')) {
+    // Roll frames are never served from the public /img route unless their
+    // roll has been published. Fail closed when the roll tables do not exist.
+    try {
+      const published = db.prepare(
+        `SELECT 1 AS x FROM roll_frames f
+           JOIN rolls r ON r.id = f.roll_id
+           JOIN posts p ON p.id = r.post_id
+          WHERE f.image_key = ? AND r.status = 'published'
+            AND NOT EXISTS (SELECT 1 FROM post_removals pr WHERE pr.post_id = p.id AND pr.restored_at IS NULL)
+          LIMIT 1`,
+      ).get(text);
+      return !published;
+    } catch {
+      return true;
+    }
+  }
+  if (!text.startsWith('window_')) return false;
   try {
     const row = db.prepare(
       `SELECT 1 AS x FROM window_photos wp
@@ -3965,6 +4312,11 @@ function collectUserUploadKeys(userId) {
     for (const row of db.prepare('SELECT image_key FROM window_photos WHERE user_id = ?').all(userId)) add(row.image_key);
   } catch {
     // Window tables may not exist until the additive migration runs.
+  }
+  try {
+    for (const row of db.prepare('SELECT image_key FROM roll_frames WHERE user_id = ?').all(userId)) add(row.image_key);
+  } catch {
+    // Roll tables may not exist until the additive migration runs.
   }
   return [...keys];
 }
@@ -8651,6 +9003,9 @@ function uploadReferenced(key) {
     ['SELECT 1 FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 FROM window_photos WHERE image_key = ? AND deleted_at IS NULL LIMIT 1', [key]],
+    // A published roll's frames are owned by the post that reused their keys;
+    // once that post is deleted the bytes must be allowed to go too.
+    ['SELECT 1 FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.image_key = ? AND r.status <> \'published\' LIMIT 1', [key]],
   ];
   for (const [sql, args] of checks) {
     try {
@@ -9975,6 +10330,12 @@ const routes = [
   ['POST', /^\/api\/window\/photos$/, true, createWindowPhoto],
   ['GET', /^\/api\/window\/photos\/(\d+)$/, true, getWindowPhoto],
   ['DELETE', /^\/api\/window\/photos\/(\d+)$/, true, deleteWindowPhoto],
+  ['GET', /^\/api\/roll$/, true, getRoll],
+  ['POST', /^\/api\/roll\/frames$/, true, createRollFrame],
+  ['GET', /^\/api\/roll\/frames\/(\d+)\/image$/, true, rollFrameImage],
+  ['DELETE', /^\/api\/roll\/frames\/(\d+)$/, true, deleteRollFrame],
+  ['POST', /^\/api\/roll\/discard$/, true, discardRoll],
+  ['POST', /^\/api\/roll\/publish$/, true, publishRoll],
   ['GET', /^\/api\/push\/key$/, true, pushKey],
   ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
   ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
@@ -10102,6 +10463,8 @@ const PARAM_KEYS = {
   archiveAnnouncement: ['id'],
   getWindowPhoto: ['id'],
   deleteWindowPhoto: ['id'],
+  rollFrameImage: ['id'],
+  deleteRollFrame: ['id'],
 };
 
 /** Main API entry point. Returns true when the request was handled. */

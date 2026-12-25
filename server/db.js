@@ -459,6 +459,38 @@ CREATE TABLE IF NOT EXISTS window_removals (
 CREATE INDEX IF NOT EXISTS idx_window_photos_day  ON window_photos(day, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_window_photos_user ON window_photos(user_id, created_at DESC);
 
+-- Roll of 20 (additive, mirrored by migrations/20270103_roll_of_20.sql).
+-- One active (collecting/developed) roll of 20 private frames per account;
+-- frames stay unservable from /img until the roll is published.
+CREATE TABLE IF NOT EXISTS rolls (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status        TEXT NOT NULL DEFAULT 'collecting',
+  developed_at  INTEGER,
+  published_at  INTEGER,
+  post_id       INTEGER,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS roll_frames (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  roll_id    INTEGER NOT NULL REFERENCES rolls(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  position   INTEGER NOT NULL,
+  image_key  TEXT NOT NULL UNIQUE,
+  width      INTEGER,
+  height     INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE (roll_id, position)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rolls_one_active
+  ON rolls(user_id) WHERE status IN ('collecting', 'developed');
+CREATE INDEX IF NOT EXISTS idx_rolls_user ON rolls(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roll_frames_roll ON roll_frames(roll_id, position);
+CREATE INDEX IF NOT EXISTS idx_roll_frames_user ON roll_frames(user_id, created_at);
+
 -- Private per-user, per-conversation mute. Not blocking: the chat still works,
 -- only push and in-app message alerts stop for the muting person.
 CREATE TABLE IF NOT EXISTS conversation_mutes (

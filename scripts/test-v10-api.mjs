@@ -377,6 +377,56 @@ writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 
   console.log('ok  migration 20270102: Window tables additive, idempotent, unique per day, cascade intact, mirrored in schema.sql');
 }
 
+/* Roll of 20 migration: additive, idempotent, one active roll, cascade. */
+{
+  const migration = readFileSync(join(ROOT, 'migrations', '20270103_roll_of_20.sql'), 'utf8');
+  const checkDb = new DatabaseSync(join(work, 'migration-roll-check.db'));
+  checkDb.exec('PRAGMA foreign_keys = ON;');
+  checkDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT);
+    INSERT INTO users (id, username) VALUES (1, 'legacy-roll');
+  `);
+  checkDb.exec(migration);
+  checkDb.exec(migration);
+  const stamp = 1790000000000;
+  const rollId = Number(checkDb.prepare(
+    'INSERT INTO rolls (user_id, status, created_at, updated_at) VALUES (1, ?, ?, ?)',
+  ).run('collecting', stamp, stamp).lastInsertRowid);
+  checkDb.prepare(
+    'INSERT INTO roll_frames (roll_id, user_id, position, image_key, width, height, created_at) VALUES (?, 1, 0, ?, 10, 20, ?)',
+  ).run(rollId, 'roll_legacy0.jpg', stamp);
+  let secondActiveBlocked = false;
+  try {
+    checkDb.prepare('INSERT INTO rolls (user_id, status, created_at, updated_at) VALUES (1, ?, ?, ?)').run('developed', stamp, stamp);
+  } catch { secondActiveBlocked = true; }
+  assert.ok(secondActiveBlocked, 'rolls allows only one collecting/developed roll per account');
+  checkDb.prepare(
+    'INSERT INTO rolls (user_id, status, created_at, updated_at) VALUES (1, ?, ?, ?)',
+  ).run('published', stamp, stamp);
+  let duplicatePositionBlocked = false;
+  try {
+    checkDb.prepare(
+      'INSERT INTO roll_frames (roll_id, user_id, position, image_key, created_at) VALUES (?, 1, 0, ?, ?)',
+    ).run(rollId, 'roll_legacy1.jpg', stamp);
+  } catch { duplicatePositionBlocked = true; }
+  assert.ok(duplicatePositionBlocked, 'roll_frames keeps one frame per roll position');
+  checkDb.prepare('DELETE FROM users WHERE id = 1').run();
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM rolls').get().n, 0, 'deleting a user cascades their rolls');
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM roll_frames').get().n, 0, 'deleting a user cascades their roll frames');
+  checkDb.close();
+  const fresh = new DatabaseSync(join(work, 'schema-roll-check.db'));
+  fresh.exec('PRAGMA foreign_keys = ON;');
+  fresh.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  for (const name of ['rolls', 'roll_frames']) {
+    assert.ok(!!fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+      `schema.sql mirrors ${name}`);
+  }
+  assert.ok(!!fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_rolls_one_active'").get(),
+    'schema.sql mirrors the one-active-roll index');
+  fresh.close();
+  console.log('ok  migration 20270103: Roll of 20 tables additive, idempotent, one active roll, cascade intact, mirrored in schema.sql');
+}
+
 /* ------------------------------------------------------------------ */
 /* Boot the isolated server or the Cloudflare handler shim             */
 /* ------------------------------------------------------------------ */
@@ -3757,6 +3807,309 @@ try {
     }
 
     console.log('ok  window of the day: schedule, one-photo-per-day, EXIF stripping, late rule, paging, mutes, reports/moderation/appeals, owner delete, hidden authors, day rollover, daily push');
+
+    /* ------------------- Roll of 20 (Part 4) ------------------- */
+    {
+      // Isolate roll pushes from any subscriptions left by earlier blocks.
+      inspect.prepare('DELETE FROM push_subscriptions').run();
+      const rollAnon = new Client();
+      const rollA = winA; // Persian, rollDeveloped on; two devices (one dead)
+      const rollB = winB; // rollDeveloped switched off; its roll is reviewed/discarded
+      const rollC = winC; // account deletion
+      const rollD = winD; // Posts category switched off
+      const rollForm = (bytes, { name = 'frame.png', type = 'image/png', field = 'image', width, height } = {}) => {
+        const form = new FormData();
+        if (bytes) form.append(field, new Blob([bytes], { type }), name);
+        if (width !== undefined) form.append('width', String(width));
+        if (height !== undefined) form.append('height', String(height));
+        return form;
+      };
+      const rollKeys = (rollId) => inspect.prepare(
+        'SELECT id, position, image_key FROM roll_frames WHERE roll_id = ? ORDER BY position ASC, id ASC',
+      ).all(rollId);
+      const rollRowFor = (userId) => inspect.prepare(
+        'SELECT * FROM rolls WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+      ).get(userId) || null;
+      const rollFrameBytes = async (client, id) => {
+        const res = await client.raw('GET', `/api/roll/frames/${id}/image`);
+        return { status: res.status, headers: res.headers, body: new Uint8Array(await res.arrayBuffer()) };
+      };
+      const fillRoll = async (client, width = 4, height = 4) => {
+        let rollId = null;
+        for (let i = 1; i <= 20; i += 1) {
+          const res = await client.call(
+            'POST', '/api/roll/frames',
+            rollForm(i % 2 ? POSTER_PNG : ALT_POSTER_PNG, { width, height }),
+          );
+          if (res.status !== 201) throw new Error(`roll frame ${i}: ${res.status} ${JSON.stringify(res.data)}`);
+          if (i === 1) rollId = res.data.roll.id;
+        }
+        return rollId;
+      };
+      const settlePush = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (flushBackground) await flushBackground();
+      };
+
+      /* Auth, empty state, and refused early actions. */
+      check((await rollAnon.call('GET', '/api/roll')).status === 401
+        && (await rollAnon.call('POST', '/api/roll/frames', rollForm(POSTER_PNG))).status === 401
+        && (await rollAnon.call('POST', '/api/roll/publish')).status === 401
+        && (await rollAnon.call('POST', '/api/roll/discard')).status === 401,
+      'every Roll route requires a session');
+      const emptyRoll = await rollA.call('GET', '/api/roll');
+      check(emptyRoll.status === 200 && emptyRoll.data.roll === null,
+        'an account without a roll reports no active roll');
+      check((await rollA.call('POST', '/api/roll/publish')).status === 409
+        && (await rollA.call('POST', '/api/roll/discard')).status === 409,
+      'publishing or discarding without an active roll is refused');
+
+      /* Push subscriptions: owner A has a live and a dead device; B opted out;
+       * D has the Posts category off. Roll push goes only to the roll owner. */
+      const rk1 = await makeSubscriptionKeys();
+      const rk2 = await makeSubscriptionKeys();
+      const rk3 = await makeSubscriptionKeys();
+      const rk4 = await makeSubscriptionKeys();
+      const EP_R1 = 'https://push.test/ok/roll1';
+      const EP_R2 = 'https://push.test/ok/roll2';
+      const EP_R3 = 'https://push.test/gone/roll3';
+      const EP_R4 = 'https://push.test/ok/roll4';
+      await rollA.call('PUT', '/api/push/preferences', { preferences: { lang: 'fa', rollDeveloped: true } });
+      await rollB.call('PUT', '/api/push/preferences', { preferences: { rollDeveloped: false } });
+      await rollD.call('PUT', '/api/me/notification-categories', { categories: { posts: false } });
+      await rollA.call('POST', '/api/push/subscribe', { endpoint: EP_R1, keys: { p256dh: rk1.p256dh, auth: rk1.authKey } });
+      await rollA.call('POST', '/api/push/subscribe', { endpoint: EP_R3, keys: { p256dh: rk3.p256dh, auth: rk3.authKey } });
+      await rollB.call('POST', '/api/push/subscribe', { endpoint: EP_R2, keys: { p256dh: rk2.p256dh, auth: rk2.authKey } });
+      await rollD.call('POST', '/api/push/subscribe', { endpoint: EP_R4, keys: { p256dh: rk4.p256dh, auth: rk4.authKey } });
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get().n === 4,
+        'four roll push test devices subscribe before the roll fills');
+      const rollEntriesBefore = entriesFor(EP_R1).length;
+
+      /* Frames 1-19: counter only, nothing servable anywhere. */
+      let firstRollId = null;
+      let collectingOk = true;
+      const collectingKeys = [];
+      for (let i = 1; i <= 19; i += 1) {
+        const res = await rollA.call(
+          'POST', '/api/roll/frames',
+          rollForm(i % 2 ? POSTER_PNG : ALT_POSTER_PNG, { width: 1, height: 1 }),
+        );
+        const roll = res.data && res.data.roll;
+        if (res.status !== 201 || !roll || roll.status !== 'collecting' || roll.count !== i || roll.size !== 20
+          || roll.frames !== undefined || /roll_|\/api\/roll\/frames\//.test(JSON.stringify(res.data))) {
+          collectingOk = false;
+        }
+        if (!roll) break;
+        if (i === 1) firstRollId = roll.id;
+        const stored = rollKeys(roll.id);
+        const newest = stored[stored.length - 1];
+        if (newest) collectingKeys.push(newest.image_key);
+      }
+      check(collectingOk && collectingKeys.length === 19,
+        'frames 1-19 return only the counter: no ids, keys, URLs or thumbnails leak while collecting');
+      const collectingState = await rollA.call('GET', '/api/roll');
+      check(collectingState.status === 200 && collectingState.data.roll.status === 'collecting'
+        && collectingState.data.roll.count === 19 && collectingState.data.roll.size === 20
+        && collectingState.data.roll.frames === undefined
+        && !/roll_|\/api\/roll\/frames\//.test(JSON.stringify(collectingState.data)),
+      'GET /api/roll while collecting exposes only the frame counter');
+      check(rollKeys(firstRollId).every((f) => f.image_key.startsWith('roll_')),
+        'stored roll frames use the private roll_ key prefix');
+      const collectingFrames = rollKeys(firstRollId);
+      const publicProbe = await serve(rollAnon, `/img/${collectingKeys[0]}`);
+      const publicOwnerProbe = await serve(rollA, `/img/${collectingKeys[0]}`);
+      const publicOtherProbe = await serve(rollB, `/img/${collectingKeys[0]}`);
+      const earlyOwnerFrame = await rollFrameBytes(rollA, collectingFrames[0].id);
+      const earlyOtherFrame = await rollFrameBytes(rollB, collectingFrames[0].id);
+      check(publicProbe.status === 404 && publicOwnerProbe.status === 404 && publicOtherProbe.status === 404
+        && earlyOwnerFrame.status === 404 && earlyOtherFrame.status === 404,
+      'collecting frames are refused by public /img and by the frame endpoint for everyone, including the owner');
+      check((await rollA.call('DELETE', `/api/roll/frames/${collectingFrames[0].id}`)).status === 409,
+        'frames cannot be removed while the roll is still collecting');
+      check((await rollA.call('POST', '/api/roll/publish')).status === 409,
+        'a collecting roll cannot be published before frame 20');
+      const badFrame = await rollA.call(
+        'POST', '/api/roll/frames', rollForm(Buffer.from('not an image at all'), { name: 'x.txt', type: 'text/plain' }),
+      );
+      check(badFrame.status === 400 && rollKeys(firstRollId).length === 19,
+        'non-image bytes are refused and do not count as frame 20');
+
+      /* Frame 20: develops, pushes, and unlocks owner-only review. */
+      const twentieth = await rollA.call('POST', '/api/roll/frames', rollForm(POSTER_PNG, { width: 1, height: 1 }));
+      const developedRoll = twentieth.data && twentieth.data.roll;
+      check(twentieth.status === 201 && developedRoll && developedRoll.status === 'developed'
+        && developedRoll.count === 20 && developedRoll.size === 20
+        && Array.isArray(developedRoll.frames) && developedRoll.frames.length === 20
+        && developedRoll.frames.every((f, idx) => f.position === idx && f.url === `/api/roll/frames/${f.id}/image`),
+      'frame 20 develops the roll and unlocks the ordered 20-frame review list for the owner');
+      await waitForEntries(EP_R1, rollEntriesBefore, 'roll developed push');
+      const rollPush = await payloadFrom(rk1, entriesFor(EP_R1).at(-1));
+      const rollNote = rollPush.notification;
+      check(rollPush.web_push === 8030
+        && rollNote.title === 'رول عکاسی‌ات آماده شد'
+        && rollNote.body === 'عکس‌هایت ظاهر شدند. ببین چه چیزهایی درآمد.'
+        && rollNote.lang === 'fa' && rollNote.dir === 'rtl'
+        && rollNote.navigate === `${BASE}/#/roll`
+        && rollNote.tag === `twenty-roll-${firstRollId}`
+        && rollNote.data.kind === 'roll_developed' && rollNote.data.rollId === firstRollId
+        && rollNote.data.url === `${BASE}/#/roll`,
+      'frame 20 sends the localized RTL roll-developed push with tag, URL and roll id');
+      await waitFor(() => !inspect.prepare('SELECT 1 AS x FROM push_subscriptions WHERE endpoint = ?').get(EP_R3),
+        'dead roll push subscription pruned');
+      check(readLog().some((entry) => entry.endpoint === EP_R3 && entry.status === 410)
+        && entriesFor(EP_R1).length === rollEntriesBefore + 1
+        && entriesFor(EP_R2).length === 0 && entriesFor(EP_R4).length === 0
+        && !!inspect.prepare('SELECT 1 AS x FROM push_subscriptions WHERE endpoint = ?').get(EP_R1),
+      'roll push goes only to the owner: dead endpoint pruned, live kept, other accounts get nothing');
+      const developedState = await rollA.call('GET', '/api/roll');
+      check(developedState.status === 200 && developedState.data.roll.status === 'developed'
+        && developedState.data.roll.count === 20 && developedState.data.roll.frames.length === 20,
+      'a developed roll keeps its review list available to the owner');
+      const extraFrame = await rollA.call('POST', '/api/roll/frames', rollForm(POSTER_PNG));
+      check(extraFrame.status === 409 && extraFrame.data.code === 'ROLL_FULL',
+        'a full roll refuses frame 21 until it is published or discarded');
+      const firstKeys = rollKeys(firstRollId);
+      const ownerView = await rollFrameBytes(rollA, firstKeys[0].id);
+      const otherView = await rollFrameBytes(rollB, firstKeys[0].id);
+      const anonView = await rollAnon.raw('GET', `/api/roll/frames/${firstKeys[0].id}/image`);
+      const developedPublic = await serve(rollA, `/img/${firstKeys[0].image_key}`);
+      check(ownerView.status === 200 && ownerView.headers.get('content-type') === 'image/png'
+        && ownerView.headers.get('cache-control') === 'no-store'
+        && ownerView.body[0] === 0x89 && ownerView.body[1] === 0x50
+        && otherView.status === 404 && anonView.status === 401 && developedPublic.status === 404,
+      'developed frames are viewable only by the owner through the authenticated no-store endpoint; /img stays closed');
+
+      /* Publish as one 20-slide carousel post. */
+      const publishRes = await rollA.call('POST', '/api/roll/publish');
+      const filmPost = publishRes.data && publishRes.data.post;
+      check(publishRes.status === 201 && !!filmPost && Array.isArray(filmPost.media) && filmPost.media.length === 20
+        && filmPost.media.every((m, idx) => m.image === `/img/${firstKeys[idx].image_key}`)
+        && filmPost.caption === ''
+        && publishRes.data.roll.status === 'published'
+        && publishRes.data.roll.publishedPostId === filmPost.id,
+      'a full roll publishes as one 20-slide carousel post with the frames in roll order');
+      const publicPublished = await serve(rollAnon, `/img/${firstKeys[0].image_key}`);
+      const publicPublishedLast = await serve(rollB, `/img/${firstKeys[19].image_key}`);
+      check(publicPublished.status === 200 && publicPublishedLast.status === 200
+        && publicPublished.body.length > 0 && publicPublished.body[0] === 0x89,
+      'published roll frames become publicly servable through /img');
+      const postDetail = await rollB.call('GET', `/api/posts/${filmPost.id}`);
+      check(postDetail.status === 200 && postDetail.data.post.media.length === 20
+        && postDetail.data.post.media[19].image === `/img/${firstKeys[19].image_key}`,
+      'the published film-strip post reads back with all 20 slides in order');
+      const publishedState = await rollA.call('GET', '/api/roll');
+      check(publishedState.status === 200 && publishedState.data.roll.status === 'published'
+        && publishedState.data.roll.count === 20 && publishedState.data.roll.publishedPostId === filmPost.id,
+      'the owner sees the published roll linked to its post');
+      const publishedDelete = await rollA.call('DELETE', `/api/roll/frames/${firstKeys[0].id}`);
+      const publishedDiscard = await rollA.call('POST', '/api/roll/discard');
+      const publishedAgain = await rollA.call('POST', '/api/roll/publish');
+      check(publishedDelete.status === 409 && publishedDelete.data.code === 'ROLL_PUBLISHED'
+        && publishedDiscard.status === 409 && publishedAgain.status === 409,
+      'a published roll cannot be edited, discarded or published twice');
+      const delFilm = await rollA.call('DELETE', `/api/posts/${filmPost.id}`);
+      check(delFilm.status === 200
+        && firstKeys.every((f) => !windowUploadExists(f.image_key))
+        && (await serve(rollAnon, `/img/${firstKeys[0].image_key}`)).status === 404
+        && (await rollA.call('GET', '/api/roll')).data.roll === null,
+      'deleting the published post frees the frame bytes and closes the published roll');
+
+      /* Owner B opted out of roll pushes: filling a roll sends nothing. */
+      const roll2Id = await fillRoll(rollB, 4, 4);
+      await settlePush();
+      const roll2State = await rollB.call('GET', '/api/roll');
+      check(roll2State.status === 200 && roll2State.data.roll.status === 'developed'
+        && roll2State.data.roll.count === 20 && entriesFor(EP_R2).length === 0,
+      'with the roll switch off, frame 20 develops the roll without sending a push');
+      const roll2Keys = rollKeys(roll2Id);
+      check(roll2Keys.length === 20 && roll2Id !== firstRollId,
+        'after a published roll a fresh roll of 20 can be started');
+
+      /* Remove a frame, storage accounting, discard developed. */
+      const storageWith20 = await rollB.call('GET', '/api/me/storage');
+      const storageCount20 = storageWith20.data.counts.images;
+      const storageSize20 = storageWith20.data.total.size;
+      const victim = roll2Keys[7];
+      const victimSize = windowUploadSize(victim.image_key);
+      const otherDelete = await rollA.call('DELETE', `/api/roll/frames/${victim.id}`);
+      const ownerDelete = await rollB.call('DELETE', `/api/roll/frames/${victim.id}`);
+      const afterDelete = ownerDelete.data && ownerDelete.data.roll;
+      const storageAfter = await rollB.call('GET', '/api/me/storage');
+      check(otherDelete.status === 404
+        && ownerDelete.status === 200 && afterDelete && afterDelete.status === 'developed'
+        && afterDelete.count === 19 && afterDelete.frames.length === 19
+        && !afterDelete.frames.some((f) => f.id === victim.id)
+        && !rollKeys(roll2Id).some((f) => f.id === victim.id)
+        && victimSize > 0 && !windowUploadExists(victim.image_key)
+        && (await rollFrameBytes(rollB, victim.id)).status === 404,
+      'only the owner can remove a developed frame; the row, bytes and review entry are deleted');
+      check(storageCount20 >= 20 && storageAfter.data.counts.images === storageCount20 - 1
+        && storageAfter.data.total.size === storageSize20 - victimSize,
+      'the storage breakdown counts every roll frame and drops one when a frame is removed');
+      const discardRes = await rollB.call('POST', '/api/roll/discard');
+      check(discardRes.status === 200 && discardRes.data.roll === null
+        && rollKeys(roll2Id).length === 0
+        && roll2Keys.filter((f) => f.id !== victim.id).every((f) => !windowUploadExists(f.image_key))
+        && (await rollB.call('GET', '/api/roll')).data.roll === null,
+      'discarding a developed roll removes every remaining frame row and byte');
+
+      /* Owner D has the Posts category off: frame 20 sends nothing. */
+      const rollDId = await fillRoll(rollD, 3, 3);
+      await settlePush();
+      const rollDState = await rollD.call('GET', '/api/roll');
+      const rollDKeys = rollKeys(rollDId);
+      const discardD = await rollD.call('POST', '/api/roll/discard');
+      check(rollDState.status === 200 && rollDState.data.roll.status === 'developed'
+        && entriesFor(EP_R4).length === 0 && discardD.status === 200
+        && rollDKeys.every((f) => !windowUploadExists(f.image_key)),
+      'with the Posts category off, frame 20 develops without a push and the roll can still be discarded');
+
+      /* Collecting discard. */
+      const roll3a = await rollA.call('POST', '/api/roll/frames', rollForm(POSTER_PNG));
+      const roll3Id = roll3a.data.roll.id;
+      const roll3Key = rollKeys(roll3Id)[0].image_key;
+      const discardCollecting = await rollA.call('POST', '/api/roll/discard');
+      check(roll3a.status === 201 && roll3a.data.roll.status === 'collecting' && roll3a.data.roll.count === 1
+        && discardCollecting.status === 200 && roll3Id !== roll2Id
+        && rollKeys(roll3Id).length === 0 && !windowUploadExists(roll3Key)
+        && rollRowFor(wa.id).status === 'discarded'
+        && (await rollA.call('POST', '/api/roll/discard')).status === 409,
+      'an unfinished collecting roll can be discarded with all its bytes, and only once');
+
+      /* Account deletion cascades roll rows and bytes. */
+      const rollCRes = await rollC.call('POST', '/api/roll/frames', rollForm(POSTER_PNG));
+      const rollCId = rollCRes.data && rollCRes.data.roll && rollCRes.data.roll.id;
+      const rollCKey = rollCId ? rollKeys(rollCId)[0].image_key : null;
+      const deleteC = await rollC.call('DELETE', '/api/me', {
+        password: 'correct-horse-battery', username: 'v10winc',
+      });
+      check(deleteC.status === 200 && deleteC.data.deleted === true && rollCId
+        && inspect.prepare('SELECT COUNT(*) AS n FROM roll_frames WHERE user_id = ?').get(wc.id).n === 0
+        && inspect.prepare('SELECT COUNT(*) AS n FROM rolls WHERE user_id = ?').get(wc.id).n === 0
+        && !windowUploadExists(rollCKey)
+        && (await serve(rollAnon, `/img/${rollCKey}`)).status === 404,
+      'deleting an account removes its rolls, roll frames and frame bytes');
+
+      /* Carousel limit raised to 20 in both backends. */
+      const carouselForm = (n) => {
+        const form = new FormData();
+        for (let i = 0; i < n; i += 1) {
+          form.append('images', new Blob([i % 2 ? ALT_POSTER_PNG : POSTER_PNG], { type: 'image/png' }), `c${i}.png`);
+        }
+        form.append('caption', `carousel ${n}`);
+        return form;
+      };
+      const overCarousel = await rollA.call('POST', '/api/posts', carouselForm(21));
+      const elevenCarousel = await rollA.call('POST', '/api/posts', carouselForm(11));
+      check(overCarousel.status === 400 && /up to 20 photos/.test(String(overCarousel.data && overCarousel.data.error))
+        && elevenCarousel.status === 201 && elevenCarousel.data.post.media.length === 11,
+      'regular carousels now accept up to 20 photos and still reject 21');
+      if (elevenCarousel.status === 201) {
+        await rollA.call('DELETE', `/api/posts/${elevenCarousel.data.post.id}`);
+      }
+
+      console.log('ok  roll of 20: private collecting counter, owner-only review, frame removal, 20-slide publish, discard, storage, push opt-out/dead endpoints');
+    }
   }
 
   /* ------------------- Existing profile update intact --------------- */

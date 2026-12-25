@@ -146,6 +146,25 @@ export async function onRequest({ request, env, params }) {
     }
   }
 
+  // Roll of 20 frames stay private until the owner publishes the roll. The
+  // public image route refuses every roll_ key unless its roll is published;
+  // missing roll tables fail closed.
+  if (key.startsWith('roll_')) {
+    try {
+      const published = await env.DB.prepare(
+        `SELECT 1 AS x FROM roll_frames f
+           JOIN rolls r ON r.id = f.roll_id
+           JOIN posts p ON p.id = r.post_id
+          WHERE f.image_key = ? AND r.status = 'published'
+            AND NOT EXISTS (SELECT 1 FROM post_removals pr WHERE pr.post_id = p.id AND pr.restored_at IS NULL)
+          LIMIT 1`,
+      ).bind(key).first();
+      if (!published) return new Response('Not found', { status: 404 });
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
+  }
+
   const row = await env.DB.prepare('SELECT type, size, bytes FROM uploads WHERE key = ?').bind(key).first();
   if (!row) return new Response('Not found', { status: 404 });
 

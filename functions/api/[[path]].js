@@ -68,12 +68,15 @@ import {
 import {
   loadVapid, deliverPush, parsePushPrefs, mergePushPrefs, pushPrefsParams, normalizeLang,
   notificationPushType, messageNotification, commentNotification, friendNotification,
-  testNotification, windowOfDayNotification, PUSH_LANGS,
+  testNotification, windowOfDayNotification, rollDevelopedNotification, PUSH_LANGS,
 } from '../../shared/webpush.js';
 import {
   tehranDayKey, addDays, windowAtForDay, isWindowPhotoLate,
   WINDOW_LATE_AFTER_MS, WINDOW_CAPTION_MAX, WINDOW_MAX_IMAGE_BYTES, WINDOW_PAGE_SIZE, WINDOW_PUSH_BATCH,
 } from '../../shared/window.js';
+import {
+  ROLL_SIZE, ROLL_MAX_FRAME_BYTES, ROLL_STATUS, ROLL_ACTIVE_STATUSES,
+} from '../../shared/roll.js';
 import { stripImageMetadata } from '../../shared/imagestrip.js';
 
 const SESSION_COOKIE = 'pg_session';
@@ -136,6 +139,7 @@ const RESTRICTED_HANDLERS = new Set([
   'votePoll', 'closePoll', 'updateCreatorStation', 'uploadStationMedia', 'deleteStationMedia',
   'uploadStationInit', 'uploadStationPart', 'uploadStationComplete', 'uploadStationCancel',
   'createWindowPhoto', 'deleteWindowPhoto',
+  'createRollFrame', 'deleteRollFrame', 'discardRoll', 'publishRoll',
 ]);
 const SESSION_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
 const DEVICE_TTL = 365 * 24 * 60 * 60 * 1000; // one year
@@ -154,9 +158,10 @@ const AUDIO_PART_BYTES = 1_500_000;
 // server after the client has optionally compressed it.
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 const ATTACHMENT_KINDS = new Set(['image', 'video', 'audio', 'voice', 'videoNote', 'file']);
-// A carousel is one post; keep the slide count small enough for free-plan
-// request limits while still feeling generous.
-const MAX_CAROUSEL_IMAGES = 10;
+// A carousel is one post; 20 lets a published Roll of 20 become one film-strip
+// post. The slides are inserted in a single D1 batch to stay well inside the
+// free-plan subrequest limit.
+const MAX_CAROUSEL_IMAGES = 20;
 const MAX_PRONOUN_LENGTH = 24;
 const MAX_PROFILE_LINK_LENGTH = 300;
 const MAX_NOTE_LENGTH = 280;
@@ -2037,6 +2042,17 @@ async function storageBreakdown(_request, env, { user }) {
   } catch {
     // Pre-migration database: no Window of the Day tables yet.
   }
+  try {
+    // Every stored roll frame counts toward the account's storage, whether it
+    // is still collecting, under review, or published. Keys reused by the
+    // published post's media rows are deduplicated by `seen` above.
+    const rollRows = await env.DB.prepare(
+      'SELECT image_key FROM roll_frames WHERE user_id = ?',
+    ).bind(user.id).all();
+    for (const row of rollRows.results || []) note(row.image_key, 'images');
+  } catch {
+    // Pre-migration database: no Roll of 20 tables yet.
+  }
   const live = new Map();
   const keyList = entries.map((entry) => entry.key).filter((key) => MEDIA_KEY_RE.test(key));
   for (let i = 0; i < keyList.length; i += 50) {
@@ -2374,6 +2390,339 @@ async function deleteWindowPhoto(_request, env, { user, params }) {
     .bind(Date.now(), id).run();
   await removeUpload(env, row.image_key);
   return json(200, { ok: true, window: await windowStateFor(env, user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Roll of 20                                                          */
+/* ------------------------------------------------------------------ */
+
+/** D1 can hand a BLOB back as an ArrayBuffer, a typed array, or a number array. */
+function bytesFromD1(value) {
+  if (value == null) return null;
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  return null;
+}
+
+/** The single collecting/developed roll for an account, if any. */
+async function rollActiveFor(env, userId) {
+  return (await env.DB.prepare(
+    'SELECT * FROM rolls WHERE user_id = ? AND status IN (?, ?) ORDER BY id DESC LIMIT 1',
+  ).bind(userId, ...ROLL_ACTIVE_STATUSES).first()) || null;
+}
+
+async function rollFramesFor(env, rollId) {
+  const result = await env.DB.prepare(
+    'SELECT * FROM roll_frames WHERE roll_id = ? ORDER BY position ASC, id ASC',
+  ).bind(rollId).all();
+  return result.results || [];
+}
+
+function rollFrameView(row) {
+  const id = Number(row.id);
+  return {
+    id,
+    position: Number(row.position),
+    url: `/api/roll/frames/${id}/image`,
+    width: row.width || null,
+    height: row.height || null,
+  };
+}
+
+/** The owner-only view of their latest roll. While collecting it carries ONLY
+ *  the frame counter: no ids, keys, URLs or thumbnails ever leave the server
+ *  before the roll is full. Once developed the owner sees every frame through
+ *  the authenticated frame endpoint. A published roll is only reported while
+ *  its film-strip post is still live. */
+async function rollStateFor(env, userId) {
+  const latest = (await env.DB.prepare(
+    'SELECT * FROM rolls WHERE user_id = ? ORDER BY id DESC LIMIT 1',
+  ).bind(userId).first()) || null;
+  if (!latest) return { roll: null };
+  if (latest.status === ROLL_STATUS.collecting) {
+    const row = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM roll_frames WHERE roll_id = ?',
+    ).bind(latest.id).first();
+    return {
+      roll: { id: Number(latest.id), status: ROLL_STATUS.collecting, count: Number(row && row.n) || 0, size: ROLL_SIZE },
+    };
+  }
+  if (latest.status === ROLL_STATUS.developed) {
+    const frames = await rollFramesFor(env, latest.id);
+    return {
+      roll: {
+        id: Number(latest.id),
+        status: ROLL_STATUS.developed,
+        count: frames.length,
+        size: ROLL_SIZE,
+        developedAt: latest.developed_at,
+        frames: frames.map(rollFrameView),
+      },
+    };
+  }
+  if (latest.status === ROLL_STATUS.published && latest.post_id) {
+    let live = false;
+    try {
+      const post = await env.DB.prepare('SELECT id, user_id FROM posts WHERE id = ?').bind(latest.post_id).first();
+      live = !!post && Number(post.user_id) === Number(userId) && !(await postIsRemoved(env, post.id));
+    } catch {
+      live = false;
+    }
+    if (!live) return { roll: null };
+    const frames = await rollFramesFor(env, latest.id);
+    return {
+      roll: {
+        id: Number(latest.id),
+        status: ROLL_STATUS.published,
+        count: frames.length,
+        size: ROLL_SIZE,
+        publishedAt: latest.published_at,
+        publishedPostId: Number(latest.post_id),
+      },
+    };
+  }
+  return { roll: null };
+}
+
+async function getRoll(_request, env, { user }) {
+  try {
+    return json(200, await rollStateFor(env, user.id));
+  } catch (error) {
+    // A database that has not received migration 20270103 yet simply has no roll.
+    if (/no such table/i.test(String(error && error.message))) return json(200, { roll: null });
+    throw error;
+  }
+}
+
+const parseRollDim = (value) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.min(20000, Math.round(n)) : null;
+};
+
+/** Strip EXIF/GPS/text metadata, then store one frame as a single uploads row. */
+async function saveRollUpload(env, bytes) {
+  const stripped = stripImageMetadata(bytes);
+  const ext = detectImage(stripped);
+  if (!ext) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  if (stripped.byteLength > ROLL_MAX_FRAME_BYTES) {
+    throw new HttpError(413, 'That photo is too large. Please choose one under 1.8 MB.');
+  }
+  const key = `roll_${randomToken(8)}.${ext}`;
+  await env.DB.prepare(
+    'INSERT INTO uploads (key, type, size, created_at, bytes) VALUES (?, ?, ?, ?, ?)',
+  ).bind(key, MIME_BY_EXT[ext], stripped.byteLength, Date.now(), stripped).run();
+  return key;
+}
+
+async function createRollFrame(request, env, { user, url, context }) {
+  const contentType = request.headers.get('content-type') || '';
+  if (!contentType.includes('multipart/form-data')) {
+    throw new HttpError(400, 'Choose a photo to add to your roll.');
+  }
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new HttpError(400, 'Choose a photo to add to your roll.');
+  }
+  const candidates = [];
+  for (const name of ['image', 'photo']) {
+    const value = form.get(name);
+    if (value && typeof value !== 'string' && value.size > 0) candidates.push(value);
+  }
+  for (const value of form.values()) {
+    if (value && typeof value !== 'string' && value.size > 0 && !candidates.includes(value)) {
+      candidates.push(value);
+    }
+  }
+  const file = candidates[0] || null;
+  if (!file) throw new HttpError(400, 'Choose a photo to add to your roll.');
+  if (file.size > ROLL_MAX_FRAME_BYTES) {
+    throw new HttpError(413, 'That photo is too large. Please choose one under 1.8 MB.');
+  }
+  const buffer = new Uint8Array(await file.arrayBuffer());
+  if (!detectImage(buffer)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  const width = parseRollDim(form.get('width'));
+  const height = parseRollDim(form.get('height'));
+  const stamp = Date.now();
+  let roll = await rollActiveFor(env, user.id);
+  if (roll && roll.status !== ROLL_STATUS.collecting) {
+    throw new HttpError(409, 'Your roll is full. Publish or discard it before starting a new one.', 'ROLL_FULL');
+  }
+  if (!roll) {
+    try {
+      const created = await env.DB.prepare(
+        'INSERT INTO rolls (user_id, status, created_at, updated_at) VALUES (?, ?, ?, ?)',
+      ).bind(user.id, ROLL_STATUS.collecting, stamp, stamp).run();
+      roll = await env.DB.prepare('SELECT * FROM rolls WHERE id = ?').bind(Number(created.meta.last_row_id)).first();
+    } catch (error) {
+      // The partial unique index lost a race: use the roll that won.
+      roll = await rollActiveFor(env, user.id);
+      if (!roll) throw error;
+      if (roll.status !== ROLL_STATUS.collecting) {
+        throw new HttpError(409, 'Your roll is full. Publish or discard it before starting a new one.', 'ROLL_FULL');
+      }
+    }
+  }
+  const existing = await rollFramesFor(env, roll.id);
+  if (existing.length >= ROLL_SIZE) {
+    throw new HttpError(409, 'Your roll is full. Publish or discard it before starting a new one.', 'ROLL_FULL');
+  }
+  const key = await saveRollUpload(env, buffer);
+  let frameId;
+  try {
+    const inserted = await env.DB.prepare(
+      `INSERT INTO roll_frames (roll_id, user_id, position, image_key, width, height, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(roll.id, user.id, existing.length, key, width, height, stamp).run();
+    frameId = Number(inserted.meta.last_row_id);
+    await env.DB.prepare('UPDATE rolls SET updated_at = ? WHERE id = ?').bind(stamp, roll.id).run();
+  } catch (error) {
+    await removeUpload(env, key);
+    throw error;
+  }
+  if (existing.length + 1 >= ROLL_SIZE && frameId) {
+    const developed = await env.DB.prepare(
+      'UPDATE rolls SET status = ?, developed_at = ?, updated_at = ? WHERE id = ? AND status = ?',
+    ).bind(ROLL_STATUS.developed, stamp, stamp, roll.id, ROLL_STATUS.collecting).run();
+    if (Number(developed.meta && developed.meta.changes)) {
+      const origin = url.origin;
+      const delivery = deliverTypedPush(env, user.id, 'rollDeveloped', ({ lang, origin: base }) => rollDevelopedNotification({
+        rollId: roll.id,
+        origin: base || origin,
+        navigate: `${base || origin}/#/roll`,
+        lang,
+      }), { notifType: 'roll_developed', origin }).catch(() => {});
+      if (context && typeof context.waitUntil === 'function') context.waitUntil(delivery);
+      else await delivery;
+    }
+  }
+  return json(201, await rollStateFor(env, user.id));
+}
+
+/** Owner-only review endpoint for a developed/published frame. Frame bytes are
+ *  never reachable before the roll is full: collecting rolls, other accounts
+ *  and signed-out callers all get the same 404. */
+async function rollFrameImage(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = id ? await env.DB.prepare(
+    `SELECT f.*, r.status AS roll_status, r.user_id AS roll_user_id
+       FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.id = ?`,
+  ).bind(id).first() : null;
+  const allowed = row
+    && Number(row.roll_user_id) === Number(user.id)
+    && (row.roll_status === ROLL_STATUS.developed || row.roll_status === ROLL_STATUS.published);
+  if (!allowed) throw new HttpError(404, 'That frame is not ready to view.', 'ROLL_NOT_READY');
+  const upload = await env.DB.prepare('SELECT bytes FROM uploads WHERE key = ?').bind(row.image_key).first();
+  const bytes = upload ? bytesFromD1(upload.bytes) : null;
+  if (!bytes || !bytes.byteLength) throw new HttpError(404, 'That frame is not ready to view.', 'ROLL_NOT_READY');
+  const ext = String(row.image_key).split('.').pop().toLowerCase();
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      'content-type': MIME_BY_EXT[ext] || 'application/octet-stream',
+      'content-length': String(bytes.byteLength),
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
+async function deleteRollFrame(_request, env, { user, params }) {
+  const id = toStringId(params.id);
+  const row = id ? await env.DB.prepare(
+    `SELECT f.*, r.status AS roll_status, r.user_id AS roll_user_id
+       FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.id = ?`,
+  ).bind(id).first() : null;
+  if (!row || Number(row.roll_user_id) !== Number(user.id)) {
+    throw new HttpError(404, 'That frame is not in your roll.', 'ROLL_FRAME_MISSING');
+  }
+  if (row.roll_status === ROLL_STATUS.collecting) {
+    throw new HttpError(409, 'Your roll is still filling up.', 'ROLL_NOT_DEVELOPED');
+  }
+  if (row.roll_status === ROLL_STATUS.published) {
+    throw new HttpError(409, 'A published roll cannot be changed.', 'ROLL_PUBLISHED');
+  }
+  if (row.roll_status !== ROLL_STATUS.developed) {
+    throw new HttpError(404, 'That frame is not in your roll.', 'ROLL_FRAME_MISSING');
+  }
+  const countRow = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM roll_frames WHERE roll_id = ?',
+  ).bind(row.roll_id).first();
+  if ((Number(countRow && countRow.n) || 0) <= 1) {
+    throw new HttpError(409, 'Your roll needs at least one frame.', 'ROLL_EMPTY');
+  }
+  await env.DB.prepare('DELETE FROM roll_frames WHERE id = ? AND roll_id = ?').bind(row.id, row.roll_id).run();
+  await env.DB.prepare('UPDATE rolls SET updated_at = ? WHERE id = ?').bind(Date.now(), row.roll_id).run();
+  await removeUpload(env, row.image_key);
+  return json(200, await rollStateFor(env, user.id));
+}
+
+async function discardRoll(_request, env, { user }) {
+  const active = await rollActiveFor(env, user.id);
+  if (!active) throw new HttpError(409, 'There is no active roll.', 'ROLL_NONE');
+  const frames = await rollFramesFor(env, active.id);
+  await env.DB.prepare('DELETE FROM roll_frames WHERE roll_id = ?').bind(active.id).run();
+  await env.DB.prepare(
+    'UPDATE rolls SET status = ?, updated_at = ? WHERE id = ? AND status IN (?, ?)',
+  ).bind(ROLL_STATUS.discarded, Date.now(), active.id, ...ROLL_ACTIVE_STATUSES).run();
+  for (const frame of frames) await removeUpload(env, frame.image_key);
+  return json(200, { ok: true, roll: null });
+}
+
+async function publishRoll(_request, env, { user }) {
+  const active = await rollActiveFor(env, user.id);
+  if (!active) throw new HttpError(409, 'There is no active roll.', 'ROLL_NONE');
+  if (active.status !== ROLL_STATUS.developed) {
+    throw new HttpError(409, 'Your roll is still filling up.', 'ROLL_NOT_DEVELOPED');
+  }
+  const frames = await rollFramesFor(env, active.id);
+  if (!frames.length) throw new HttpError(409, 'Your roll needs at least one frame.', 'ROLL_EMPTY');
+  if (frames.length > MAX_CAROUSEL_IMAGES) {
+    throw new HttpError(409, 'Your roll is too long to publish.');
+  }
+  const createdAt = Date.now();
+  const cover = frames[0];
+  let postId;
+  try {
+    const result = await env.DB.prepare(
+      'INSERT INTO posts (user_id, image, width, height, image_crop, caption, article_title, article_body, comments_enabled, preview_disabled, weather, edit_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, ?)',
+    ).bind(user.id, cover.image_key, cover.width || null, cover.height || null, '', '', '', '', 0, '', createdAt).run();
+    postId = Number(result.meta.last_row_id);
+    const claimed = await env.DB.prepare(
+      'UPDATE rolls SET status = ?, published_at = ?, post_id = ?, updated_at = ? WHERE id = ? AND status = ?',
+    ).bind(ROLL_STATUS.published, createdAt, postId, createdAt, active.id, ROLL_STATUS.developed).run();
+    if (!Number(claimed.meta && claimed.meta.changes)) {
+      throw new HttpError(409, 'Your roll is still filling up.', 'ROLL_NOT_DEVELOPED');
+    }
+    await env.DB.batch(frames.map((frame, position) => env.DB.prepare(
+      'INSERT INTO post_media (post_id, image, width, height, crop, position, fingerprint, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).bind(
+      postId,
+      frame.image_key,
+      frame.width || null,
+      frame.height || null,
+      '',
+      position,
+      '',
+      createdAt,
+    )));
+  } catch (error) {
+    if (postId) {
+      try {
+        await env.DB.prepare(
+          'UPDATE rolls SET status = ?, published_at = NULL, post_id = NULL, updated_at = ? WHERE id = ? AND post_id = ? AND status = ?',
+        ).bind(ROLL_STATUS.developed, Date.now(), active.id, postId, ROLL_STATUS.published).run();
+      } catch { /* ignore */ }
+      try { await env.DB.prepare('DELETE FROM post_media WHERE post_id = ?').bind(postId).run(); } catch { /* ignore */ }
+      try { await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId).run(); } catch { /* ignore */ }
+    }
+    throw error;
+  }
+  const row = await env.DB.prepare(`${POST_SELECT} WHERE p.id = ?`).bind(user.id, user.id, postId).first();
+  return json(201, { post: postView(row), ...(await rollStateFor(env, user.id)) });
 }
 
 /**
@@ -4184,6 +4533,12 @@ async function collectUserUploadKeys(env, userId) {
     for (const row of windowRows.results || []) add(row.image_key);
   } catch {
     // Window tables may not exist until the additive migration runs.
+  }
+  try {
+    const rollRows = await env.DB.prepare('SELECT image_key FROM roll_frames WHERE user_id = ?').bind(userId).all();
+    for (const row of rollRows.results || []) add(row.image_key);
+  } catch {
+    // Roll tables may not exist until the additive migration runs.
   }
   return [...keys];
 }
@@ -8920,6 +9275,9 @@ async function uploadReferenced(env, key) {
     ['SELECT 1 AS x FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 AS x FROM window_photos WHERE image_key = ? AND deleted_at IS NULL LIMIT 1', [key]],
+    // A published roll's frames are owned by the post that reused their keys;
+    // once that post is deleted the bytes must be allowed to go too.
+    ['SELECT 1 AS x FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.image_key = ? AND r.status <> \'published\' LIMIT 1', [key]],
   ];
   for (const [sql, args] of queries) {
     try {
@@ -10450,6 +10808,12 @@ const routes = [
   ['POST', /^\/api\/window\/photos$/, true, createWindowPhoto],
   ['GET', /^\/api\/window\/photos\/(\d+)$/, true, getWindowPhoto],
   ['DELETE', /^\/api\/window\/photos\/(\d+)$/, true, deleteWindowPhoto],
+  ['GET', /^\/api\/roll$/, true, getRoll],
+  ['POST', /^\/api\/roll\/frames$/, true, createRollFrame],
+  ['GET', /^\/api\/roll\/frames\/(\d+)\/image$/, true, rollFrameImage],
+  ['DELETE', /^\/api\/roll\/frames\/(\d+)$/, true, deleteRollFrame],
+  ['POST', /^\/api\/roll\/discard$/, true, discardRoll],
+  ['POST', /^\/api\/roll\/publish$/, true, publishRoll],
   ['GET', /^\/api\/push\/key$/, true, pushKey],
   ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
   ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
@@ -10577,6 +10941,8 @@ const PARAM_KEYS = {
   archiveAnnouncement: ['id'],
   getWindowPhoto: ['id'],
   deleteWindowPhoto: ['id'],
+  rollFrameImage: ['id'],
+  deleteRollFrame: ['id'],
 };
 
 async function route(request, env, context) {
