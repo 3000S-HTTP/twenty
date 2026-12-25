@@ -188,6 +188,17 @@ const errorKeys = {
   'This upload has expired. Please start the upload again.': 'err.stationUploadExpired',
   'The upload timed out. Please try again.': 'err.uploadTimeout',
   'That image is too large.': 'err.tooLarge',
+  // Window of the Day
+  'The window is not open right now.': 'window.errClosed',
+  'You already shared your window today.': 'window.errAlready',
+  'That window photo is gone.': 'window.errGone',
+  'That is not your window photo.': 'window.errNotYours',
+  'That photo is too large. Please choose one under 1.8 MB.': 'window.errTooLarge',
+  'Choose a photo from your window.': 'window.errChoose',
+  'That window photo is already removed.': 'window.errRemoved',
+  'Could not read that image.': 'window.errRead',
+  'Please choose an image file.': 'window.errChoose',
+  'That photo could not be prepared. Please choose another one.': 'window.errRead',
 };
 
 const errorCodeKeys = {
@@ -204,6 +215,8 @@ const errorCodeKeys = {
   AUDIO_TOO_LARGE: 'err.stationAudioTooLarge',
   UNSUPPORTED_VIDEO: 'err.videoInvalid',
   VIDEO_TOO_LARGE: 'err.stationVideoTooLarge',
+  WINDOW_CLOSED: 'window.errClosed',
+  WINDOW_ALREADY_SHARED: 'window.errAlready',
 };
 
 /** Translate a known server error, falling back to the original message. */

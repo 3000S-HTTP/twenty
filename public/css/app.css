@@ -7921,3 +7921,270 @@ a.quote-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px
 html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after {
   animation-play-state: paused !important;
 }
+
+/* ================================================================== */
+/* Window of the Day                                                   */
+/* A pixel-art building whose windows light up as photos arrive.       */
+/* Everything below is driven by the theme tokens so it reads right    */
+/* in every palette, in RTL and on a phone first.                      */
+/* ================================================================== */
+
+.wotd-page {
+  display: flex; flex-direction: column; gap: var(--space-3);
+  padding-bottom: 2rem;
+  --wotd-warm: var(--glow, #ffcd75);
+  --wotd-warm-deep: var(--yellow, #ffcd75);
+  --wotd-warm-ink: #2a1c06;
+  --wotd-roof-bg: var(--line);
+  --wotd-roof-ink: var(--card);
+  --wotd-brick-a: var(--bg-2);
+  --wotd-brick-b: color-mix(in srgb, var(--bg-2) 78%, var(--card));
+  --wotd-frame-a: var(--card-2);
+  --wotd-frame-b: color-mix(in srgb, var(--card-2) 72%, var(--line));
+}
+.wotd-header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; margin-bottom: 0; }
+.wotd-header .page-title { margin: 0; }
+.wotd-header .btn { flex: none; }
+
+/* ---- status card --------------------------------------------------- */
+
+.wotd-hero { padding: 1rem; display: flex; flex-direction: column; gap: .65rem; min-width: 0; }
+.wotd-hero-top { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.wotd-day {
+  display: inline-flex; align-items: center; gap: .35rem; min-width: 0;
+  font-family: var(--font-pixel); font-size: .84rem; line-height: 1.35; color: var(--muted);
+}
+.wotd-day .pixel-icon { color: var(--accent); }
+.wotd-chip {
+  display: inline-flex; align-items: center; flex: none;
+  padding: .2rem .5rem; border: 2px solid var(--line);
+  font-family: var(--font-pixel); font-size: .7rem; font-weight: 600;
+  letter-spacing: var(--track); line-height: 1.25;
+  background: var(--card-2); color: var(--muted);
+}
+.wotd-chip.is-open { background: var(--accent); color: var(--accent-ink); }
+.wotd-chip.is-late { background: var(--yellow); color: var(--wotd-warm-ink); }
+.wotd-headline { font-family: var(--font-pixel); font-size: 1.2rem; line-height: 1.4; font-weight: 700; margin: 0; }
+.wotd-sub { margin: 0; font-size: .86rem; line-height: 1.5; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wotd-note { margin: 0; font-size: .88rem; line-height: 1.6; color: var(--muted); }
+.wotd-late-hint { display: flex; align-items: flex-start; gap: .4rem; margin: 0; font-size: .8rem; line-height: 1.5; color: var(--muted); }
+.wotd-late-hint .pixel-icon { color: var(--yellow); margin-top: .12rem; }
+
+/* ---- capture / compose --------------------------------------------- */
+
+.wotd-compose { display: grid; gap: .75rem; min-width: 0; }
+.wotd-capture-hint { margin: 0; font-size: .88rem; line-height: 1.55; color: var(--muted); }
+.wotd-capture-actions, .wotd-compose-actions { gap: .5rem; }
+.wotd-compose-fields { display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+.wotd-caption-field { margin-bottom: 0; }
+.wotd-caption { width: 100%; min-width: 0; }
+.wotd-privacy { display: flex; align-items: flex-start; gap: .35rem; margin: 0; font-size: .78rem; line-height: 1.5; color: var(--muted); }
+.wotd-privacy .pixel-icon { color: var(--accent); margin-top: .1rem; }
+.wotd-preview {
+  border: var(--bw) solid var(--line); background: var(--card-2);
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  overflow: hidden; display: grid; place-items: center; min-width: 0;
+}
+.wotd-preview img { display: block; width: 100%; max-height: 300px; object-fit: contain; }
+.wotd-compose .form-error { margin: 0; }
+
+/* ---- my photo card -------------------------------------------------- */
+
+.wotd-mine { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; min-width: 0; }
+.wotd-mine-thumb {
+  flex: none; width: 68px; height: 82px; overflow: hidden;
+  border: 2px solid var(--line); background: var(--card-2);
+}
+.wotd-mine-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.wotd-mine-info { flex: 1 1 10rem; min-width: 0; display: flex; flex-direction: column; gap: .25rem; }
+.wotd-mine-title { display: flex; align-items: center; gap: .35rem; font-family: var(--font-pixel); font-size: .88rem; font-weight: 600; line-height: 1.4; }
+.wotd-mine-title .pixel-icon { color: var(--accent); }
+.wotd-mine-caption { margin: 0; font-family: var(--font-content); font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }
+.wotd-mine-info .hint { margin: 0; font-size: .8rem; line-height: 1.5; color: var(--muted); }
+.wotd-delete { flex: none; margin-inline-start: auto; color: var(--danger); }
+.wotd-delete:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+.wotd-badge {
+  display: inline-flex; align-items: center; gap: .22rem; flex: none;
+  padding: .1rem .38rem; border: 2px solid var(--line);
+  font-family: var(--font-pixel); font-size: .66rem; font-weight: 600;
+  letter-spacing: var(--track); line-height: 1.3;
+  background: var(--card-2); color: var(--ink);
+}
+.wotd-badge .pixel-icon { width: 1em; height: 1em; }
+.wotd-badge-late { background: var(--yellow); color: var(--wotd-warm-ink); }
+
+/* ---- the building --------------------------------------------------- */
+
+.wotd-stage { display: flex; flex-direction: column; align-items: center; gap: .7rem; min-width: 0; }
+.wotd-building {
+  width: 100%; max-width: 620px; min-width: 0;
+  border: var(--bw) solid var(--line); background: var(--wotd-brick-a);
+  box-shadow: calc(5px * var(--shadow-dir)) 5px 0 0 var(--shadow);
+  overflow: hidden;
+}
+
+/* Roof: a dark parapet strip with the building sign and a tiny lamp. */
+.wotd-roof {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  padding: .5rem .7rem; min-height: 2.3rem;
+  background: var(--wotd-roof-bg); color: var(--wotd-roof-ink);
+  border-bottom: var(--bw) solid var(--line);
+  background-image: repeating-linear-gradient(90deg, transparent 0 14px, color-mix(in srgb, var(--wotd-roof-ink) 14%, transparent) 14px 16px);
+}
+.wotd-roof-sign {
+  font-family: var(--font-display); font-size: .9rem; letter-spacing: .06em; line-height: 1;
+  direction: ltr; unicode-bidi: isolate;
+}
+.wotd-roof-light {
+  flex: none; width: 10px; height: 10px; background: var(--card-2);
+  border: 2px solid var(--wotd-roof-bg);
+  box-shadow: 0 0 0 2px var(--wotd-roof-ink);
+}
+.wotd-building.is-night .wotd-roof-light {
+  background: var(--wotd-warm);
+  box-shadow: 0 0 0 2px var(--wotd-roof-ink), 0 0 10px 2px var(--wotd-warm);
+}
+
+/* Facade: brickwork behind a grid of window panes. */
+.wotd-facade {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .38rem; padding: .5rem;
+  background: var(--wotd-brick-a);
+  background-image:
+    linear-gradient(90deg, transparent 0 46%, var(--wotd-brick-b) 46% 54%, transparent 54%),
+    linear-gradient(180deg, transparent 0 44%, var(--wotd-brick-b) 44% 56%, transparent 56%);
+  background-size: 28px 16px;
+}
+
+.wotd-window {
+  position: relative; display: block; width: 100%; min-width: 0;
+  aspect-ratio: 4 / 5; padding: 0; overflow: hidden;
+  border: 2px solid var(--line); background: var(--wotd-frame-a);
+  color: var(--ink); font: inherit;
+}
+/* Unlit windows: dark recessed panes with a faint glass sheen. */
+.wotd-window.is-dark {
+  background: linear-gradient(135deg, var(--wotd-frame-b) 0 46%, var(--wotd-frame-a) 46% 100%);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--line) 16%, transparent);
+}
+/* Lit windows: a real photo behind glass, rimmed in warm light. */
+.wotd-window.is-lit {
+  cursor: pointer;
+  border-color: var(--line);
+  background: var(--wotd-warm-deep);
+  box-shadow:
+    0 0 0 2px var(--wotd-warm),
+    0 0 10px 1px color-mix(in srgb, var(--wotd-warm) 55%, transparent);
+  transition: transform .12s steps(2, end), box-shadow .12s steps(2, end);
+}
+.wotd-window.is-lit:hover { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--wotd-warm), 0 0 16px 3px color-mix(in srgb, var(--wotd-warm) 70%, transparent); }
+.wotd-window.is-lit:active { transform: translateY(0); }
+.wotd-window.is-lit:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; z-index: 1; }
+.wotd-window.is-lit img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.wotd-window-shine {
+  position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(115deg, color-mix(in srgb, #ffffff 34%, transparent) 0 18%, transparent 18% 42%, color-mix(in srgb, #ffffff 14%, transparent) 42% 48%, transparent 48%);
+}
+.wotd-window.is-late::after {
+  content: ''; position: absolute; top: 3px; inset-inline-end: 3px; width: 8px; height: 8px;
+  background: var(--yellow); border: 2px solid var(--line);
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--wotd-warm) 70%, transparent);
+}
+.wotd-window.is-new { animation: wotd-pop .55s steps(3, end) 2; }
+@keyframes wotd-pop {
+  0%, 100% { transform: none; }
+  50% { transform: scale(1.06); }
+}
+
+/* Night: the brickwork cools and darkens while lit windows glow warmer. */
+.wotd-building.is-night {
+  --wotd-brick-a: color-mix(in srgb, var(--bg-2) 42%, #0b1026);
+  --wotd-brick-b: color-mix(in srgb, var(--bg-2) 24%, #0b1026);
+  --wotd-frame-a: color-mix(in srgb, var(--card-2) 30%, #0b1026);
+  --wotd-frame-b: color-mix(in srgb, var(--card-2) 18%, #0b1026);
+  --wotd-roof-bg: color-mix(in srgb, var(--line) 45%, #070b1c);
+  --wotd-roof-ink: color-mix(in srgb, var(--card) 70%, #ffe6b0);
+}
+.wotd-building.is-night .wotd-window.is-lit {
+  box-shadow:
+    0 0 0 2px var(--wotd-warm),
+    0 0 16px 3px color-mix(in srgb, var(--wotd-warm) 80%, transparent);
+}
+.wotd-building.is-night .wotd-window.is-lit img { filter: brightness(1.04) saturate(1.05); }
+
+/* Base strip and the little door under the windows. */
+.wotd-base {
+  position: relative; height: 30px;
+  border-top: var(--bw) solid var(--line);
+  background: var(--wotd-brick-b);
+}
+.wotd-door {
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+  width: 30px; height: 22px;
+  background: var(--accent); border: 2px solid var(--line); border-bottom: 0;
+}
+.wotd-building.is-night .wotd-door { background: var(--wotd-warm-deep); box-shadow: 0 0 10px 1px color-mix(in srgb, var(--wotd-warm) 65%, transparent); }
+
+.wotd-count, .wotd-empty-hint {
+  margin: 0; text-align: center; font-size: .82rem; line-height: 1.5; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.wotd-empty-hint { max-width: 34ch; }
+.wotd-footer { display: flex; justify-content: center; min-height: 0; }
+.wotd-more { width: 100%; max-width: 320px; }
+
+/* Theme finishing touches. */
+[data-theme='iron'] .wotd-hero,
+[data-theme='iron'] .wotd-preview,
+[data-theme='iron'] .wotd-building { border-width: 2px; }
+[data-theme='iron'] .wotd-window { border-width: 2px; }
+[data-theme='persian'] .wotd-building { border-color: var(--carpet-deep); }
+[data-theme='persian'] .wotd-roof { background: var(--carpet-deep); color: var(--parch); border-bottom-color: var(--carpet-deep); }
+[data-theme='persian'] .wotd-door { background: var(--turq); border-color: var(--carpet-deep); }
+[data-theme='bluecut'] .wotd-building { box-shadow: calc(5px * var(--shadow-dir)) 5px 0 0 var(--shadow); }
+[data-theme='bluecut'] .wotd-count,
+[data-theme='bluecut'] .wotd-empty-hint { color: var(--field-muted); }
+
+/* ---- photo modal ---------------------------------------------------- */
+
+.wotd-modal { width: min(600px, 100%); display: flex; flex-direction: column; gap: .65rem; }
+.wotd-modal-head { display: flex; align-items: center; gap: .55rem; min-width: 0; }
+.wotd-modal-who { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+.wotd-modal-name { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; min-width: 0; font-family: var(--font-pixel); font-weight: 600; line-height: 1.35; }
+.wotd-author-link { color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.wotd-author-link:hover { text-decoration: underline; }
+.wotd-modal-meta { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; font-size: .76rem; line-height: 1.4; color: var(--muted); }
+.wotd-modal-photo {
+  border: var(--bw) solid var(--line); background: var(--card-2);
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+  display: grid; place-items: center; overflow: hidden; min-width: 0;
+}
+.wotd-modal-photo img { display: block; width: 100%; max-height: 60vh; object-fit: contain; }
+.wotd-modal-caption { margin: 0; font-family: var(--font-content); font-size: 1rem; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
+.wotd-modal-late { margin: 0; font-size: .78rem; line-height: 1.5; color: var(--muted); }
+.wotd-modal-actions { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; padding-top: .55rem; border-top: 2px dashed var(--line); }
+.wotd-modal-actions .btn { flex: none; }
+
+/* ---- responsive / accessibility ------------------------------------ */
+
+/* Six destinations now share the bottom bar, so keep each caption on one line
+   and let a long translation ellipsize instead of widening its tab. */
+.mobile-nav .nav-item > span:not(.badge) {
+  display: block; max-width: 100%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+@media (min-width: 560px) {
+  .wotd-facade { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .45rem; padding: .65rem; }
+}
+@media (max-width: 380px) {
+  .wotd-hero { padding: .8rem; }
+  .wotd-facade { gap: .3rem; padding: .38rem; }
+  .wotd-capture-actions .btn, .wotd-compose-actions .btn { flex: 1 1 auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wotd-window.is-new { animation: none; }
+  .wotd-window.is-lit { transition: none; }
+  .wotd-window.is-lit:hover { transform: none; }
+}

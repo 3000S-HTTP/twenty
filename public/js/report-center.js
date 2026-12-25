@@ -44,7 +44,7 @@ function head(titleKey, iconName = 'flag') {
 
 /**
  * Open the report dialog for a target. Resolves once the dialog is dismissed.
- * @param {{targetType: 'post'|'comment'|'message'|'user', targetId: number|string, label?: string}} target
+ * @param {{targetType: 'post'|'comment'|'message'|'user'|'window', targetId: number|string, label?: string}} target
  */
 export function openReportDialog({ targetType, targetId, label = '' } = {}) {
   openModal((box, close) => {
@@ -122,7 +122,7 @@ function statusChip(status) {
 
 function reportRow(report) {
   const row = el('li', { class: 'report-row' },
-    el('span', { class: 'report-ico' }, icon(report.targetType === 'user' ? 'user' : report.targetType === 'message' ? 'chat' : report.targetType === 'comment' ? 'reply' : 'image', 'sm')),
+    el('span', { class: 'report-ico' }, icon(report.targetType === 'user' ? 'user' : report.targetType === 'message' ? 'chat' : report.targetType === 'comment' ? 'reply' : report.targetType === 'window' ? 'window' : 'image', 'sm')),
     el('span', { class: 'report-copy' },
       el('span', { class: 'report-kind' },
         el('span', { class: 'report-badge', text: t(`report.target.${report.targetType}`) }),
@@ -206,8 +206,10 @@ export function openModerationDialog(report, onChange) {
     const actionSelect = el('select', { id: actionId, name: 'action' });
     const actionOrder = ['under_review', 'warn', 'remove_post', 'restrict', 'suspend', 'delete_account', 'dismiss'];
     for (const action of actionOrder) {
-      if (action === 'remove_post' && report.targetType !== 'post') continue;
-      const option = el('option', { value: action, text: t(MODERATION_ACTION_KEYS[action]) });
+      if (action === 'remove_post' && report.targetType !== 'post' && report.targetType !== 'window') continue;
+      const labelKey = action === 'remove_post' && report.targetType === 'window'
+        ? 'moderation.action.remove_window' : MODERATION_ACTION_KEYS[action];
+      const option = el('option', { value: action, text: t(labelKey) });
       if (OWNER_ACTIONS.includes(action) && ownerIsCreator) option.disabled = true;
       actionSelect.appendChild(option);
     }
@@ -368,7 +370,7 @@ function queueRow(report, onChange) {
           el('summary', { text: t('reports.history') }),
           el('ul', { class: 'report-history-list' },
             ...report.actions.map((action) => el('li', null,
-              el('strong', { text: actionLabel(action.action) }),
+              el('strong', { text: actionLabel(action.action, report.targetType) }),
               action.note ? el('span', { class: 'hint', text: ` — ${action.note}` }) : null,
               el('span', { class: 'hint', text: ` · ${timeAgo(action.createdAt)}` }),
             )),

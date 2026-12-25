@@ -8,8 +8,9 @@ import { el, icon, clear, openModal, toast, spinner, timeAgo, fullDate } from '.
 import { api } from './api.js';
 import { t } from './i18n.js';
 
-export function actionLabel(action) {
-  const key = `moderation.action.${action}`;
+export function actionLabel(action, targetType = '') {
+  const key = action === 'remove_post' && targetType === 'window'
+    ? 'moderation.action.remove_window' : `moderation.action.${action}`;
   const label = t(key);
   return label === key ? action : label;
 }
@@ -28,7 +29,7 @@ export function openAppealDialog(entry, { onDone } = {}) {
     ));
     box.appendChild(el('p', { class: 'hint', text: t('moderation.appealHint') }));
     box.appendChild(el('div', { class: 'appeal-summary' },
-      el('span', { class: 'moderation-action-label', text: actionLabel(entry.action) }),
+      el('span', { class: 'moderation-action-label', text: actionLabel(entry.action, entry.targetType) }),
       entry.reason ? el('span', { class: 'hint', text: entry.reason }) : null,
       entry.createdAt ? el('span', { class: 'hint', text: timeAgo(entry.createdAt) }) : null,
     ));
@@ -212,7 +213,7 @@ export async function renderMyModeration(mount, { onChanged } = {}) {
     for (const entry of history) {
       const item = el('li', { class: 'moderation-item' },
         el('div', { class: 'moderation-item-head' },
-          el('span', { class: 'moderation-action-label', text: actionLabel(entry.action) }),
+          el('span', { class: 'moderation-action-label', text: actionLabel(entry.action, entry.targetType) }),
           el('span', { class: 'hint', text: timeAgo(entry.createdAt) }),
         ),
         entry.reason ? el('p', { class: 'moderation-note', text: entry.reason }) : null,

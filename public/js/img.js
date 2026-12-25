@@ -95,6 +95,69 @@ export async function optimizeImage(file) {
   return { blob, width, height };
 }
 
+export const WINDOW_MAX_DIMENSION = 1280;
+
+/**
+ * Window of the Day photos are ALWAYS re-encoded through a canvas. Drawing the
+ * decoded pixels onto a fresh canvas drops every EXIF/GPS/text metadata block
+ * and the original bytes are never uploaded, even for small or GIF files.
+ * The result is a JPEG capped at WINDOW_MAX_DIMENSION and 1.8 MB; quality is
+ * lowered step by step (and finally the size) only when needed.
+ *
+ * @returns {Promise<{ blob: Blob, width: number, height: number }>}
+ */
+export async function optimizeWindowImage(file) {
+  if (!file || (file.type && !file.type.startsWith('image/'))) {
+    throw new Error('Please choose an image file.');
+  }
+  let bitmap;
+  try {
+    bitmap = await loadBitmap(file);
+  } catch {
+    throw new Error('Could not read that image.');
+  }
+  const sourceW = bitmap.width || bitmap.naturalWidth || 0;
+  const sourceH = bitmap.height || bitmap.naturalHeight || 0;
+  if (!sourceW || !sourceH) {
+    if (bitmap.close) bitmap.close();
+    throw new Error('Could not read that image.');
+  }
+  let scale = Math.min(1, WINDOW_MAX_DIMENSION / Math.max(sourceW, sourceH));
+  let width = Math.max(1, Math.round(sourceW * scale));
+  let height = Math.max(1, Math.round(sourceH * scale));
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    if (bitmap.close) bitmap.close();
+    throw new Error('That photo could not be prepared. Please choose another one.');
+  }
+  const qualities = [0.85, 0.74, 0.62, 0.5, 0.4, 0.32];
+  let blob = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    canvas.width = width;
+    canvas.height = height;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    for (const quality of qualities) {
+      // eslint-disable-next-line no-await-in-loop
+      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+      if (blob && blob.size > 0 && blob.size <= MAX_UPLOAD_BYTES) {
+        if (bitmap.close) bitmap.close();
+        return { blob, width, height };
+      }
+    }
+    // Still too large at the lowest quality: shrink and try again.
+    scale *= 0.75;
+    width = Math.max(1, Math.round(width * 0.75));
+    height = Math.max(1, Math.round(height * 0.75));
+  }
+  if (bitmap.close) bitmap.close();
+  throw new Error('That photo could not be prepared. Please choose another one.');
+}
+
 export function blobToForm(blob, filename, fields = {}) {
   const form = new FormData();
   form.append('image', blob, filename);

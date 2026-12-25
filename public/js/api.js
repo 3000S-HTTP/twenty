@@ -661,6 +661,12 @@ export const api = {
   announcements: () => request('GET', '/api/announcements'),
   appHealth: () => request('GET', '/api/app/health'),
 
+  windowState: () => request('GET', '/api/window'),
+  windowPhotos: (params) => request('GET', `/api/window/photos${qs(params)}`),
+  windowPhoto: (id) => request('GET', `/api/window/photos/${Number(id)}`),
+  createWindowPhoto: (form) => request('POST', '/api/window/photos', form),
+  deleteWindowPhoto: (id) => request('DELETE', `/api/window/photos/${Number(id)}`),
+
   feed: ({ before, limit, mode, reposts, order, hashtag } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),

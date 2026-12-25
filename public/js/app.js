@@ -34,6 +34,7 @@ const LAZY_VIEWS = {
   hashtag: () => import('./views/hashtag.js').then((view) => view.renderHashtag),
   creator: () => import('./views/creator.js').then((view) => view.renderCreator),
   suspended: () => import('./views/suspended.js').then((view) => view.renderSuspended),
+  window: () => import('./views/window.js').then((view) => view.renderWindow),
 };
 function lazyView(file) {
   return async (mount, options) => {
@@ -53,9 +54,11 @@ const renderNotifications = lazyView('notifications');
 const renderHashtag = lazyView('hashtag');
 const renderCreator = lazyView('creator');
 const renderSuspended = lazyView('suspended');
+const renderWindow = lazyView('window');
 
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
+  { path: '/window', labelKey: 'nav.window', icon: 'window', isActive: (p) => p.startsWith('/window') },
   { path: '/settings', labelKey: 'nav.settings', icon: 'gear', isActive: (p) => p.startsWith('/settings') },
   { path: '/create', labelKey: 'nav.create', icon: 'imagePlus', isActive: (p) => p.startsWith('/create') },
   { path: '/messages', labelKey: 'nav.messages', icon: 'chat', isActive: (p) => p.startsWith('/messages'), badge: true },
@@ -308,6 +311,7 @@ async function route() {
   const [first, second] = parts;
   try {
     if (!first) return await renderFeed(main);
+    if (first === 'window') return await renderWindow(main, { photoId: query.get('photo') });
     if (first === 'settings') return await renderSettings(main);
     if (first === 'privacy') return await renderPrivacy(main);
     if (first === 'create') return await renderCreate(main, { query });

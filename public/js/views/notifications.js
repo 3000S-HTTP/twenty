@@ -50,6 +50,8 @@ function sentence(n) {
     }
     case 'moderation_warning': return t('notif.moderationWarning', { name, reason: n.body });
     case 'moderation_post_removed': return t('notif.moderationPostRemoved', { name, reason: n.body });
+    case 'moderation_window_removed': return t('notif.moderationWindowRemoved', { name, reason: n.body });
+    case 'window_of_day': return t('notif.windowOfDay');
     case 'moderation_restricted': return t('notif.moderationRestricted', { name, reason: n.body });
     case 'moderation_suspended': return t('notif.moderationSuspended', { name, reason: n.body });
     case 'appeal_new': {
@@ -70,11 +72,12 @@ function sentence(n) {
 
 const MODERATION_OPEN_TYPES = new Set([
   'report_update', 'appeal_update', 'moderation_warning', 'moderation_post_removed',
-  'moderation_restricted', 'moderation_suspended',
+  'moderation_window_removed', 'moderation_restricted', 'moderation_suspended',
 ]);
 
 /** True when a notification points somewhere we can open. */
 function targetOf(n) {
+  if (n.type === 'window_of_day') return '/window';
   if (n.type === 'appeal_new') return '/creator?tab=appeals';
   if (n.type === 'login_alert') return '/settings';
   if (MODERATION_OPEN_TYPES.has(n.type)) return '/settings';
