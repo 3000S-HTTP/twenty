@@ -108,6 +108,7 @@ const errorKeys = {
   'Only the post owner can change this.': 'err.onlyOwnerComments',
   'Carousel photos cannot be replaced one at a time.': 'err.carouselReplace',
   'A post can hold up to 10 photos.': 'err.tooManyPhotos',
+  'A post can hold up to 20 photos.': 'err.tooManyPhotos',
   'That profile link is not a valid http or https address.': 'err.linkInvalid',
   'Only the creator can do that.': 'err.creatorOnly',
   'Only the creator can decide appeals.': 'err.creatorAppeals',
@@ -199,6 +200,16 @@ const errorKeys = {
   'Could not read that image.': 'window.errRead',
   'Please choose an image file.': 'window.errChoose',
   'That photo could not be prepared. Please choose another one.': 'window.errRead',
+  // Roll of 20
+  'Choose a photo to add to your roll.': 'roll.errChoose',
+  'Your roll is full. Publish or discard it before starting a new one.': 'roll.errFull',
+  'That frame is not ready to view.': 'roll.errNotReady',
+  'That frame is not in your roll.': 'roll.errFrameMissing',
+  'Your roll is still filling up.': 'roll.errNotDeveloped',
+  'A published roll cannot be changed.': 'roll.errPublished',
+  'Your roll needs at least one frame.': 'roll.errEmpty',
+  'There is no active roll.': 'roll.errNone',
+  'Your roll is too long to publish.': 'roll.errTooLong',
 };
 
 const errorCodeKeys = {
@@ -217,6 +228,13 @@ const errorCodeKeys = {
   VIDEO_TOO_LARGE: 'err.stationVideoTooLarge',
   WINDOW_CLOSED: 'window.errClosed',
   WINDOW_ALREADY_SHARED: 'window.errAlready',
+  ROLL_FULL: 'roll.errFull',
+  ROLL_NOT_READY: 'roll.errNotReady',
+  ROLL_FRAME_MISSING: 'roll.errFrameMissing',
+  ROLL_NOT_DEVELOPED: 'roll.errNotDeveloped',
+  ROLL_PUBLISHED: 'roll.errPublished',
+  ROLL_EMPTY: 'roll.errEmpty',
+  ROLL_NONE: 'roll.errNone',
 };
 
 /** Translate a known server error, falling back to the original message. */

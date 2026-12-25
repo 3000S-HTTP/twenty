@@ -667,6 +667,12 @@ export const api = {
   createWindowPhoto: (form) => request('POST', '/api/window/photos', form),
   deleteWindowPhoto: (id) => request('DELETE', `/api/window/photos/${Number(id)}`),
 
+  rollState: () => request('GET', '/api/roll'),
+  createRollFrame: (form) => request('POST', '/api/roll/frames', form),
+  deleteRollFrame: (id) => request('DELETE', `/api/roll/frames/${Number(id)}`),
+  discardRoll: () => request('POST', '/api/roll/discard'),
+  publishRoll: () => request('POST', '/api/roll/publish'),
+
   feed: ({ before, limit, mode, reposts, order, hashtag } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag })}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),

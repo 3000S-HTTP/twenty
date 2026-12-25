@@ -19,7 +19,7 @@ import { formatVideoClock, fileLooksLikeHevc } from '../post-video.js';
 import { buildVideoThumbnailPicker } from '../video-thumbnail.js';
 
 /** Must match MAX_CAROUSEL_IMAGES on the server. */
-const MAX_CAROUSEL_IMAGES = 10;
+const MAX_CAROUSEL_IMAGES = 20;
 
 /** Pick a safe filename extension for the multipart part. */
 function uploadName(item) {

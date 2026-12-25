@@ -37,6 +37,13 @@ export async function renderFeed(mount) {
     'aria-label': t('window.title'), title: t('window.title'),
     onClick: () => navigate('/window'),
   }, icon('windowDay'), windowDot);
+  // Roll of 20 entry point. The roll stays private until the owner develops
+  // and publishes it; the header carries only the way in.
+  const rollBtn = el('button', {
+    class: 'icon-btn roll-header-btn', type: 'button',
+    'aria-label': t('roll.title'), title: t('roll.title'),
+    onClick: () => navigate('/roll'),
+  }, icon('film'));
   wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('home'), t('nav.home')),
     el('div', { class: 'row' },
@@ -44,6 +51,7 @@ export async function renderFeed(mount) {
         class: 'icon-btn', type: 'button', 'aria-label': t('hashtag.title'), title: t('hashtag.title'),
         onClick: () => navigate('/tag'),
       }, icon('hash')),
+      rollBtn,
       windowBtn,
       el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
         icon('plus', 'sm'), t('profile.newPost')),

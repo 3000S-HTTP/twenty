@@ -158,6 +158,13 @@ export async function optimizeWindowImage(file) {
   throw new Error('That photo could not be prepared. Please choose another one.');
 }
 
+/**
+ * Roll of 20 frames are compressed on the device exactly like Window of the
+ * Day photos: canvas re-encode (dropping EXIF/GPS), capped at 1280px and
+ * 1.8 MB. The frame counts toward the account's storage limit on the server.
+ */
+export const optimizeRollImage = optimizeWindowImage;
+
 export function blobToForm(blob, filename, fields = {}) {
   const form = new FormData();
   form.append('image', blob, filename);

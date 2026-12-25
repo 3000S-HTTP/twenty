@@ -36,6 +36,7 @@ const LAZY_VIEWS = {
   creator: () => import('./views/creator.js').then((view) => view.renderCreator),
   suspended: () => import('./views/suspended.js').then((view) => view.renderSuspended),
   window: () => import('./views/window.js').then((view) => view.renderWindow),
+  roll: () => import('./views/roll.js').then((view) => view.renderRoll),
 };
 function lazyView(file) {
   return async (mount, options) => {
@@ -56,6 +57,7 @@ const renderHashtag = lazyView('hashtag');
 const renderCreator = lazyView('creator');
 const renderSuspended = lazyView('suspended');
 const renderWindow = lazyView('window');
+const renderRoll = lazyView('roll');
 
 const NAV = [
   { path: '/', labelKey: 'nav.home', icon: 'home', isActive: (p) => p === '/' },
@@ -315,6 +317,7 @@ async function route() {
   try {
     if (!first) return await renderFeed(main);
     if (first === 'window') return await renderWindow(main, { photoId: query.get('photo') });
+    if (first === 'roll') return await renderRoll(main);
     if (first === 'settings') return await renderSettings(main);
     if (first === 'privacy') return await renderPrivacy(main);
     if (first === 'create') return await renderCreate(main, { query });

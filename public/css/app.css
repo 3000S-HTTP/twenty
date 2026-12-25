@@ -8436,3 +8436,281 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
 .feed-controls-btn {
   width: 2.25rem; height: 2.25rem; min-width: 2.25rem; min-height: 2.25rem; padding: 0;
 }
+
+/* ============================================================ */
+/* Roll of 20 — private counter, darkroom, negative strip        */
+/* ============================================================ */
+
+.roll-page {
+  display: flex; flex-direction: column; gap: var(--space-3);
+  padding-bottom: 2rem;
+  --roll-film: #14110d;
+  --roll-perf: #eadfc8;
+}
+.roll-header { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; margin-bottom: 0; }
+.roll-header .page-title { margin: 0; }
+.roll-header .btn { flex: none; }
+.roll-stage { min-width: 0; }
+
+/* ---- collecting: counter only -------------------------------------- */
+
+.roll-composer { padding: 1rem; display: flex; flex-direction: column; gap: .85rem; min-width: 0; }
+.roll-composer-top { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.roll-canister {
+  flex: none; width: 3.25rem; height: 3.25rem;
+  display: grid; place-items: center;
+  background: var(--card-2); color: var(--accent);
+  border: var(--bw) solid var(--line);
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+.roll-composer-copy { min-width: 0; display: flex; flex-direction: column; gap: .25rem; }
+.roll-composer-title { margin: 0; font-family: var(--font-pixel); font-size: 1.1rem; line-height: 1.35; font-weight: 700; }
+.roll-composer-sub { margin: 0; font-size: .84rem; line-height: 1.55; color: var(--muted); }
+.roll-counter-card {
+  display: flex; flex-direction: column; align-items: center; gap: .6rem;
+  padding: .95rem .75rem; min-width: 0;
+  background: var(--card-2); border: 2px dashed var(--line);
+}
+.roll-counter-value {
+  display: inline-flex; align-items: baseline; justify-content: center; gap: .35rem;
+  font-family: var(--font-pixel); font-weight: 700; line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.roll-counter-now { font-size: 2.6rem; color: var(--ink); }
+.roll-counter-sep { font-size: 1.4rem; color: var(--muted); }
+.roll-counter-total { font-size: 1.4rem; color: var(--muted); }
+/* Two neat rows of ten frame marks — a roll of 20 never leaves an orphan pip. */
+.roll-cells {
+  display: grid; grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: .34rem .3rem; width: 100%; max-width: 21rem;
+}
+.roll-cell-pip {
+  width: auto; height: .95rem;
+  border: 2px solid var(--line); background: transparent;
+  transition: background-color .18s ease, border-color .18s ease;
+}
+.roll-cell-pip.is-filled { background: var(--accent); border-color: var(--accent); }
+.roll-counter-note { margin: 0; font-size: .8rem; line-height: 1.5; color: var(--muted); text-align: center; }
+.roll-privacy { display: flex; align-items: flex-start; gap: .35rem; margin: 0; font-size: .78rem; line-height: 1.5; color: var(--muted); }
+.roll-privacy .pixel-icon { color: var(--accent); margin-top: .1rem; flex: none; }
+.roll-composer-actions { gap: .5rem; }
+.roll-composer-actions .btn { flex: 1 1 auto; }
+.roll-composer.is-busy .roll-composer-actions .btn { opacity: .55; pointer-events: none; }
+.roll-composer .btn:disabled { cursor: default; }
+.roll-uploading {
+  display: flex; align-items: center; gap: .45rem; margin: 0;
+  font-size: .84rem; line-height: 1.4; color: var(--muted);
+}
+.roll-uploading[hidden] { display: none; }
+.roll-spinner {
+  width: .95rem; height: .95rem; flex: none;
+  border: 2px solid var(--line); border-top-color: var(--accent);
+  border-radius: 50%; animation: roll-spin .8s linear infinite;
+}
+@keyframes roll-spin { to { transform: rotate(360deg); } }
+
+/* ---- darkroom animation ------------------------------------------- */
+
+.roll-darkroom {
+  position: relative; overflow: hidden;
+  padding: 1.25rem 1rem 1.35rem;
+  display: flex; flex-direction: column; align-items: center; gap: .35rem;
+  background: radial-gradient(circle at 50% 28%, #3b1612, #170b0a 70%);
+  color: #f4e5d4; border-color: #3d1d18;
+}
+.roll-darkroom-scene {
+  position: relative; width: min(100%, 300px); height: 154px; margin-bottom: .35rem;
+  overflow: hidden; border: 2px solid #4a221c;
+  background: linear-gradient(180deg, #1d0d0c, #100706);
+}
+.roll-darkroom-lamp {
+  position: absolute; top: -20px; left: 50%; width: 130px; height: 50px;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse at center, rgba(255, 96, 68, .85), rgba(255, 60, 40, 0) 70%);
+  filter: blur(2px); animation: roll-lamp-pulse 2.8s ease-in-out infinite;
+}
+.roll-darkroom-tray {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  width: 78%; height: 34px;
+  background: linear-gradient(180deg, #2c1712, #1b0e0b);
+  border: 2px solid #5a2a20;
+  box-shadow: inset 0 3px 0 rgba(255, 150, 120, .12);
+}
+.roll-darkroom-sheet {
+  position: absolute; left: 50%; bottom: 16px; width: 84px; height: 96px;
+  background: #f1e7d2; border: 3px solid #fbf6ea;
+  box-shadow: 0 0 0 2px #2a1410, 4px 6px 0 rgba(0, 0, 0, .45);
+  opacity: 0;
+  animation: roll-develop-sheet 2.8s ease-in-out both;
+}
+.roll-darkroom-sheet::after {
+  content: ''; position: absolute; inset: 8px 8px 15px;
+  background:
+    radial-gradient(circle at 62% 30%, #ffd27a 0 12%, transparent 13%),
+    linear-gradient(160deg, #c96b3f 0 38%, #7a3d2c 38% 62%, #37201c 62%);
+  opacity: 0; animation: roll-develop-image 2.8s ease-in-out both;
+}
+.roll-darkroom-shine {
+  position: absolute; top: 0; bottom: 0; width: 46px; left: 10%;
+  background: linear-gradient(90deg, transparent, rgba(255, 170, 130, .16), transparent);
+  transform: skewX(-14deg); pointer-events: none;
+  animation: roll-shine 2.8s ease-in-out both;
+}
+.roll-darkroom-bubbles { position: absolute; inset: 0; pointer-events: none; }
+.roll-darkroom-bubbles span {
+  position: absolute; bottom: 22px; width: 6px; height: 6px; border-radius: 50%;
+  background: rgba(255, 160, 130, .55); opacity: 0;
+  animation: roll-bubble 2.8s ease-out both;
+}
+.roll-darkroom-bubbles span:nth-child(1) { left: 28%; animation-delay: .5s; }
+.roll-darkroom-bubbles span:nth-child(2) { left: 66%; width: 4px; height: 4px; animation-delay: .9s; }
+.roll-darkroom-bubbles span:nth-child(3) { left: 46%; width: 5px; height: 5px; animation-delay: 1.3s; }
+.roll-darkroom-title { margin: .35rem 0 0; font-family: var(--font-pixel); font-size: 1.1rem; font-weight: 700; color: #ffe1d0; }
+.roll-darkroom-sub { margin: 0; font-size: .84rem; line-height: 1.5; color: #d5a99c; text-align: center; }
+
+@keyframes roll-lamp-pulse { 0%, 100% { opacity: .75; } 50% { opacity: 1; } }
+@keyframes roll-develop-sheet {
+  0% { opacity: 0; transform: translate(-50%, -34px) rotate(-7deg); }
+  18% { opacity: 1; transform: translate(-50%, -22px) rotate(-4deg); }
+  46% { opacity: 1; transform: translate(-50%, 10px) rotate(1.5deg); }
+  62% { opacity: 1; transform: translate(-50%, 12px) rotate(0deg); }
+  82% { opacity: 1; transform: translate(-50%, -10px) rotate(-1.5deg); }
+  100% { opacity: 1; transform: translate(-50%, -6px) rotate(0deg); }
+}
+@keyframes roll-develop-image {
+  0%, 28% { opacity: 0; }
+  60% { opacity: .55; }
+  100% { opacity: 1; }
+}
+@keyframes roll-shine {
+  0% { left: 8%; opacity: 0; }
+  20% { opacity: 1; }
+  100% { left: 88%; opacity: 0; }
+}
+@keyframes roll-bubble {
+  0% { opacity: 0; transform: translateY(0) scale(.7); }
+  25% { opacity: .8; }
+  100% { opacity: 0; transform: translateY(-52px) scale(1.1); }
+}
+
+/* ---- developed: negative strip review ------------------------------ */
+
+.roll-review { display: flex; flex-direction: column; gap: .85rem; min-width: 0; }
+.roll-review-head { padding: .95rem 1rem; display: flex; flex-direction: column; gap: .4rem; }
+.roll-review-title-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.roll-review-badge {
+  display: inline-grid; place-items: center; flex: none;
+  width: 2rem; height: 2rem;
+  background: var(--accent); color: var(--accent-ink); border: 2px solid var(--line);
+}
+.roll-review-title { margin: 0; font-family: var(--font-pixel); font-size: 1.1rem; line-height: 1.35; font-weight: 700; }
+.roll-review-count {
+  margin-inline-start: auto; white-space: nowrap;
+  font-family: var(--font-pixel); font-size: .8rem; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.roll-review-hint { display: flex; align-items: flex-start; gap: .35rem; margin: 0; font-size: .82rem; line-height: 1.55; color: var(--muted); }
+.roll-review-hint .pixel-icon { color: var(--accent); margin-top: .12rem; flex: none; }
+
+.roll-strip-scroll {
+  direction: ltr;
+  overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  background: var(--roll-film);
+  border: var(--bw) solid var(--line);
+  box-shadow: calc(4px * var(--shadow-dir)) 4px 0 0 var(--shadow);
+  scroll-snap-type: x proximity;
+}
+.roll-strip { display: inline-flex; flex-direction: column; min-width: 100%; }
+.roll-perf {
+  height: 18px; flex: none;
+  background-color: #0c0a08;
+  background-image: repeating-linear-gradient(90deg,
+    transparent 0 10px, var(--roll-perf) 10px 24px, transparent 24px 34px);
+  opacity: .92;
+}
+.roll-strip-cells { display: flex; align-items: stretch; gap: .55rem; padding: .55rem .8rem; min-width: min-content; }
+.roll-strip-empty { margin: 0; padding: 1rem; color: #d8ccb6; font-size: .85rem; }
+.roll-cell {
+  position: relative; margin: 0; flex: none; width: 148px;
+  display: flex; flex-direction: column; gap: .3rem;
+  scroll-snap-align: start;
+  background: #1f1a14; border: 1px solid #3a3126;
+  padding: .35rem .35rem .3rem;
+}
+.roll-cell-view {
+  display: block; width: 100%; aspect-ratio: 1 / 1; padding: 0;
+  border: 0; background: #000; overflow: hidden; cursor: zoom-in; min-height: 0;
+}
+.roll-cell-view img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .12s ease; }
+.roll-cell-view:hover img { transform: scale(1.03); }
+.roll-cell-view:disabled, .roll-cell-remove:disabled { opacity: .55; cursor: default; }
+.roll-cell-num {
+  font-family: var(--font-pixel); font-size: .72rem; line-height: 1.2;
+  letter-spacing: .08em; text-align: center; color: #d8ccb6; user-select: none;
+}
+.roll-cell-remove {
+  position: absolute; top: .55rem; inset-inline-end: .55rem;
+  width: 2rem; height: 2rem; min-height: 0; padding: 0;
+  display: grid; place-items: center; cursor: pointer;
+  background: rgba(18, 13, 10, .82); color: #f6ead4;
+  border: 2px solid #f1e4cd;
+}
+.roll-cell-remove:hover { background: var(--danger); color: var(--danger-ink); }
+.roll-review-actions { gap: .5rem; }
+.roll-review-actions .btn { flex: 1 1 12rem; }
+
+/* ---- published ----------------------------------------------------- */
+
+.roll-published {
+  padding: 1.4rem 1rem;
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: .55rem;
+}
+.roll-published-icon {
+  width: 4rem; height: 4rem; margin-bottom: .25rem;
+  display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink);
+  border: var(--bw) solid var(--line);
+  box-shadow: calc(4px * var(--shadow-dir)) 4px 0 0 var(--shadow);
+}
+.roll-published-title { margin: 0; font-family: var(--font-pixel); font-size: 1.15rem; line-height: 1.4; font-weight: 700; }
+.roll-published-body { margin: 0; max-width: 28rem; font-size: .88rem; line-height: 1.55; color: var(--muted); }
+.roll-published-actions { justify-content: center; gap: .5rem; margin-top: .4rem; }
+.roll-published-actions .btn { flex: 1 1 auto; }
+
+/* ---- frame preview modal ------------------------------------------ */
+
+.roll-modal-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .65rem; }
+.roll-modal-title { display: flex; align-items: center; gap: .4rem; font-family: var(--font-pixel); font-weight: 700; font-size: 1rem; }
+.roll-modal-title .pixel-icon { color: var(--accent); }
+.roll-modal-photo {
+  display: grid; place-items: center; overflow: hidden; min-width: 0;
+  border: var(--bw) solid var(--line); background: #0f0d0b;
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+.roll-modal-photo img { display: block; width: 100%; max-height: 62vh; object-fit: contain; }
+.roll-modal-actions { display: flex; justify-content: flex-end; margin-top: .65rem; padding-top: .55rem; border-top: 2px dashed var(--line); }
+
+/* ---- phone first / RTL / reduced motion ---------------------------- */
+
+@media (max-width: 560px) {
+  .roll-composer { padding: .85rem; }
+  .roll-cell { width: 126px; }
+  .roll-review-actions .btn { flex: 1 1 100%; }
+}
+@media (max-width: 380px) {
+  .roll-composer-actions .btn { flex: 1 1 100%; }
+  .roll-cell { width: 112px; }
+  .roll-counter-now { font-size: 2.2rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .roll-cell-pip, .roll-cell-view img { transition: none; }
+  .roll-cell-view:hover img { transform: none; }
+  .roll-spinner { animation: none; }
+  .roll-darkroom-lamp, .roll-darkroom-sheet, .roll-darkroom-sheet::after,
+  .roll-darkroom-shine, .roll-darkroom-bubbles span { animation: none; }
+  .roll-darkroom-sheet { opacity: 1; transform: translate(-50%, -6px); }
+  .roll-darkroom-sheet::after { opacity: 1; }
+  .roll-darkroom-shine, .roll-darkroom-bubbles { display: none; }
+}
