@@ -613,9 +613,17 @@ const decryptWebPush = async (keys, bodyBase64) => {
     Buffer.from('WebPush: info', 'ascii'), Buffer.from([0]), keys.publicRaw, serverPublic,
   ]);
   const ikm = await hkdfBits(keys.auth, shared, info, 32);
-  const cekInfo = Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]);
-  const cek = await hkdfBits(salt, ikm, cekInfo, 16);
-  const nonce = await hkdfBits(salt, ikm, Buffer.concat([cekInfo, Buffer.from([2])]), 12);
+  // RFC 8291 §3.4: distinct info strings for the CEK and the nonce.
+  const cek = await hkdfBits(
+    salt, ikm,
+    Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]),
+    16,
+  );
+  const nonce = await hkdfBits(
+    salt, ikm,
+    Buffer.concat([Buffer.from('Content-Encoding: nonce', 'ascii'), Buffer.from([0])]),
+    12,
+  );
   const aes = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
   const plain = Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aes, cipher));
   assert.equal(plain[plain.length - 1], 2, 'push plaintext ends with the last-record delimiter');

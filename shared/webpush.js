@@ -330,7 +330,9 @@ export async function encryptForSubscription(subscription, payload) {
     32,
   );
 
-  // CEK / nonce = HKDF(salt, ikm, "Content-Encoding: aes128gcm" || 0x00 [|| 0x02])
+  // RFC 8291 §3.4: CEK and nonce use separate HKDF info strings.
+  //   cek_info   = "Content-Encoding: aes128gcm" || 0x00
+  //   nonce_info = "Content-Encoding: nonce"     || 0x00
   const cek = await hkdf(
     salt,
     ikm,
@@ -340,7 +342,7 @@ export async function encryptForSubscription(subscription, payload) {
   const nonce = await hkdf(
     salt,
     ikm,
-    concat([encoder.encode('Content-Encoding: aes128gcm'), new Uint8Array([0, 2])]),
+    concat([encoder.encode('Content-Encoding: nonce'), new Uint8Array([0])]),
     12,
   );
 

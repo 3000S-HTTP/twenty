@@ -73,9 +73,17 @@ const decryptBody = async (keys, bodyBytes) => {
     Buffer.from('WebPush: info', 'ascii'), Buffer.from([0]), keys.publicRaw, serverPublic,
   ]);
   const ikm = await hkdfBits(keys.auth, shared, info, 32);
-  const cekInfo = Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]);
-  const cek = await hkdfBits(salt, ikm, cekInfo, 16);
-  const nonce = await hkdfBits(salt, ikm, Buffer.concat([cekInfo, Buffer.from([2])]), 12);
+  // RFC 8291 §3.4 / RFC 8188 §2.2-2.3: the CEK and nonce info strings differ.
+  const cek = await hkdfBits(
+    salt, ikm,
+    Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]),
+    16,
+  );
+  const nonce = await hkdfBits(
+    salt, ikm,
+    Buffer.concat([Buffer.from('Content-Encoding: nonce', 'ascii'), Buffer.from([0])]),
+    12,
+  );
   const aes = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
   return Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aes, cipher));
 };
@@ -201,6 +209,91 @@ try {
       threw = true;
     }
     check(threw, 'encryptForSubscription rejects impossible client keys');
+  }
+
+  /* -------- RFC 8291 Section 5 / Appendix A example (fixed vector) -------- */
+  {
+    // Every value below is copied from RFC 8291 Sections 5 and Appendix A.
+    const RFC_PLAINTEXT = 'When I grow up, I want to be a watermelon';
+    const rfcBody = b64urlToBytes(
+      'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27ml'
+      + 'mlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPT'
+      + 'pK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN',
+    );
+    const salt = b64urlToBytes('DGv6ra1nlYgDCS1FRnbzlw');
+    const authSecret = b64urlToBytes('BTBZMqHH6r4Tts7J_aSIgg');
+    const uaPublic = b64urlToBytes('BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4');
+    const asPublic = b64urlToBytes('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8');
+    const ecJwk = (publicRaw, privateD) => ({
+      kty: 'EC', crv: 'P-256', ext: true,
+      x: Buffer.from(publicRaw.subarray(1, 33)).toString('base64url'),
+      y: Buffer.from(publicRaw.subarray(33, 65)).toString('base64url'),
+      d: privateD,
+    });
+
+    // The reference message decrypts with the receiver private key and the
+    // RFC's "Content-Encoding: nonce" derivation. The buggy aes128gcm nonce
+    // derivation fails this check.
+    const uaKey = await crypto.subtle.importKey(
+      'jwk', ecJwk(uaPublic, 'q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94'),
+      { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'],
+    );
+    const rfcPlain = await decryptBody({ pair: { privateKey: uaKey }, publicRaw: uaPublic, auth: authSecret }, rfcBody);
+    check(rfcPlain.length === RFC_PLAINTEXT.length + 1
+      && rfcPlain.subarray(0, rfcPlain.length - 1).toString('ascii') === RFC_PLAINTEXT
+      && rfcPlain[rfcPlain.length - 1] === 2,
+      'RFC 8291 Appendix A reference body decrypts to the exact plaintext and 0x02 delimiter');
+
+    // Recompute the Appendix A intermediates from the fixed inputs.
+    const asKey = await crypto.subtle.importKey(
+      'jwk', ecJwk(asPublic, 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'),
+      { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'],
+    );
+    const uaPublicKey = await crypto.subtle.importKey(
+      'raw', uaPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
+    );
+    const shared = new Uint8Array(await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: uaPublicKey }, asKey, 256,
+    ));
+    check(Buffer.from(shared).toString('base64url') === 'kyrL1jIIOHEzg3sM2ZWRHDRB62YACZhhSlknJ672kSs',
+      'RFC 8291 Appendix A ECDH shared secret matches');
+    const ikm = await hkdfBits(
+      authSecret, shared,
+      Buffer.concat([Buffer.from('WebPush: info', 'ascii'), Buffer.from([0]), uaPublic, asPublic]),
+      32,
+    );
+    check(Buffer.from(ikm).toString('base64url') === 'S4lYMb_L0FxCeq0WhDx813KgSYqU26kOyzWUdsXYyrg',
+      'RFC 8291 Appendix A IKM matches');
+    // HKDF-Extract(salt, IKM) = HMAC-SHA-256(key = salt, message = IKM).
+    const hmacKey = await crypto.subtle.importKey('raw', salt, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const prk = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, ikm));
+    check(Buffer.from(prk).toString('base64url') === '09_eUZGrsvxChDCGRCdkLiDXrReGOEVeSCdCcPBSJSc',
+      'RFC 8291 Appendix A content-encryption PRK matches');
+
+    const cekInfo = Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]);
+    const nonceInfo = Buffer.concat([Buffer.from('Content-Encoding: nonce', 'ascii'), Buffer.from([0])]);
+    check(cekInfo.toString('base64url') === 'Q29udGVudC1FbmNvZGluZzogYWVzMTI4Z2NtAA'
+      && nonceInfo.toString('base64url') === 'Q29udGVudC1FbmNvZGluZzogbm9uY2UA',
+      'RFC 8291 Appendix A cek_info and nonce_info match the encoded strings');
+    const cek = await hkdfBits(salt, ikm, cekInfo, 16);
+    const nonce = await hkdfBits(salt, ikm, nonceInfo, 12);
+    check(Buffer.from(cek).toString('base64url') === 'oIhVW04MRdy2XN9CiKLxTg',
+      'RFC 8291 Appendix A CEK matches');
+    check(Buffer.from(nonce).toString('base64url') === '4h_95klXJ5E_qnoN',
+      'RFC 8291 Appendix A NONCE matches (Content-Encoding: nonce, not aes128gcm)');
+
+    // Because the receiver derivation above is pinned to the RFC vector,
+    // decrypting encryptForSubscription output with it also proves the
+    // sender uses the corrected nonce derivation.
+    const fixedKeys = await makeClientKeys();
+    const fixedBody = await encryptForSubscription(
+      { p256dh: fixedKeys.p256dh, auth: fixedKeys.authKey },
+      RFC_PLAINTEXT,
+    );
+    const fixedPlain = await decryptBody(fixedKeys, fixedBody);
+    check(fixedPlain.subarray(0, fixedPlain.length - 1).toString('ascii') === RFC_PLAINTEXT
+      && fixedPlain[fixedPlain.length - 1] === 2,
+      'encryptForSubscription output decrypts with the RFC-validated receiver derivation');
   }
 
   /* ---------------- localized payload builders ---------------- */
