@@ -37,6 +37,17 @@ import {
   STATION_ERROR_CODES,
 } from '../shared/station.js';
 import { MAX_POST_VIDEO_BYTES } from '../shared/video.js';
+import {
+  addDays,
+  isWindowPhotoLate,
+  tehranDayKey,
+  tehranWallToUtc,
+  windowAtForDay,
+  WINDOW_CAPTION_MAX,
+  WINDOW_LATE_AFTER_MS,
+  WINDOW_MAX_IMAGE_BYTES,
+} from '../shared/window.js';
+import { stripImageMetadata } from '../shared/imagestrip.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TARGET = process.env.TEST_TARGET === 'cf' ? 'cf' : 'node';
@@ -306,6 +317,67 @@ writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 
 }
 
 /* ------------------------------------------------------------------ */
+/* 20270102 migration: Window of the Day (Part 3)                       */
+/* ------------------------------------------------------------------ */
+{
+  const migration = readFileSync(join(ROOT, 'migrations', '20270102_window_of_day.sql'), 'utf8');
+  const checkDb = new DatabaseSync(join(work, 'migration-window-check.db'));
+  checkDb.exec('PRAGMA foreign_keys = ON;');
+  checkDb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, display_name TEXT);
+    INSERT INTO users (id, username, display_name) VALUES (1, 'legacy', 'Legacy User');
+  `);
+  checkDb.exec(migration);
+  checkDb.exec(migration);
+  const tables = checkDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+  const indexes = checkDb.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((r) => r.name);
+  assert.ok(tables.includes('window_days') && tables.includes('window_photos') && tables.includes('window_removals'),
+    'Window migration creates window_days, window_photos and window_removals');
+  assert.ok(indexes.includes('idx_window_photos_day') && indexes.includes('idx_window_photos_user'),
+    'Window migration creates the day and user indexes');
+  checkDb.prepare(
+    'INSERT INTO window_days (day, window_at, created_at) VALUES (?, ?, ?)',
+  ).run('2026-12-25', 1790000000000, 1790000000000);
+  checkDb.prepare(
+    'INSERT INTO window_photos (user_id, day, image_key, caption, created_at) VALUES (1, ?, ?, ?, ?)',
+  ).run('2026-12-25', 'window_legacy.jpg', 'Legacy window', 1790000000000);
+  const photoId = Number(checkDb.prepare('SELECT id FROM window_photos WHERE user_id = 1').get().id);
+  checkDb.prepare(
+    'INSERT INTO window_removals (photo_id, removed_by, removed_at, removed_reason) VALUES (?, 1, ?, ?)',
+  ).run(photoId, 1790000000001, 'test removal');
+  const dayRow = checkDb.prepare('SELECT * FROM window_days WHERE day = ?').get('2026-12-25');
+  assert.ok(Number(dayRow.push_cursor) === 0 && Number(dayRow.push_done) === 0 && dayRow.notified_at === null,
+    'window_days starts with an undrained push cursor and no notification time');
+  const photoRow = checkDb.prepare('SELECT * FROM window_photos WHERE id = ?').get(photoId);
+  assert.ok(photoRow && photoRow.image_key === 'window_legacy.jpg' && photoRow.caption === 'Legacy window'
+    && photoRow.deleted_at === null && Number(photoRow.created_at) === 1790000000000,
+  'window_photos preserves caption, image key and timestamps');
+  let duplicateBlocked = false;
+  try {
+    checkDb.prepare(
+      'INSERT INTO window_photos (user_id, day, image_key, created_at) VALUES (1, ?, ?, ?)',
+    ).run('2026-12-25', 'window_second.jpg', 1790000000002);
+  } catch { duplicateBlocked = true; }
+  assert.ok(duplicateBlocked, 'window_photos enforces one photo per user per day');
+  assert.equal(checkDb.prepare('PRAGMA foreign_key_check').all().length, 0);
+  assert.ok(checkDb.prepare('SELECT display_name FROM users WHERE id = 1').get().display_name === 'Legacy User',
+    'Window migration leaves existing users untouched');
+  checkDb.prepare('DELETE FROM users WHERE id = 1').run();
+  assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM window_photos').get().n, 0,
+    'deleting a user cascades their window photos');
+  checkDb.close();
+  const fresh = new DatabaseSync(join(work, 'schema-window-check.db'));
+  fresh.exec('PRAGMA foreign_keys = ON;');
+  fresh.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  for (const name of ['window_days', 'window_photos', 'window_removals']) {
+    assert.ok(!!fresh.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+      `schema.sql mirrors ${name}`);
+  }
+  fresh.close();
+  console.log('ok  migration 20270102: Window tables additive, idempotent, unique per day, cascade intact, mirrored in schema.sql');
+}
+
+/* ------------------------------------------------------------------ */
 /* Boot the isolated server or the Cloudflare handler shim             */
 /* ------------------------------------------------------------------ */
 let child = null;
@@ -331,7 +403,7 @@ const PUSH_ENV = {
 if (TARGET === 'node') {
   child = spawn(process.execPath, ['--import', PUSH_MOCK_URL, 'server/index.js'], {
     cwd: work,
-    env: { ...process.env, PORT: String(PORT), PUSH_MOCK_LOG: PUSH_LOG, ...PUSH_ENV },
+    env: { ...process.env, PORT: String(PORT), PUSH_MOCK_LOG: PUSH_LOG, WINDOW_TICK: 'off', ...PUSH_ENV },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let serverLog = '';
@@ -505,6 +577,79 @@ const signup = async (client, username) => {
   });
   assert.equal(res.status, 201, `signup ${username}: ${JSON.stringify(res.data)}`);
   return res.data.user;
+};
+
+/* Shared Web Push test helpers: an in-test ECDH subscriber, RFC 8291
+ * decryption of the mock push log, and polling helpers. */
+const hkdfBits = async (salt, ikm, info, length) => {
+  const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt, info },
+    key,
+    length * 8,
+  ));
+};
+const makeSubscriptionKeys = async () => {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const publicRaw = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const auth = Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
+  return { pair, publicRaw, auth, p256dh: publicRaw.toString('base64url'), authKey: auth.toString('base64url') };
+};
+/** Decrypt an aes128gcm push body as the browser would (RFC 8291). */
+const decryptWebPush = async (keys, bodyBase64) => {
+  const body = Buffer.from(bodyBase64, 'base64');
+  assert.equal(body[20], 65, 'push body carries an uncompressed P-256 server key');
+  assert.equal(body.readUInt32BE(16), 4096, 'push body uses the 4096 record size');
+  const salt = body.subarray(0, 16);
+  const serverPublic = body.subarray(21, 86);
+  const cipher = body.subarray(86);
+  const serverKey = await crypto.subtle.importKey(
+    'raw', serverPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
+  );
+  const shared = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'ECDH', public: serverKey }, keys.pair.privateKey, 256,
+  ));
+  const info = Buffer.concat([
+    Buffer.from('WebPush: info', 'ascii'), Buffer.from([0]), keys.publicRaw, serverPublic,
+  ]);
+  const ikm = await hkdfBits(keys.auth, shared, info, 32);
+  const cekInfo = Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]);
+  const cek = await hkdfBits(salt, ikm, cekInfo, 16);
+  const nonce = await hkdfBits(salt, ikm, Buffer.concat([cekInfo, Buffer.from([2])]), 12);
+  const aes = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
+  const plain = Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aes, cipher));
+  assert.equal(plain[plain.length - 1], 2, 'push plaintext ends with the last-record delimiter');
+  return JSON.parse(plain.subarray(0, plain.length - 1).toString('utf8'));
+};
+const readLog = () => {
+  if (!existsSync(PUSH_LOG)) return [];
+  return readFileSync(PUSH_LOG, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      try { return JSON.parse(line); } catch { return null; }
+    })
+    .filter(Boolean);
+};
+const entriesFor = (endpoint) => readLog().filter((entry) => entry.endpoint === endpoint && entry.status === 201);
+const payloadFrom = async (keys, entry) => decryptWebPush(keys, entry.body);
+const waitForEntries = async (endpoint, previous, label) => {
+  const started = Date.now();
+  for (;;) {
+    if (flushBackground) await flushBackground();
+    if (entriesFor(endpoint).length > previous) return true;
+    if (Date.now() - started > 5000) throw new Error(`Timed out waiting for push (${label})`);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+};
+const waitFor = async (predicate, label, timeout = 5000) => {
+  const started = Date.now();
+  for (;;) {
+    if (flushBackground) await flushBackground();
+    if (await predicate()) return true;
+    if (Date.now() - started > timeout) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 };
 
 /* Real tiny media fixtures for Video Posts and Station tests. */
@@ -2511,70 +2656,6 @@ try {
     const pa = await signup(pushA, 'v10pusha');
     const pb = await signup(pushB, 'v10pushb');
 
-    const b64urlToBytes = (value) => Buffer.from(String(value), 'base64url');
-    const hkdfBits = async (salt, ikm, info, length) => {
-      const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
-      return new Uint8Array(await crypto.subtle.deriveBits(
-        { name: 'HKDF', hash: 'SHA-256', salt, info },
-        key,
-        length * 8,
-      ));
-    };
-    const makeSubscriptionKeys = async () => {
-      const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-      const publicRaw = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey));
-      const auth = Buffer.from(crypto.getRandomValues(new Uint8Array(16)));
-      return { pair, publicRaw, auth, p256dh: publicRaw.toString('base64url'), authKey: auth.toString('base64url') };
-    };
-    /** Decrypt an aes128gcm push body as the browser would (RFC 8291). */
-    const decryptWebPush = async (keys, bodyBase64) => {
-      const body = Buffer.from(bodyBase64, 'base64');
-      assert.equal(body[20], 65, 'push body carries an uncompressed P-256 server key');
-      assert.equal(body.readUInt32BE(16), 4096, 'push body uses the 4096 record size');
-      const salt = body.subarray(0, 16);
-      const serverPublic = body.subarray(21, 86);
-      const cipher = body.subarray(86);
-      const serverKey = await crypto.subtle.importKey(
-        'raw', serverPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
-      );
-      const shared = new Uint8Array(await crypto.subtle.deriveBits(
-        { name: 'ECDH', public: serverKey }, keys.pair.privateKey, 256,
-      ));
-      const info = Buffer.concat([
-        Buffer.from('WebPush: info', 'ascii'), Buffer.from([0]), keys.publicRaw, serverPublic,
-      ]);
-      const ikm = await hkdfBits(keys.auth, shared, info, 32);
-      const cekInfo = Buffer.concat([Buffer.from('Content-Encoding: aes128gcm', 'ascii'), Buffer.from([0])]);
-      const cek = await hkdfBits(salt, ikm, cekInfo, 16);
-      const nonce = await hkdfBits(salt, ikm, Buffer.concat([cekInfo, Buffer.from([2])]), 12);
-      const aes = await crypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt']);
-      const plain = Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, aes, cipher));
-      assert.equal(plain[plain.length - 1], 2, 'push plaintext ends with the last-record delimiter');
-      return JSON.parse(plain.subarray(0, plain.length - 1).toString('utf8'));
-    };
-
-    const readLog = () => {
-      if (!existsSync(PUSH_LOG)) return [];
-      return readFileSync(PUSH_LOG, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          try { return JSON.parse(line); } catch { return null; }
-        })
-        .filter(Boolean);
-    };
-    const entriesFor = (endpoint) => readLog().filter((entry) => entry.endpoint === endpoint && entry.status === 201);
-    const payloadFrom = async (keys, entry) => decryptWebPush(keys, entry.body);
-    const waitForEntries = async (endpoint, previous, label) => {
-      const started = Date.now();
-      for (;;) {
-        if (flushBackground) await flushBackground();
-        if (entriesFor(endpoint).length > previous) return true;
-        if (Date.now() - started > 5000) throw new Error(`Timed out waiting for push (${label})`);
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
-    };
-
     /* Every push route requires a session. */
     const guarded = [
       ['GET', '/api/push/key'],
@@ -2877,8 +2958,782 @@ try {
       && testAfterUnsub.status === 200 && testAfterUnsub.data.delivered === 0
       && entriesFor(EP_A1).length === beforeUnsubTest,
       'opting out removes the device and test pushes no longer reach it');
+    const unsubB1 = await pushB.call('POST', '/api/push/unsubscribe', { endpoint: EP_B1 });
+    check(unsubB1.status === 200 && unsubB1.data.devices === 0
+      && inspect.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get().n === 0,
+      'opting out removes the second device and leaves no test subscriptions behind');
 
     console.log('ok  web push: VAPID key, preferences, subscribe/unsubscribe, encryption, gating, localization, dead-subscription pruning');
+  }
+
+  /* ------------------- Window of the Day (Part 3) ------------------- */
+  {
+    /* Shared, deterministic helpers for the daily schedule. */
+    const dayRowFor = (day) => inspect.prepare('SELECT * FROM window_days WHERE day = ?').get(day) || null;
+    const setDayRow = (day, windowAt) => {
+      if (dayRowFor(day)) {
+        inspect.prepare('UPDATE window_days SET window_at = ? WHERE day = ?').run(windowAt, day);
+      } else {
+        inspect.prepare(
+          'INSERT INTO window_days (day, window_at, notified_at, push_cursor, push_done, created_at) VALUES (?, ?, NULL, 0, 0, ?)',
+        ).run(day, windowAt, Date.now());
+      }
+    };
+    const forceOpen = (windowAt = Date.now() - 60_000) => {
+      const nowMs = Date.now();
+      const today = tehranDayKey(nowMs);
+      setDayRow(today, windowAt);
+      setDayRow(addDays(today, 1), nowMs + 6 * 60 * 60 * 1000);
+      return { today, windowAt };
+    };
+    const forceClosed = () => {
+      const nowMs = Date.now();
+      const today = tehranDayKey(nowMs);
+      const future = nowMs + 60 * 60 * 1000;
+      setDayRow(today, future);
+      const yesterday = addDays(today, -1);
+      if (dayRowFor(yesterday)) {
+        inspect.prepare('UPDATE window_days SET window_at = ? WHERE day = ?').run(future, yesterday);
+      }
+      setDayRow(addDays(today, 1), future + 60 * 60 * 1000);
+      return { today, windowAt: future };
+    };
+    const windowForm = (bytes, { caption, name = 'window.jpg', type = 'image/jpeg', field = 'image' } = {}) => {
+      const form = new FormData();
+      if (bytes) form.append(field, new Blob([bytes], { type }), name);
+      if (caption !== undefined) form.append('caption', caption);
+      return form;
+    };
+    const windowKey = (photo) => String(photo.image || '').replace(/^\/img\//, '');
+    const windowUploadExists = (key) => {
+      if (TARGET === 'node') return existsSync(join(work, 'data', 'uploads', key));
+      const row = inspect.prepare('SELECT 1 AS x FROM uploads WHERE key = ?').get(key);
+      return !!row;
+    };
+    const windowUploadSize = (key) => {
+      if (TARGET === 'node') {
+        try { return statSync(join(work, 'data', 'uploads', key)).size; } catch { return 0; }
+      }
+      const row = inspect.prepare('SELECT size FROM uploads WHERE key = ?').get(key);
+      return row ? Number(row.size) : 0;
+    };
+
+    /* Schedule and "late" unit rules. */
+    {
+      const t0 = 1790000000000;
+      check(isWindowPhotoLate(t0, t0) === false
+        && isWindowPhotoLate(t0 + WINDOW_LATE_AFTER_MS, t0) === false
+        && isWindowPhotoLate(t0 + WINDOW_LATE_AFTER_MS + 1, t0) === true,
+      'window rule: a photo is late only after two full hours past the window');
+      check(windowAtForDay('2026-12-25', () => 0) === tehranWallToUtc('2026-12-25', 10 * 60)
+        && windowAtForDay('2026-12-25', () => 0.5) === tehranWallToUtc('2026-12-25', 16 * 60)
+        && windowAtForDay('2026-12-25', () => 0.999999999) === tehranWallToUtc('2026-12-25', 22 * 60 - 1),
+      'window rule: random window time spans 10:00 (inclusive) to 22:00 (exclusive) Tehran on whole minutes');
+      check(tehranDayKey(tehranWallToUtc('2026-12-25', 0)) === '2026-12-25'
+        && tehranDayKey(tehranWallToUtc('2026-12-25', 23 * 60 + 59)) === '2026-12-25'
+        && addDays('2026-12-31', 1) === '2027-01-01',
+      'window rule: Asia/Tehran calendar day keys are stable across midnight and year boundaries');
+    }
+
+    const winAnon = new Client();
+    const winA = new Client();
+    const winB = new Client();
+    const winC = new Client();
+    const winD = new Client();
+    const winE = new Client();
+    const winF = new Client();
+    const wa = await signup(winA, 'v10wina');
+    const wb = await signup(winB, 'v10winb');
+    const wc = await signup(winC, 'v10winc');
+    const wd = await signup(winD, 'v10wind');
+    const we = await signup(winE, 'v10wine');
+    const wf = await signup(winF, 'v10winf');
+
+    /* Every Window route requires a session. */
+    {
+      const guarded = [
+        ['GET', '/api/window'],
+        ['GET', '/api/window/photos'],
+        ['POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'x.png' })],
+        ['GET', '/api/window/photos/1'],
+        ['DELETE', '/api/window/photos/1'],
+      ];
+      for (const [method, path, body] of guarded) {
+        const res = await winAnon.call(method, path, body);
+        check(res.status === 401, `window ${method} ${path} requires sign-in`);
+      }
+    }
+
+    /* The daily schedule is shared by everyone, random within 10:00-22:00
+     * Asia/Tehran, and stored once per day. */
+    const firstState = await winA.call('GET', '/api/window');
+    const firstWin = firstState.data && firstState.data.window;
+    check(firstState.status === 200 && !!firstWin, 'signed-in user can read the Window state');
+    {
+      const day = firstWin.day;
+      const openAt = tehranWallToUtc(day, 10 * 60);
+      const closeAt = tehranWallToUtc(day, 22 * 60);
+      const tomorrow = addDays(day, 1);
+      const nextOpenAt = tehranWallToUtc(tomorrow, 10 * 60);
+      const nextCloseAt = tehranWallToUtc(tomorrow, 22 * 60);
+      check(day === tehranDayKey(firstWin.serverNow)
+        && firstWin.windowAt >= openAt && firstWin.windowAt < closeAt
+        && firstWin.windowAt % 60000 === 0,
+      'the day window is a whole minute between 10:00 and 22:00 Asia/Tehran');
+      check(firstWin.lateAfter === firstWin.windowAt + WINDOW_LATE_AFTER_MS,
+        'Window state reports lateAfter as exactly two hours after windowAt');
+      check(firstWin.open === (firstWin.serverNow >= firstWin.windowAt),
+        'Window open flag follows the stored window time');
+      if (firstWin.open) {
+        check(firstWin.nextWindowAt >= nextOpenAt && firstWin.nextWindowAt < nextCloseAt
+          && firstWin.nextWindowAt % 60000 === 0 && firstWin.nextWindowAt > firstWin.windowAt,
+        'the next window is tomorrow at another whole minute between 10:00 and 22:00 Tehran');
+      } else {
+        check(firstWin.nextWindowAt === firstWin.windowAt,
+          'before today\'s window opens, the next window is today\'s stored window time');
+      }
+      check(firstWin.mine === null && firstWin.count === 0 && firstWin.canSubmit === firstWin.open
+        && firstWin.late === (firstWin.open && isWindowPhotoLate(firstWin.serverNow, firstWin.windowAt)),
+      'a fresh account has no photo, count 0, and can submit only while open');
+      const todayRow = dayRowFor(day);
+      check(!!todayRow && Number(todayRow.window_at) === firstWin.windowAt && !!dayRowFor(tomorrow),
+        'the day and tomorrow rows are stored server-side once');
+      const secondState = await winA.call('GET', '/api/window');
+      const otherState = await winB.call('GET', '/api/window');
+      check(secondState.data.window.day === firstWin.day
+        && secondState.data.window.windowAt === firstWin.windowAt
+        && secondState.data.window.nextWindowAt === firstWin.nextWindowAt
+        && otherState.data.window.day === firstWin.day
+        && otherState.data.window.windowAt === firstWin.windowAt
+        && otherState.data.window.nextWindowAt === firstWin.nextWindowAt,
+      'everyone sees the same stored window time, and repeated reads never re-randomize it');
+      const emptyList = await winA.call('GET', '/api/window/photos');
+      check(emptyList.status === 200 && emptyList.data.day === firstWin.day
+        && emptyList.data.windowAt === firstWin.windowAt && emptyList.data.photos.length === 0
+        && emptyList.data.count === 0 && emptyList.data.nextBefore === null,
+      'an empty day returns no photos and no next page cursor');
+    }
+
+    /* Closed window refuses uploads with a stable error code. */
+    {
+      forceClosed();
+      const closedState = await winC.call('GET', '/api/window');
+      check(closedState.status === 200 && closedState.data.window.open === false
+        && closedState.data.window.canSubmit === false && closedState.data.window.late === false,
+      'before the day window opens, the state is closed and submission is disabled');
+      const closedUpload = await winC.call(
+        'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'closed.png' }),
+      );
+      check(closedUpload.status === 403 && closedUpload.data.code === 'WINDOW_CLOSED'
+        && closedUpload.data.error === 'The window is not open right now.',
+      'uploading while the window is closed is refused with WINDOW_CLOSED');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ?').get(wc.id).n === 0,
+        'a refused closed-window upload stores no row');
+    }
+
+    /* Open window: EXIF/GPS is stripped server-side, captions clamp to 140,
+     * and the photo appears on the day board. */
+    const exifPayload = Buffer.concat([
+      Buffer.from('Exif\0\0', 'binary'),
+      Buffer.from('GPS 35.6892N 51.3890E secret-location', 'ascii'),
+    ]);
+    const exifApp1 = Buffer.alloc(4 + exifPayload.length);
+    exifApp1[0] = 0xff;
+    exifApp1[1] = 0xe1;
+    exifApp1.writeUInt16BE(exifPayload.length + 2, 2);
+    exifPayload.copy(exifApp1, 4);
+    const jfifPayload = Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'binary');
+    const jfifApp0 = Buffer.alloc(4 + jfifPayload.length);
+    jfifApp0[0] = 0xff;
+    jfifApp0[1] = 0xe0;
+    jfifApp0.writeUInt16BE(jfifPayload.length + 2, 2);
+    jfifPayload.copy(jfifApp0, 4);
+    const exifJpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8]), exifApp1, jfifApp0,
+      Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]),
+      Buffer.from([0x12, 0x34, 0x56, 0x78, 0xff, 0xd9]),
+    ]);
+
+    const openInfo = forceOpen();
+    const openState = await winA.call('GET', '/api/window');
+    check(openState.status === 200 && openState.data.window.open === true
+      && openState.data.window.late === false && openState.data.window.canSubmit === true
+      && openState.data.window.windowAt === openInfo.windowAt,
+    'during the open window, the state is open and not late');
+    const longCaption = `  ${'w'.repeat(170)}  `;
+    const uploadA = await winA.call(
+      'POST', '/api/window/photos',
+      windowForm(exifJpeg, { caption: longCaption, name: 'window-with-exif.jpg', type: 'image/jpeg' }),
+    );
+    const photoA = uploadA.data && uploadA.data.photo;
+    const keyA = photoA ? windowKey(photoA) : '';
+    check(uploadA.status === 201 && !!photoA && photoA.day === openInfo.today
+      && photoA.caption.length === WINDOW_CAPTION_MAX
+      && photoA.caption === 'w'.repeat(WINDOW_CAPTION_MAX)
+      && photoA.late === false && photoA.isMine === true
+      && photoA.author && photoA.author.username === 'v10wina' && photoA.author.isCreator === false
+      && /^window_[a-f0-9]+\.jpg$/.test(keyA),
+    'an open-window upload returns 201 with clamped caption, author, and a window_ upload key');
+    check(!!photoA && uploadA.data.window.mine && uploadA.data.window.mine.id === photoA.id
+      && uploadA.data.window.mine.status === 'live' && uploadA.data.window.canSubmit === false
+      && uploadA.data.window.count === 1,
+    'the owner immediately sees their live photo and can no longer submit today');
+    {
+      const expected = Buffer.from(stripImageMetadata(exifJpeg));
+      const servedA = await serve(new Client(), photoA.image);
+      const servedBytes = Buffer.from(servedA.body);
+      check(expected.length < exifJpeg.length && !expected.includes(Buffer.from('Exif'))
+        && !expected.includes(Buffer.from('secret-location')),
+      'server metadata stripping removes the EXIF APP1 segment');
+      check(servedA.status === 200 && servedBytes.length === expected.length
+        && Buffer.compare(servedBytes, expected) === 0
+        && !servedBytes.includes(Buffer.from('Exif'))
+        && !servedBytes.includes(Buffer.from('secret-location'))
+        && servedBytes.includes(Buffer.from('JFIF')),
+      'served window photo has no EXIF/GPS bytes and keeps the image payload');
+      check(windowUploadExists(keyA) && windowUploadSize(keyA) === expected.length,
+        'stored window upload contains exactly the stripped bytes');
+      const stateAfter = await winA.call('GET', '/api/window');
+      check(stateAfter.data.window.mine && stateAfter.data.window.mine.id === photoA.id
+        && stateAfter.data.window.mine.image === photoA.image
+        && stateAfter.data.window.mine.status === 'live'
+        && stateAfter.data.window.count === 1 && stateAfter.data.window.canSubmit === false,
+      'state after upload reports the live own photo and blocks resubmission');
+      const listB = await winB.call('GET', '/api/window/photos');
+      check(listB.status === 200 && listB.data.photos.length === 1
+        && listB.data.count === 1 && listB.data.windowAt === openInfo.windowAt
+        && listB.data.nextBefore === null
+        && listB.data.photos[0].id === photoA.id
+        && listB.data.photos[0].isMine === false
+        && listB.data.photos[0].author.username === 'v10wina'
+        && listB.data.photos[0].caption === 'w'.repeat(WINDOW_CAPTION_MAX),
+      'another signed-in viewer sees the photo with author and caption in the day list');
+      const detailB = await winB.call('GET', `/api/window/photos/${photoA.id}`);
+      check(detailB.status === 200 && detailB.data.photo.id === photoA.id
+        && detailB.data.photo.image === photoA.image && detailB.data.photo.isMine === false,
+      'window photo detail is readable by another signed-in viewer');
+      const storageA = await winA.call('GET', '/api/me/storage');
+      check(storageA.status === 200 && storageA.data.counts.images >= 1
+        && storageA.data.largest.some((item) => item.key === keyA),
+      'storage breakdown includes a live window photo');
+      const secondA = await winA.call(
+        'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'second.png' }),
+      );
+      check(secondA.status === 409 && secondA.data.code === 'WINDOW_ALREADY_SHARED',
+        'a second photo from the same person on the same day is refused with WINDOW_ALREADY_SHARED');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ? AND day = ?').get(wa.id, openInfo.today).n === 1,
+        'only one window photo row exists for the user and day');
+    }
+
+    /* Concurrent submissions still produce exactly one photo. */
+    const photoB = await (async () => {
+      const [r1, r2] = await Promise.all([
+        winB.call('POST', '/api/window/photos', windowForm(POSTER_PNG, {
+          caption: 'B window', name: 'b1.png', type: 'image/png', field: 'image',
+        })),
+        winB.call('POST', '/api/window/photos', windowForm(ALT_POSTER_PNG, {
+          caption: 'B window', name: 'b2.png', type: 'image/png', field: 'photo',
+        })),
+      ]);
+      const statuses = [r1.status, r2.status].sort((x, y) => x - y);
+      const winner = r1.status === 201 ? r1 : r2;
+      const loser = r1.status === 201 ? r2 : r1;
+      check(statuses[0] === 201 && statuses[1] === 409
+        && loser.data.code === 'WINDOW_ALREADY_SHARED'
+        && winner.data.photo.caption === 'B window'
+        && winner.data.photo.day === openInfo.today,
+      'two concurrent uploads from one person yield one 201 and one 409');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ? AND day = ?').get(wb.id, openInfo.today).n === 1,
+        'concurrent submissions still leave exactly one window photo row');
+      return winner.data.photo;
+    })();
+    const keyB = windowKey(photoB);
+
+    /* Invalid uploads never create a row or consume the daily slot. */
+    {
+      const noFile = await winC.call('POST', '/api/window/photos', windowForm(null, { caption: 'no file' }));
+      check(noFile.status === 400 && noFile.data.error === 'Choose a photo from your window.',
+        'a window upload without a photo is rejected');
+      const notImage = await winC.call('POST', '/api/window/photos', windowForm(
+        Buffer.from('this is not an image at all'), { name: 'fake.png', type: 'image/png' },
+      ));
+      check(notImage.status === 400 && /JPG, PNG, GIF or WEBP/.test(notImage.data.error || ''),
+        'a non-image window upload is rejected by magic bytes');
+      const huge = Buffer.concat([POSTER_PNG, Buffer.alloc(WINDOW_MAX_IMAGE_BYTES + 1 - POSTER_PNG.length)]);
+      const tooLarge = await winC.call('POST', '/api/window/photos', windowForm(
+        huge, { name: 'huge.png', type: 'image/png' },
+      ));
+      check(tooLarge.status === 413 && /too large/i.test(tooLarge.data.error || ''),
+        'a window upload over 1.8 MB is rejected with 413');
+      const stillOpen = await winC.call('GET', '/api/window');
+      check(stillOpen.data.window.canSubmit === true && stillOpen.data.window.mine === null
+        && inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ?').get(wc.id).n === 0,
+      'rejected uploads leave the daily slot available');
+    }
+
+    const uploadC = await winC.call(
+      'POST', '/api/window/photos', windowForm(POSTER_PNG, { caption: 'C window', name: 'c.png', type: 'image/png' }),
+    );
+    const photoC = uploadC.data && uploadC.data.photo;
+    const keyC = photoC ? windowKey(photoC) : '';
+    check(uploadC.status === 201 && !!photoC && photoC.late === false && photoC.caption === 'C window',
+      'a valid window upload succeeds after rejected attempts');
+
+    /* Late rule: more than two hours after the stored window is marked late. */
+    const lateAt = Date.now() - WINDOW_LATE_AFTER_MS - 60_000;
+    forceOpen(lateAt);
+    const lateState = await winD.call('GET', '/api/window');
+    check(lateState.status === 200 && lateState.data.window.open === true
+      && lateState.data.window.late === true
+      && lateState.data.window.windowAt === lateAt
+      && lateState.data.window.lateAfter === lateAt + WINDOW_LATE_AFTER_MS
+      && lateState.data.window.lateAfter < lateState.data.window.serverNow,
+    'the state marks the window late after two hours and reports the exact cutoff');
+    const uploadD = await winD.call(
+      'POST', '/api/window/photos', windowForm(ALT_POSTER_PNG, { caption: 'D late window', name: 'd.png', type: 'image/png' }),
+    );
+    const photoD = uploadD.data && uploadD.data.photo;
+    const keyD = photoD ? windowKey(photoD) : '';
+    check(uploadD.status === 201 && !!photoD && photoD.late === true
+      && photoD.createdAt > uploadD.data.window.lateAfter
+      && uploadD.data.window.late === true && uploadD.data.window.mine.late === true,
+    'a photo uploaded after the two-hour cutoff is stored and marked late');
+    {
+      const lateList = await winA.call('GET', '/api/window/photos');
+      check(lateList.data.photos[0].id === photoD.id && lateList.data.photos[0].late === true,
+        'the day list exposes the late flag on the newest photo');
+    }
+
+    forceOpen();
+    const uploadE = await winE.call(
+      'POST', '/api/window/photos', windowForm(ALT_POSTER_PNG, { caption: 'E window', name: 'e.png', type: 'image/png' }),
+    );
+    const photoE = uploadE.data && uploadE.data.photo;
+    const keyE = photoE ? windowKey(photoE) : '';
+    check(uploadE.status === 201 && !!photoE && photoE.late === false,
+      'a photo inside the first two hours is not late');
+
+    /* Paging: newest first, cursor by id, no overlap. */
+    {
+      const page1 = await winA.call('GET', '/api/window/photos?limit=2');
+      check(page1.status === 200 && page1.data.count === 5
+        && page1.data.photos.map((p) => p.id).join(',') === [photoE.id, photoD.id].join(',')
+        && page1.data.nextBefore === photoD.id,
+      'first page returns the two newest photos and a nextBefore cursor');
+      const page2 = await winA.call('GET', `/api/window/photos?limit=2&before=${page1.data.nextBefore}`);
+      check(page2.status === 200 && page2.data.photos.map((p) => p.id).join(',') === [photoC.id, photoB.id].join(',')
+        && page2.data.nextBefore === photoB.id && page2.data.count === 5,
+      'second page continues strictly older without overlap');
+      const page3 = await winA.call('GET', `/api/window/photos?limit=2&before=${page2.data.nextBefore}`);
+      check(page3.status === 200 && page3.data.photos.length === 1
+        && page3.data.photos[0].id === photoA.id && page3.data.nextBefore === null,
+      'last page returns the remaining photo and no nextBefore');
+      const all = [...page1.data.photos, ...page2.data.photos, ...page3.data.photos];
+      check(new Set(all.map((p) => p.id)).size === 5
+        && all.every((p, i) => i === 0 || all[i - 1].id > p.id),
+      'paging returns every live photo once in descending id order');
+    }
+
+    /* Mutes hide photos in both directions, and expired temporary mutes do not. */
+    {
+      const muteAC = await winA.call('POST', '/api/users/v10winc/mute');
+      const listAMuted = await winA.call('GET', '/api/window/photos');
+      const listBMuted = await winB.call('GET', '/api/window/photos');
+      const detailAMuted = await winA.call('GET', `/api/window/photos/${photoC.id}`);
+      check(muteAC.status === 200 && listAMuted.data.count === 4
+        && !listAMuted.data.photos.some((p) => p.id === photoC.id)
+        && listBMuted.data.count === 5 && listBMuted.data.photos.some((p) => p.id === photoC.id)
+        && detailAMuted.status === 404,
+      'muting an author hides their window photo from the muter only');
+      await winC.call('POST', '/api/users/v10wina/mute');
+      const listCMuted = await winC.call('GET', '/api/window/photos');
+      const listAStill = await winA.call('GET', '/api/window/photos');
+      check(listCMuted.data.count === 4 && !listCMuted.data.photos.some((p) => p.id === photoA.id)
+        && listAStill.data.count === 4,
+      'a mute in the other direction also hides the muter\'s photo from the viewer');
+      await winA.call('DELETE', '/api/users/v10winc/mute');
+      const listAStillBlocked = await winA.call('GET', '/api/window/photos');
+      check(listAStillBlocked.data.count === 4,
+        'removing only one side of a two-way mute keeps the other direction hidden');
+      await winC.call('DELETE', '/api/users/v10wina/mute');
+      const listARestored = await winA.call('GET', '/api/window/photos');
+      const listCRestored = await winC.call('GET', '/api/window/photos');
+      check(listARestored.data.count === 5 && listCRestored.data.count === 5,
+        'removing both mutes restores the photos');
+      await winA.call('POST', '/api/users/v10winc/mute', { hours: 1 });
+      const tempHidden = await winA.call('GET', '/api/window/photos');
+      inspect.prepare('UPDATE mute_expiries SET expires_at = ? WHERE user_id = ? AND muted_id = ?')
+        .run(Date.now() - 1000, wa.id, wc.id);
+      const tempExpired = await winA.call('GET', '/api/window/photos');
+      check(tempHidden.data.count === 4 && tempExpired.data.count === 5,
+        'an expired temporary mute no longer hides the window photo');
+      await winA.call('DELETE', '/api/users/v10winc/mute');
+    }
+
+    /* Reporting and moderation removal apply to window photos, and an accepted
+     * appeal restores the same photo. */
+    {
+      const selfReport = await winC.call('POST', '/api/reports', {
+        targetType: 'window', targetId: photoC.id, reason: 'spam', note: 'self',
+      });
+      check(selfReport.status === 400, 'a person cannot report their own window photo');
+      const reportC = await winB.call('POST', '/api/reports', {
+        targetType: 'window', targetId: photoC.id, reason: 'spam', note: 'Window report test',
+      });
+      check(reportC.status === 201 && reportC.data.report.targetType === 'window'
+        && reportC.data.report.targetId === photoC.id
+        && reportC.data.report.available === true
+        && reportC.data.report.target && reportC.data.report.target.href === `/window?photo=${photoC.id}`
+        && reportC.data.report.target.label === 'C window',
+      'a window photo can be reported and the report preview links to the photo');
+      const reportId = reportC.data.report.id;
+      const creatorReports = await creator.call('GET', '/api/reports');
+      const creatorRow = creatorReports.data.reports.find((row) => row.id === reportId);
+      check(!!creatorRow && creatorRow.targetType === 'window' && creatorRow.targetId === photoC.id
+        && creatorRow.target && creatorRow.target.href === `/window?photo=${photoC.id}`
+        && creatorRow.owner && creatorRow.owner.username === 'v10winc',
+      'the creator moderation queue shows the reported window photo and its owner');
+      const removeC = await creator.call('POST', `/api/reports/${reportId}/actions`, {
+        action: 'remove_post', reason: 'Window photo violated the rules', note: 'Removed in Part 3 test',
+      });
+      check(removeC.status === 200 && removeC.data.action.action === 'remove_post'
+        && removeC.data.report.status === 'resolved',
+      'creator can remove a reported window photo with the remove_post action');
+      const moderationActionId = removeC.data.action.id;
+      const removalRow = inspect.prepare('SELECT * FROM window_removals WHERE photo_id = ?').get(photoC.id);
+      check(!!removalRow && Number(removalRow.report_id) === reportId
+        && removalRow.removed_reason === 'Window photo violated the rules'
+        && removalRow.restored_at === null,
+      'moderation removal is recorded in window_removals');
+      const listBRemoved = await winB.call('GET', '/api/window/photos');
+      const detailBRemoved = await winB.call('GET', `/api/window/photos/${photoC.id}`);
+      const imgRemoved = await serve(new Client(), `/img/${keyC}`);
+      check(listBRemoved.data.count === 4 && !listBRemoved.data.photos.some((p) => p.id === photoC.id)
+        && detailBRemoved.status === 404 && imgRemoved.status === 404,
+      'a removed window photo disappears from list/detail and is not served from /img');
+      check(windowUploadExists(keyC),
+        'moderation removal keeps the upload bytes so the photo can be restored');
+      const stateCRemoved = await winC.call('GET', '/api/window');
+      check(stateCRemoved.data.window.mine && stateCRemoved.data.window.mine.status === 'removed'
+        && stateCRemoved.data.window.mine.image === null
+        && stateCRemoved.data.window.mine.removedReason === 'Window photo violated the rules'
+        && stateCRemoved.data.window.canSubmit === false,
+      'the owner sees the photo as removed with the reason and cannot re-upload that day');
+      const reuploadRemoved = await winC.call(
+        'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'again.png' }),
+      );
+      check(reuploadRemoved.status === 409 && reuploadRemoved.data.code === 'WINDOW_ALREADY_SHARED',
+        'a moderation-removed photo still occupies the one-per-day slot');
+      const reportRemoved = await winA.call('POST', '/api/reports', {
+        targetType: 'window', targetId: photoC.id, reason: 'spam', note: 'again',
+      });
+      check(reportRemoved.status === 404, 'a removed window photo cannot be reported again');
+      const queueAfterRemove = await creator.call('GET', '/api/reports');
+      const rowAfterRemove = queueAfterRemove.data.reports.find((row) => row.id === reportId);
+      check(rowAfterRemove && rowAfterRemove.status === 'resolved'
+        && rowAfterRemove.actions.some((entry) => entry.action === 'remove_post'),
+      'the moderation queue keeps the resolved window report and its remove_post action');
+      const removeAgain = await creator.call('POST', `/api/reports/${reportId}/actions`, {
+        action: 'remove_post', reason: 'again',
+      });
+      check(removeAgain.status === 400, 'removing an already removed window photo is refused');
+      const noticesC = await winC.call('GET', '/api/notifications');
+      const removedNotice = noticesC.data.notifications.find((n) => n.type === 'moderation_window_removed');
+      check(!!removedNotice && removedNotice.body === 'Window photo violated the rules'
+        && removedNotice.actor && removedNotice.actor.username === 'v10creator',
+      'the owner receives a moderation_window_removed notification with the reason');
+      const modStateC = await winC.call('GET', '/api/me/moderation');
+      const historyRow = modStateC.data.history.find((row) => row.targetType === 'window' && row.targetId === photoC.id);
+      check(!!historyRow && historyRow.action === 'remove_post'
+        && historyRow.reason === 'Window photo violated the rules' && historyRow.appealable === true,
+      'the owner moderation history exposes the window removal and its reason');
+      const appealC = await winC.call('POST', '/api/appeals', {
+        moderationActionId, message: 'Please restore my window photo.',
+      });
+      check(appealC.status === 201 && appealC.data.appeal.targetType === 'window_removal'
+        && appealC.data.appeal.targetId === photoC.id
+        && appealC.data.appeal.status === 'pending'
+        && appealC.data.appeal.moderationActionId === moderationActionId,
+      'the owner can appeal a window photo removal as window_removal');
+      const appealsList = await creator.call('GET', '/api/moderation/appeals?status=pending');
+      const appealRow = appealsList.data.appeals.find((row) => row.id === appealC.data.appeal.id);
+      check(!!appealRow && appealRow.targetType === 'window_removal' && appealRow.targetId === photoC.id
+        && appealRow.action && appealRow.action.action === 'remove_post'
+        && appealRow.user && appealRow.user.username === 'v10winc',
+      'the creator appeal queue shows the window removal appeal');
+      const decideC = await creator.call('POST', `/api/moderation/appeals/${appealC.data.appeal.id}/decision`, {
+        decision: 'accept', note: 'Restored after review',
+      });
+      check(decideC.status === 200 && decideC.data.appeal.status === 'accepted'
+        && decideC.data.appeal.decisionNote === 'Restored after review',
+      'the creator can accept the window removal appeal');
+      const restoredRow = inspect.prepare('SELECT * FROM window_removals WHERE photo_id = ?').get(photoC.id);
+      check(!!restoredRow && restoredRow.restored_at !== null
+        && restoredRow.restored_reason === 'Restored after review',
+      'an accepted appeal marks the window removal restored');
+      const listBRestored = await winB.call('GET', '/api/window/photos');
+      const detailBRestored = await winB.call('GET', `/api/window/photos/${photoC.id}`);
+      const imgRestored = await serve(new Client(), `/img/${keyC}`);
+      check(listBRestored.data.count === 5 && listBRestored.data.photos.some((p) => p.id === photoC.id)
+        && detailBRestored.status === 200 && imgRestored.status === 200
+        && Buffer.compare(Buffer.from(imgRestored.body), POSTER_PNG) === 0,
+      'accepting the appeal restores the same window photo in list, detail and /img');
+      const stateCRestored = await winC.call('GET', '/api/window');
+      check(stateCRestored.data.window.mine && stateCRestored.data.window.mine.status === 'live'
+        && stateCRestored.data.window.mine.image === photoC.image
+        && stateCRestored.data.window.mine.removedReason === ''
+        && stateCRestored.data.window.canSubmit === false,
+      'the owner sees the restored photo as live again');
+    }
+
+    /* Owners can delete their own photo; the bytes are removed and the day's
+     * slot stays used. */
+    {
+      const storageBeforeDelete = await winD.call('GET', '/api/me/storage');
+      check(storageBeforeDelete.data.counts.images >= 1
+        && storageBeforeDelete.data.largest.some((item) => item.key === keyD),
+      'storage breakdown includes the owner\'s window photo before deletion');
+      const foreignDelete = await winA.call('DELETE', `/api/window/photos/${photoD.id}`);
+      check(foreignDelete.status === 403 && foreignDelete.data.error === 'That is not your window photo.',
+        'someone else cannot delete another person\'s window photo');
+      check((await winA.call('GET', `/api/window/photos/${photoD.id}`)).status === 200,
+        'a refused foreign delete leaves the photo live');
+      const deleteD = await winD.call('DELETE', `/api/window/photos/${photoD.id}`);
+      check(deleteD.status === 200 && deleteD.data.ok === true
+        && deleteD.data.window.mine && deleteD.data.window.mine.status === 'deleted'
+        && deleteD.data.window.mine.image === null
+        && deleteD.data.window.canSubmit === false,
+      'the owner can delete their window photo and the state shows it deleted');
+      const rowD = inspect.prepare('SELECT * FROM window_photos WHERE id = ?').get(photoD.id);
+      check(!!rowD && rowD.deleted_at !== null && rowD.image_key === keyD
+        && !windowUploadExists(keyD) && (await serve(new Client(), `/img/${keyD}`)).status === 404,
+      'owner deletion soft-deletes the row, removes upload bytes and makes /img return 404');
+      const listBAfterD = await winB.call('GET', '/api/window/photos');
+      check(listBAfterD.data.count === 4 && !listBAfterD.data.photos.some((p) => p.id === photoD.id)
+        && (await winB.call('GET', `/api/window/photos/${photoD.id}`)).status === 404,
+      'a deleted window photo is hidden from the list and detail');
+      const deleteAgain = await winD.call('DELETE', `/api/window/photos/${photoD.id}`);
+      check(deleteAgain.status === 404, 'deleting an already deleted window photo returns 404');
+      const reuploadD = await winD.call(
+        'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'again.png' }),
+      );
+      check(reuploadD.status === 409 && reuploadD.data.code === 'WINDOW_ALREADY_SHARED',
+        'a deleted photo still occupies the one-per-day slot');
+      const reportDeleted = await winA.call('POST', '/api/reports', {
+        targetType: 'window', targetId: photoD.id, reason: 'spam', note: 'deleted',
+      });
+      check(reportDeleted.status === 404, 'a deleted window photo cannot be reported');
+      const storageAfterDelete = await winD.call('GET', '/api/me/storage');
+      check(storageAfterDelete.data.counts.images === 0
+        && !storageAfterDelete.data.largest.some((item) => item.key === keyD),
+      'deleting the window photo removes it from the storage breakdown');
+    }
+
+    /* Suspended, deactivated and deleted authors are hidden from everyone. */
+    {
+      const suspResult = inspect.prepare(
+        `INSERT INTO user_restrictions
+           (user_id, moderator_id, kind, reason, note, starts_at, expires_at, lifted_at, lifted_by, created_at)
+         VALUES (?, ?, 'suspension', 'Test suspension', '', ?, NULL, NULL, NULL, ?)`,
+      ).run(we.id, creatorUser.id, Date.now(), Date.now());
+      const listSusp = await winB.call('GET', '/api/window/photos');
+      const detailSusp = await winB.call('GET', `/api/window/photos/${photoE.id}`);
+      check(listSusp.data.count === 3 && !listSusp.data.photos.some((p) => p.id === photoE.id)
+        && detailSusp.status === 404,
+      'a suspended author\'s window photo is hidden from list and detail');
+      inspect.prepare('UPDATE user_restrictions SET lifted_at = ? WHERE id = ?').run(Date.now(), Number(suspResult.lastInsertRowid));
+      const listUnsusp = await winB.call('GET', '/api/window/photos');
+      check(listUnsusp.data.count === 4 && listUnsusp.data.photos.some((p) => p.id === photoE.id),
+        'lifting the suspension restores the author\'s window photo');
+      inspect.prepare('UPDATE users SET deactivated_at = ? WHERE id = ?').run(Date.now(), we.id);
+      const listDeact = await winB.call('GET', '/api/window/photos');
+      const detailDeact = await winB.call('GET', `/api/window/photos/${photoE.id}`);
+      check(listDeact.data.count === 3 && !listDeact.data.photos.some((p) => p.id === photoE.id)
+        && detailDeact.status === 404,
+      'a deactivated author\'s window photo is hidden');
+      inspect.prepare('UPDATE users SET deactivated_at = NULL WHERE id = ?').run(we.id);
+      check((await winB.call('GET', '/api/window/photos')).data.count === 4,
+        'reactivating the author restores the window photo');
+      const deleteE = await winE.call('DELETE', '/api/me', {
+        password: 'correct-horse-battery', username: 'v10wine',
+      });
+      check(deleteE.status === 200 && deleteE.data.deleted === true,
+        'the window author can delete their account');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ?').get(we.id).n === 0
+        && !windowUploadExists(keyE)
+        && (await serve(new Client(), `/img/${keyE}`)).status === 404,
+      'account deletion removes window photos and their upload bytes');
+      const listAfterE = await winB.call('GET', '/api/window/photos');
+      check(listAfterE.data.count === 3 && !listAfterE.data.photos.some((p) => p.id === photoE.id)
+        && (await winB.call('GET', `/api/window/photos/${photoE.id}`)).status === 404,
+      'a deleted account\'s window photo is gone from the board');
+    }
+
+    /* A photo can still be added to yesterday's open window until today's
+     * window opens, then today has its own slot. */
+    {
+      const nowRoll = Date.now();
+      const todayRoll = tehranDayKey(nowRoll);
+      const yesterdayRoll = addDays(todayRoll, -1);
+      const todayFuture = nowRoll + 60 * 60 * 1000;
+      setDayRow(todayRoll, todayFuture);
+      setDayRow(addDays(todayRoll, 1), nowRoll + 6 * 60 * 60 * 1000);
+      setDayRow(yesterdayRoll, nowRoll - 30 * 60 * 1000);
+      const yesterdayAt = Number(dayRowFor(yesterdayRoll).window_at);
+      const rollState1 = await winF.call('GET', '/api/window');
+      check(rollState1.status === 200 && rollState1.data.window.day === yesterdayRoll
+        && rollState1.data.window.open === true
+        && rollState1.data.window.windowAt === yesterdayAt
+        && rollState1.data.window.nextWindowAt === todayFuture
+        && rollState1.data.window.canSubmit === true,
+      'before today\'s window opens, yesterday\'s still-open window is active');
+      const yesterdayUpload = await winF.call(
+        'POST', '/api/window/photos', windowForm(POSTER_PNG, { caption: 'F yesterday', name: 'f1.png', type: 'image/png' }),
+      );
+      const photoFY = yesterdayUpload.data && yesterdayUpload.data.photo;
+      check(yesterdayUpload.status === 201 && !!photoFY && photoFY.day === yesterdayRoll
+        && yesterdayUpload.data.window.day === yesterdayRoll,
+      'a photo can be added to yesterday\'s window until today\'s window opens');
+      const todayPast = Date.now() - 60_000;
+      setDayRow(todayRoll, todayPast);
+      const rollState2 = await winF.call('GET', '/api/window');
+      check(rollState2.data.window.day === todayRoll && rollState2.data.window.open === true
+        && rollState2.data.window.windowAt === todayPast
+        && rollState2.data.window.canSubmit === true && rollState2.data.window.mine === null,
+      'once today\'s window opens, today becomes active and yesterday stops accepting photos');
+      const todayUpload = await winF.call(
+        'POST', '/api/window/photos', windowForm(ALT_POSTER_PNG, { caption: 'F today', name: 'f2.png', type: 'image/png' }),
+      );
+      const photoFT = todayUpload.data && todayUpload.data.photo;
+      check(todayUpload.status === 201 && !!photoFT && photoFT.day === todayRoll
+        && todayUpload.data.window.day === todayRoll,
+      'the same person gets a fresh slot for today\'s window');
+      const yList = await winF.call('GET', `/api/window/photos?day=${yesterdayRoll}`);
+      const tList = await winF.call('GET', `/api/window/photos?day=${todayRoll}`);
+      check(yList.status === 200 && yList.data.day === yesterdayRoll
+        && yList.data.photos.some((p) => p.id === photoFY.id)
+        && !yList.data.photos.some((p) => p.id === photoFT.id)
+        && tList.status === 200 && tList.data.day === todayRoll
+        && tList.data.photos.some((p) => p.id === photoFT.id)
+        && !tList.data.photos.some((p) => p.id === photoFY.id),
+      'yesterday and today keep separate photo lists');
+      const yUploadClosed = await winD.call('GET', '/api/window');
+      check(yUploadClosed.data.window.day === todayRoll,
+        'everyone now sees today as the active day');
+    }
+
+    /* Daily push fan-out: opt-out, category mute, dead-subscription pruning,
+     * bounded batches, one push per user per day. */
+    {
+      inspect.prepare('UPDATE window_days SET push_done = 1').run();
+      // Reuse the existing window test accounts (ids wa < wb < wc < wd) so
+      // this test stays within the signup rate limit.
+      const wp1 = winA;
+      const wp2 = winB;
+      const wp3 = winC;
+      const wp4 = winD;
+      const wpu1 = wa;
+      const wpu2 = wb;
+      const wpu3 = wc;
+      const wpu4 = wd;
+      const k1 = await makeSubscriptionKeys();
+      const k2 = await makeSubscriptionKeys();
+      const k3 = await makeSubscriptionKeys();
+      const k4 = await makeSubscriptionKeys();
+      const EP_W1 = 'https://push.test/ok/w1';
+      const EP_W2 = 'https://push.test/ok/w2';
+      const EP_W3 = 'https://push.test/gone/w3';
+      const EP_W4 = 'https://push.test/ok/w4';
+      await wp1.call('PUT', '/api/push/preferences', { preferences: { lang: 'fa', windowOfDay: true } });
+      await wp2.call('PUT', '/api/push/preferences', { preferences: { windowOfDay: false } });
+      await wp4.call('PUT', '/api/me/notification-categories', { categories: { posts: false } });
+      const subs = [
+        await wp1.call('POST', '/api/push/subscribe', { endpoint: EP_W1, keys: { p256dh: k1.p256dh, auth: k1.authKey } }),
+        await wp2.call('POST', '/api/push/subscribe', { endpoint: EP_W2, keys: { p256dh: k2.p256dh, auth: k2.authKey } }),
+        await wp3.call('POST', '/api/push/subscribe', { endpoint: EP_W3, keys: { p256dh: k3.p256dh, auth: k3.authKey } }),
+        await wp4.call('POST', '/api/push/subscribe', { endpoint: EP_W4, keys: { p256dh: k4.p256dh, auth: k4.authKey } }),
+      ];
+      check(subs.every((s) => s.status === 200 && s.data.ok === true)
+        && inspect.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get().n === 4,
+      'four window push test devices subscribe before the fan-out');
+
+      const pushDay = tehranDayKey(Date.now());
+      inspect.prepare('UPDATE window_days SET push_done = 1').run();
+      setDayRow(pushDay, Date.now() - 60_000);
+      inspect.prepare(
+        'UPDATE window_days SET notified_at = NULL, push_cursor = 0, push_done = 0 WHERE day = ?',
+      ).run(pushDay);
+      const tickTrigger = async (client) => {
+        const res = await client.call('GET', '/api/window');
+        if (flushBackground) await flushBackground();
+        return res;
+      };
+      const pushRow = () => dayRowFor(pushDay);
+
+      /* Batch 1 claims the first two subscribed users (wp1, wp2). */
+      await tickTrigger(wp1);
+      await waitFor(() => {
+        const row = pushRow();
+        return row && Number(row.push_cursor) === wpu2.id;
+      }, 'first window push batch cursor');
+      await waitForEntries(EP_W1, 0, 'window of day push');
+      const afterFirst = pushRow();
+      check(Number(afterFirst.push_cursor) === wpu2.id && Number(afterFirst.push_done) === 0
+        && Number(afterFirst.notified_at) > 0,
+      'the first tick claims only the first batch of two users and marks notified_at');
+      const firstNotifiedAt = Number(afterFirst.notified_at);
+      check(entriesFor(EP_W1).length === 1 && entriesFor(EP_W2).length === 0
+        && entriesFor(EP_W4).length === 0
+        && !!inspect.prepare('SELECT 1 AS x FROM push_subscriptions WHERE endpoint = ?').get(EP_W3),
+      'only the opted-in first user receives batch 1; opted-out and later users do not');
+      const windowPush = await payloadFrom(k1, entriesFor(EP_W1)[0]);
+      const windowNote = windowPush.notification;
+      check(windowPush.web_push === 8030
+        && windowNote.title === 'پنجرهٔ روز'
+        && windowNote.body === 'از پنجره‌ات یک عکس بگیر.'
+        && windowNote.lang === 'fa' && windowNote.dir === 'rtl'
+        && windowNote.navigate === `${BASE}/#/window`
+        && windowNote.tag === `twenty-wotd-${pushDay}`
+        && windowNote.data.kind === 'window_of_day'
+        && windowNote.data.url === `${BASE}/#/window`,
+      'the daily window push has the localized title/body, RTL direction, tag, URL and kind');
+
+      /* Batch 2 processes wp3 (dead endpoint) and wp4 (category off). */
+      await tickTrigger(wp2);
+      await waitFor(() => {
+        const row = pushRow();
+        return row && Number(row.push_cursor) === wpu4.id;
+      }, 'second window push batch cursor');
+      await waitFor(() => !inspect.prepare('SELECT 1 AS x FROM push_subscriptions WHERE endpoint = ?').get(EP_W3),
+        'dead window push subscription pruned');
+      const afterSecond = pushRow();
+      check(Number(afterSecond.push_cursor) === wpu4.id && Number(afterSecond.push_done) === 0
+        && Number(afterSecond.notified_at) === firstNotifiedAt,
+      'the second tick advances the cursor and leaves notified_at unchanged');
+      check(readLog().some((entry) => entry.endpoint === EP_W3 && entry.status === 410)
+        && entriesFor(EP_W3).length === 0
+        && entriesFor(EP_W4).length === 0 && entriesFor(EP_W2).length === 0
+        && entriesFor(EP_W1).length === 1,
+      'the dead endpoint is pruned on 410, the category-off user gets no push, and wp1 gets no duplicate');
+      check(!!inspect.prepare('SELECT 1 AS x FROM push_subscriptions WHERE endpoint = ?').get(EP_W4),
+        'a live subscription is kept when its category is off');
+
+      /* Batch 3 finds no more users and marks the day done. */
+      await tickTrigger(wp3);
+      await waitFor(() => Number(pushRow().push_done) === 1, 'window push day marked done');
+      const afterThird = pushRow();
+      check(Number(afterThird.push_done) === 1 && Number(afterThird.push_cursor) === wpu4.id
+        && Number(afterThird.notified_at) === firstNotifiedAt,
+      'the final tick marks the day done without moving the cursor or notified_at');
+      await tickTrigger(wp4);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      if (flushBackground) await flushBackground();
+      check(entriesFor(EP_W1).length === 1 && entriesFor(EP_W2).length === 0
+        && entriesFor(EP_W4).length === 0 && Number(pushRow().push_done) === 1,
+      'later ticks after push_done send no duplicate window push');
+    }
+
+    console.log('ok  window of the day: schedule, one-photo-per-day, EXIF stripping, late rule, paging, mutes, reports/moderation/appeals, owner delete, hidden authors, day rollover, daily push');
   }
 
   /* ------------------- Existing profile update intact --------------- */
