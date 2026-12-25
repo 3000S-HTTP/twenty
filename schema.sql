@@ -458,6 +458,43 @@ CREATE TABLE IF NOT EXISTS push_preferences (
   updated_at     INTEGER NOT NULL
 );
 
+-- Window of the Day (additive, mirrored by migrations/20270102_window_of_day.sql).
+-- One shared random window per Asia/Tehran day, one photo per person per day,
+-- and the moderation removal log for those photos.
+CREATE TABLE IF NOT EXISTS window_days (
+  day          TEXT PRIMARY KEY,
+  window_at    INTEGER NOT NULL,
+  notified_at  INTEGER,
+  push_cursor  INTEGER NOT NULL DEFAULT 0,
+  push_done    INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS window_photos (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day         TEXT NOT NULL,
+  image_key   TEXT NOT NULL,
+  caption     TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  deleted_at  INTEGER,
+  UNIQUE (user_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS window_removals (
+  photo_id        INTEGER PRIMARY KEY,
+  removed_by      INTEGER,
+  removed_at      INTEGER NOT NULL,
+  removed_reason  TEXT NOT NULL DEFAULT '',
+  report_id       INTEGER,
+  restored_at     INTEGER,
+  restored_by     INTEGER,
+  restored_reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_window_photos_day  ON window_photos(day, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_window_photos_user ON window_photos(user_id, created_at DESC);
+
 -- Private, per-user, per-conversation mute. Muting a chat is not blocking: the
 -- muted chat keeps receiving messages and keeping its history and unread count,
 -- but stops sending the muting user push and in-app message alerts. Each

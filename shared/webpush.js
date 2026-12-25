@@ -73,7 +73,7 @@ const STRINGS = {
     friendRequest: 'Sent you a friend request',
     friendAccept: 'Accepted your friend request',
     wotdTitle: 'Window of the Day',
-    wotdBody: 'Today’s window is open. Come take a look.',
+    wotdBody: 'Take a photo from your window.',
     rollTitle: 'Your roll is ready',
     rollBody: 'Your photos have been developed. See what came out.',
     testBody: 'Notifications are working on this device.',
@@ -92,7 +92,7 @@ const STRINGS = {
     friendRequest: 'برایت درخواست دوستی فرستاد',
     friendAccept: 'درخواست دوستی‌ات را پذیرفت',
     wotdTitle: 'پنجرهٔ روز',
-    wotdBody: 'پنجرهٔ امروز باز شد. بیا نگاهی بینداز.',
+    wotdBody: 'از پنجره‌ات یک عکس بگیر.',
     rollTitle: 'رول عکاسی‌ات آماده شد',
     rollBody: 'عکس‌هایت ظاهر شدند. ببین چه چیزهایی درآمد.',
     testBody: 'اعلان‌ها روی این دستگاه کار می‌کنند.',
@@ -111,7 +111,7 @@ const STRINGS = {
     friendRequest: 'Vous a envoyé une demande d’ami',
     friendAccept: 'A accepté votre demande d’ami',
     wotdTitle: 'Fenêtre du jour',
-    wotdBody: 'La fenêtre du jour est ouverte. Venez y jeter un œil.',
+    wotdBody: 'Prenez une photo depuis votre fenêtre.',
     rollTitle: 'Votre pellicule est prête',
     rollBody: 'Vos photos sont développées. Découvrez ce qui en est sorti.',
     testBody: 'Les notifications fonctionnent sur cet appareil.',
@@ -635,7 +635,7 @@ export function windowOfDayNotification({
   const code = normalizeLang(lang);
   const strings = STRINGS[code];
   const base = normalizeOrigin(origin);
-  const navigate = customNavigate || (postId ? `${base}/#/p/${postId}` : `${base}/#/`);
+  const navigate = customNavigate || (postId ? `${base}/#/p/${postId}` : `${base}/#/window`);
   const text = preview && trimPreview(body) ? trimPreview(body) : strings.wotdBody;
   return declarativeNotification({
     title: strings.wotdTitle,

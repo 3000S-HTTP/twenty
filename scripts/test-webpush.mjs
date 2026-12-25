@@ -273,7 +273,7 @@ try {
 
     const wotd = windowOfDayNotification({ postId: 12, origin: 'https://twenty.example', lang: 'en', dateKey: '2026-12-25' });
     check(wotd.notification.title === 'Window of the Day'
-      && wotd.notification.body === 'Today’s window is open. Come take a look.'
+      && wotd.notification.body === 'Take a photo from your window.'
       && wotd.notification.navigate === 'https://twenty.example/#/p/12'
       && wotd.notification.tag === 'twenty-wotd-2026-12-25'
       && wotd.notification.data.kind === 'window_of_day',

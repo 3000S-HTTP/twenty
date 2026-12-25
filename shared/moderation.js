@@ -18,7 +18,7 @@ export const isCreatorAccount = (user) => !!user && Number(user.is_creator) === 
 export const roleFor = (row) => (Number(row && row.is_creator) === 1 ? CREATOR_ROLE : USER_ROLE);
 
 /* Reporting ---------------------------------------------------------- */
-export const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user']);
+export const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user', 'window']);
 export const REPORT_REASONS = new Set([
   'spam', 'harassment', 'hate', 'violence', 'sexual', 'selfharm', 'misinformation', 'other',
 ]);
@@ -67,19 +67,22 @@ export function reportStatusForAction(action) {
 }
 
 /* Appeals ------------------------------------------------------------ */
-export const APPEAL_TARGETS = new Set(['warning', 'restriction', 'suspension', 'post_removal']);
+export const APPEAL_TARGETS = new Set(['warning', 'restriction', 'suspension', 'post_removal', 'window_removal']);
 export const APPEAL_STATUSES = new Set(['pending', 'under_review', 'accepted', 'rejected']);
 export const FINAL_APPEAL_STATUSES = new Set(['accepted', 'rejected']);
 export const MAX_APPEAL_MESSAGE = 1500;
 export const MAX_APPEAL_DECISION = 1000;
 export const APPEAL_DAILY_LIMIT = 5;
 
-/** Appeal target type for an appealable moderation action, or null. */
-export function appealTargetForAction(action) {
+/** Appeal target type for an appealable moderation action, or null. Removing
+ *  a Window of the Day photo uses the same moderation action but restores
+ *  through the separate window_removals log so ids can never collide with
+ *  post_removals. */
+export function appealTargetForAction(action, targetType = '') {
   if (action === 'warn') return 'warning';
   if (action === 'restrict') return 'restriction';
   if (action === 'suspend') return 'suspension';
-  if (action === 'remove_post') return 'post_removal';
+  if (action === 'remove_post') return targetType === 'window' ? 'window_removal' : 'post_removal';
   return null;
 }
 
@@ -95,6 +98,7 @@ export const MODERATION_NOTIFICATION_TYPES = [
   'report_update',
   'moderation_warning',
   'moderation_post_removed',
+  'moderation_window_removed',
   'moderation_restricted',
   'moderation_suspended',
   'appeal_new',
@@ -105,6 +109,7 @@ export const MODERATION_TYPE_CATEGORY = {
   report_update: 'account',
   moderation_warning: 'account',
   moderation_post_removed: 'account',
+  moderation_window_removed: 'account',
   moderation_restricted: 'account',
   moderation_suspended: 'account',
   appeal_new: 'account',
@@ -118,6 +123,7 @@ export const MANDATORY_NOTIFICATION_TYPES = new Set([
   'report_update',
   'moderation_warning',
   'moderation_post_removed',
+  'moderation_window_removed',
   'moderation_restricted',
   'moderation_suspended',
   'appeal_new',
