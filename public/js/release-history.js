@@ -14,7 +14,85 @@ import { t, locale } from './i18n.js';
 /* Newest first. `date` is the commit date recorded in Git (ISO, local day). */
 const RELEASES = [
   {
-    id: 'v1001', version: '10.0.0.1', date: '2026-12-22', kind: 'minor', current: true,
+    id: 'v11', version: '11', date: '2026-12-26', kind: 'major', current: true,
+    titleKey: 'history.v11.title', summaryKey: 'history.v11.summary',
+    sections: [
+      { titleKey: 'history.v11.s1.title', pointKeys: ['history.v11.s1.p1', 'history.v11.s1.p2', 'history.v11.s1.p3'] },
+      { titleKey: 'history.v11.s2.title', pointKeys: ['history.v11.s2.p1', 'history.v11.s2.p2', 'history.v11.s2.p3'] },
+    ],
+  },
+  {
+    id: 'v1009', version: '10.0.0.9', date: '2026-12-25', kind: 'minor',
+    titleKey: 'history.v1009.title', summaryKey: 'history.v1009.summary',
+    sections: [
+      { titleKey: 'history.v1009.s1.title', pointKeys: ['history.v1009.s1.p1', 'history.v1009.s1.p2'] },
+      { titleKey: 'history.v1009.s2.title', pointKeys: ['history.v1009.s2.p1'] },
+    ],
+  },
+  {
+    id: 'v1008', version: '10.0.0.8', date: '2026-12-25', kind: 'minor',
+    titleKey: 'history.v1008.title', summaryKey: 'history.v1008.summary',
+    sections: [
+      { titleKey: 'history.v1008.s1.title', pointKeys: ['history.v1008.s1.p1', 'history.v1008.s1.p2'] },
+      { titleKey: 'history.v1008.s2.title', pointKeys: ['history.v1008.s2.p1', 'history.v1008.s2.p2'] },
+    ],
+  },
+  {
+    id: 'v1007', version: '10.0.0.7', date: '2026-12-25', kind: 'minor',
+    titleKey: 'history.v1007.title', summaryKey: 'history.v1007.summary',
+    sections: [
+      { titleKey: 'history.v1007.s1.title', pointKeys: ['history.v1007.s1.p1', 'history.v1007.s1.p2', 'history.v1007.s1.p3'] },
+      { titleKey: 'history.v1007.s2.title', pointKeys: ['history.v1007.s2.p1'] },
+    ],
+  },
+  {
+    id: 'v1006', version: '10.0.0.6', date: '2026-12-25', kind: 'minor',
+    titleKey: 'history.v1006.title', summaryKey: 'history.v1006.summary',
+    sections: [
+      { titleKey: 'history.v1006.s1.title', pointKeys: ['history.v1006.s1.p1'] },
+      { titleKey: 'history.v1006.s2.title', pointKeys: ['history.v1006.s2.p1', 'history.v1006.s2.p2'] },
+      { titleKey: 'history.v1006.s3.title', pointKeys: ['history.v1006.s3.p1'] },
+    ],
+  },
+  {
+    id: 'v1005', version: '10.0.0.5', date: '2026-12-25', kind: 'minor',
+    titleKey: 'history.v1005.title', summaryKey: 'history.v1005.summary',
+    sections: [
+      { titleKey: 'history.v1005.s1.title', pointKeys: ['history.v1005.s1.p1', 'history.v1005.s1.p2'] },
+      { titleKey: 'history.v1005.s2.title', pointKeys: ['history.v1005.s2.p1', 'history.v1005.s2.p2'] },
+      { titleKey: 'history.v1005.s3.title', pointKeys: ['history.v1005.s3.p1'] },
+    ],
+  },
+  {
+    id: 'v1004', version: '10.0.0.4', date: '2026-12-23', kind: 'minor',
+    titleKey: 'history.v1004.title', summaryKey: 'history.v1004.summary',
+    sections: [
+      { titleKey: 'history.v1004.s1.title', pointKeys: ['history.v1004.s1.p1'] },
+      { titleKey: 'history.v1004.s2.title', pointKeys: ['history.v1004.s2.p1'] },
+      { titleKey: 'history.v1004.s3.title', pointKeys: ['history.v1004.s3.p1'] },
+    ],
+  },
+  {
+    id: 'v1003', version: '10.0.0.3', date: '2026-12-23', kind: 'minor',
+    titleKey: 'history.v1003.title', summaryKey: 'history.v1003.summary',
+    sections: [
+      { titleKey: 'history.v1003.s1.title', pointKeys: ['history.v1003.s1.p1'] },
+      { titleKey: 'history.v1003.s2.title', pointKeys: ['history.v1003.s2.p1'] },
+      { titleKey: 'history.v1003.s3.title', pointKeys: ['history.v1003.s3.p1'] },
+      { titleKey: 'history.v1003.s4.title', pointKeys: ['history.v1003.s4.p1'] },
+    ],
+  },
+  {
+    id: 'v1002', version: '10.0.0.2', date: '2026-12-22', kind: 'minor',
+    titleKey: 'history.v1002.title', summaryKey: 'history.v1002.summary',
+    sections: [
+      { titleKey: 'history.v1002.s1.title', pointKeys: ['history.v1002.s1.p1', 'history.v1002.s1.p2'] },
+      { titleKey: 'history.v1002.s2.title', pointKeys: ['history.v1002.s2.p1'] },
+      { titleKey: 'history.v1002.s3.title', pointKeys: ['history.v1002.s3.p1', 'history.v1002.s3.p2'] },
+    ],
+  },
+  {
+    id: 'v1001', version: '10.0.0.1', date: '2026-12-22', kind: 'minor',
     titleKey: 'history.v1001.title', summaryKey: 'history.v1001.summary',
     sections: [
       { titleKey: 'history.v1001.s1.title', pointKeys: ['history.v1001.s1.p1', 'history.v1001.s1.p2', 'history.v1001.s1.p3'] },

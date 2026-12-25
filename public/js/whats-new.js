@@ -11,10 +11,156 @@ import { el, icon, openModal } from './ui.js';
 import { t } from './i18n.js';
 
 /** The application version. Bump together with a new ANNOUNCEMENTS entry. */
-export const APP_VERSION = '10.0.0.1';
+export const APP_VERSION = '11';
 
 /** Newest first. Each announcement has a heading, a lead line and feature groups. */
 export const ANNOUNCEMENTS = {
+  '11': {
+    version: '11',
+    headingKey: 'whatsNew.v11.heading',
+    leadKey: 'whatsNew.v11.lead',
+    groups: [
+      { titleKey: 'history.v11.s1.title', items: [
+        { icon: 'film', titleKey: 'whatsNew.v11.rollTitle', bodyKey: 'history.v11.s1.p1' },
+        { icon: 'sparkle', titleKey: 'whatsNew.v11.darkroomTitle', bodyKey: 'history.v11.s1.p2' },
+        { icon: 'image', titleKey: 'whatsNew.v11.filmStripTitle', bodyKey: 'history.v11.s1.p3' },
+      ] },
+      { titleKey: 'history.v11.s2.title', items: [
+        { icon: 'images', titleKey: 'whatsNew.v11.carouselSwipeTitle', bodyKey: 'history.v11.s2.p1' },
+        { icon: 'crop', titleKey: 'whatsNew.v11.carouselShapeTitle', bodyKey: 'history.v11.s2.p2' },
+        { icon: 'click', titleKey: 'whatsNew.v11.carouselKeysTitle', bodyKey: 'history.v11.s2.p3' },
+      ] },
+    ],
+  },
+  '10.0.0.9': {
+    version: '10.0.0.9',
+    headingKey: 'whatsNew.v1009.heading',
+    leadKey: 'whatsNew.v1009.lead',
+    groups: [
+      { titleKey: 'history.v1009.s1.title', items: [
+        { icon: 'music', titleKey: 'whatsNew.v1009.dockTitle', bodyKey: 'history.v1009.s1.p1' },
+        { icon: 'listOrdered', titleKey: 'whatsNew.v1009.queueTitle', bodyKey: 'history.v1009.s1.p2' },
+      ] },
+      { titleKey: 'history.v1009.s2.title', items: [
+        { icon: 'volume', titleKey: 'whatsNew.v1009.oneSoundTitle', bodyKey: 'history.v1009.s2.p1' },
+      ] },
+    ],
+  },
+  '10.0.0.8': {
+    version: '10.0.0.8',
+    headingKey: 'whatsNew.v1008.heading',
+    leadKey: 'whatsNew.v1008.lead',
+    groups: [
+      { titleKey: 'history.v1008.s1.title', items: [
+        { icon: 'windowDay', titleKey: 'whatsNew.v1008.dailyTitle', bodyKey: 'history.v1008.s1.p1' },
+        { icon: 'camera', titleKey: 'whatsNew.v1008.shareTitle', bodyKey: 'history.v1008.s1.p2' },
+      ] },
+      { titleKey: 'history.v1008.s2.title', items: [
+        { icon: 'window', titleKey: 'whatsNew.v1008.buildingTitle', bodyKey: 'history.v1008.s2.p1' },
+        { icon: 'shield', titleKey: 'whatsNew.v1008.moderationTitle', bodyKey: 'history.v1008.s2.p2' },
+      ] },
+    ],
+  },
+  '10.0.0.7': {
+    version: '10.0.0.7',
+    headingKey: 'whatsNew.v1007.heading',
+    leadKey: 'whatsNew.v1007.lead',
+    groups: [
+      { titleKey: 'history.v1007.s1.title', items: [
+        { icon: 'bell', titleKey: 'whatsNew.v1007.pushTitle', bodyKey: 'history.v1007.s1.p1' },
+        { icon: 'switch', titleKey: 'whatsNew.v1007.typesTitle', bodyKey: 'history.v1007.s1.p2' },
+        { icon: 'shield', titleKey: 'whatsNew.v1007.workerTitle', bodyKey: 'history.v1007.s1.p3' },
+      ] },
+    ],
+  },
+  '10.0.0.6': {
+    version: '10.0.0.6',
+    headingKey: 'whatsNew.v1006.heading',
+    leadKey: 'whatsNew.v1006.lead',
+    groups: [
+      { titleKey: 'history.v1006.s1.title', items: [
+        { icon: 'languages', titleKey: 'whatsNew.v1006.fontsTitle', bodyKey: 'history.v1006.s1.p1' },
+      ] },
+      { titleKey: 'history.v1006.s2.title', items: [
+        { icon: 'activity', titleKey: 'whatsNew.v1006.syncTitle', bodyKey: 'history.v1006.s2.p1' },
+        { icon: 'sparkle', titleKey: 'whatsNew.v1006.viewsTitle', bodyKey: 'history.v1006.s2.p2' },
+      ] },
+      { titleKey: 'history.v1006.s3.title', items: [
+        { icon: 'server', titleKey: 'whatsNew.v1006.bundlesTitle', bodyKey: 'history.v1006.s3.p1' },
+      ] },
+    ],
+  },
+  '10.0.0.5': {
+    version: '10.0.0.5',
+    headingKey: 'whatsNew.v1005.heading',
+    leadKey: 'whatsNew.v1005.lead',
+    groups: [
+      { titleKey: 'history.v1005.s1.title', items: [
+        { icon: 'upload', titleKey: 'whatsNew.v1005.uploadsTitle', bodyKey: 'history.v1005.s1.p1' },
+        { icon: 'file', titleKey: 'whatsNew.v1005.chunksTitle', bodyKey: 'history.v1005.s1.p2' },
+      ] },
+      { titleKey: 'history.v1005.s2.title', items: [
+        { icon: 'video', titleKey: 'whatsNew.v1005.thumbnailsTitle', bodyKey: 'history.v1005.s2.p2' },
+        { icon: 'play', titleKey: 'whatsNew.v1005.streamingTitle', bodyKey: 'history.v1005.s2.p1' },
+      ] },
+      { titleKey: 'history.v1005.s3.title', items: [
+        { icon: 'music', titleKey: 'whatsNew.v1005.clocksTitle', bodyKey: 'history.v1005.s3.p1' },
+      ] },
+    ],
+  },
+  '10.0.0.4': {
+    version: '10.0.0.4',
+    headingKey: 'whatsNew.v1004.heading',
+    leadKey: 'whatsNew.v1004.lead',
+    groups: [
+      { titleKey: 'history.v1004.s1.title', items: [
+        { icon: 'theme', titleKey: 'whatsNew.v1004.chromeTitle', bodyKey: 'history.v1004.s1.p1' },
+      ] },
+      { titleKey: 'history.v1004.s2.title', items: [
+        { icon: 'star2', titleKey: 'whatsNew.v1004.iconsTitle', bodyKey: 'history.v1004.s2.p1' },
+      ] },
+      { titleKey: 'history.v1004.s3.title', items: [
+        { icon: 'moon', titleKey: 'whatsNew.v1004.doomTitle', bodyKey: 'history.v1004.s3.p1' },
+      ] },
+    ],
+  },
+  '10.0.0.3': {
+    version: '10.0.0.3',
+    headingKey: 'whatsNew.v1003.heading',
+    leadKey: 'whatsNew.v1003.lead',
+    groups: [
+      { titleKey: 'history.v1003.s1.title', items: [
+        { icon: 'video', titleKey: 'whatsNew.v1003.compressTitle', bodyKey: 'history.v1003.s1.p1' },
+      ] },
+      { titleKey: 'history.v1003.s2.title', items: [
+        { icon: 'play', titleKey: 'whatsNew.v1003.loadingTitle', bodyKey: 'history.v1003.s2.p1' },
+      ] },
+      { titleKey: 'history.v1003.s3.title', items: [
+        { icon: 'music', titleKey: 'whatsNew.v1003.musicTitle', bodyKey: 'history.v1003.s3.p1' },
+      ] },
+      { titleKey: 'history.v1003.s4.title', items: [
+        { icon: 'shield', titleKey: 'whatsNew.v1003.doomTitle', bodyKey: 'history.v1003.s4.p1' },
+      ] },
+    ],
+  },
+  '10.0.0.2': {
+    version: '10.0.0.2',
+    headingKey: 'whatsNew.v1002.heading',
+    leadKey: 'whatsNew.v1002.lead',
+    groups: [
+      { titleKey: 'history.v1002.s1.title', items: [
+        { icon: 'upload', titleKey: 'whatsNew.v1002.libraryTitle', bodyKey: 'history.v1002.s1.p1' },
+        { icon: 'listOrdered', titleKey: 'whatsNew.v1002.playlistTitle', bodyKey: 'history.v1002.s1.p2' },
+      ] },
+      { titleKey: 'history.v1002.s2.title', items: [
+        { icon: 'video', titleKey: 'whatsNew.v1002.movTitle', bodyKey: 'history.v1002.s2.p1' },
+      ] },
+      { titleKey: 'history.v1002.s3.title', items: [
+        { icon: 'home', titleKey: 'whatsNew.v1002.homeTitle', bodyKey: 'history.v1002.s3.p1' },
+        { icon: 'volume', titleKey: 'whatsNew.v1002.soundTitle', bodyKey: 'history.v1002.s3.p2' },
+      ] },
+    ],
+  },
   '10.0.0.1': {
     version: '10.0.0.1',
     headingKey: 'whatsNew.v1001.heading',
