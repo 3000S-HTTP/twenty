@@ -51,8 +51,13 @@ import {
 import {
   loadVapid, deliverPush, parsePushPrefs, mergePushPrefs, pushPrefsParams, normalizeLang,
   notificationPushType, messageNotification, commentNotification, friendNotification,
-  testNotification, PUSH_LANGS,
+  testNotification, windowOfDayNotification, PUSH_LANGS,
 } from '../shared/webpush.js';
+import {
+  tehranDayKey, addDays, windowAtForDay, isWindowPhotoLate,
+  WINDOW_LATE_AFTER_MS, WINDOW_CAPTION_MAX, WINDOW_MAX_IMAGE_BYTES, WINDOW_PAGE_SIZE, WINDOW_PUSH_BATCH,
+} from '../shared/window.js';
+import { stripImageMetadata } from '../shared/imagestrip.js';
 import {
   HttpError,
   USERNAME_RE,
@@ -146,6 +151,7 @@ const RESTRICTED_HANDLERS = new Set([
   'setFavoriteItemCover', 'setFavoriteCover', 'votePoll', 'closePoll',
   'updateCreatorStation', 'uploadStationMedia', 'deleteStationMedia',
   'uploadStationInit', 'uploadStationPart', 'uploadStationComplete', 'uploadStationCancel',
+  'createWindowPhoto', 'deleteWindowPhoto',
 ]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_VIDEO_POSTER_BYTES = 1_800_000;
@@ -1783,6 +1789,14 @@ function storageBreakdown(_req, res, { user }) {
     // Pre-migration database: no Station media table yet.
   }
 
+  try {
+    for (const row of db.prepare(
+      'SELECT image_key FROM window_photos WHERE user_id = ? AND deleted_at IS NULL',
+    ).all(user.id)) add(row.image_key, 'images');
+  } catch {
+    // Pre-migration database: no Window of the Day tables yet.
+  }
+
   const total = { count: 0, size: 0 };
   for (const category of Object.keys(counts)) {
     total.count += counts[category];
@@ -1798,6 +1812,370 @@ function storageBreakdown(_req, res, { user }) {
     unknownSizes: missingSize,
     checkedAt: now(),
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Window of the Day                                                   */
+/* ------------------------------------------------------------------ */
+
+const WINDOW_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** SQL predicate that hides window photos removed by moderation until an
+ *  accepted appeal restores them. */
+const liveWindowClause = (alias = 'wp') =>
+  `NOT EXISTS (SELECT 1 FROM window_removals wr WHERE wr.photo_id = ${alias}.id AND wr.restored_at IS NULL)`;
+
+function windowPhotoIsRemoved(photoId) {
+  try {
+    const row = db
+      .prepare('SELECT 1 AS x FROM window_removals WHERE photo_id = ? AND restored_at IS NULL LIMIT 1')
+      .get(photoId);
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
+function getWindowDay(day) {
+  try {
+    return db.prepare('SELECT * FROM window_days WHERE day = ?').get(day) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Lazily create the row for one Asia/Tehran day. The random window time is
+ *  picked on the first insert and never changes for that day. */
+function ensureWindowDay(day) {
+  const existing = getWindowDay(day);
+  if (existing) return existing;
+  const stamp = now();
+  const windowAt = windowAtForDay(day);
+  db.prepare(
+    `INSERT OR IGNORE INTO window_days (day, window_at, notified_at, push_cursor, push_done, created_at)
+     VALUES (?, ?, NULL, 0, 0, ?)`,
+  ).run(day, windowAt, stamp);
+  return getWindowDay(day);
+}
+
+/** Which day's window is open (or next) at `stamp`, shared by every user.
+ *  A day stays open from its window time until the next day's window time. */
+function activeWindowDay(stamp = now()) {
+  const today = tehranDayKey(stamp);
+  const tomorrow = addDays(today, 1);
+  const todayRow = ensureWindowDay(today);
+  const tomorrowRow = ensureWindowDay(tomorrow);
+  if (stamp >= Number(todayRow.window_at)) {
+    return {
+      day: today,
+      open: true,
+      windowAt: Number(todayRow.window_at),
+      nextWindowAt: Number(tomorrowRow.window_at),
+    };
+  }
+  const yesterday = addDays(today, -1);
+  const yesterdayRow = getWindowDay(yesterday);
+  if (yesterdayRow && stamp >= Number(yesterdayRow.window_at)) {
+    return {
+      day: yesterday,
+      open: true,
+      windowAt: Number(yesterdayRow.window_at),
+      nextWindowAt: Number(todayRow.window_at),
+    };
+  }
+  return {
+    day: today,
+    open: false,
+    windowAt: Number(todayRow.window_at),
+    nextWindowAt: Number(todayRow.window_at),
+  };
+}
+
+/** SQL visibility rules for a day's photos: live, not removed, active author,
+ *  and (for signed-in viewers) no mute in either direction. */
+function windowPhotoVisibility(day, viewerId, stamp) {
+  const clauses = [
+    'wp.day = ?',
+    'wp.deleted_at IS NULL',
+    liveWindowClause('wp'),
+    'u.deleted_at IS NULL',
+    'u.deactivated_at IS NULL',
+    `NOT EXISTS (
+       SELECT 1 FROM user_restrictions ur
+        WHERE ur.user_id = wp.user_id AND ur.kind = 'suspension'
+          AND ur.lifted_at IS NULL AND (ur.expires_at IS NULL OR ur.expires_at > ?)
+     )`,
+  ];
+  const params = [day, stamp];
+  if (viewerId) {
+    clauses.push(mutedAuthorClause('wp.user_id'));
+    params.push(viewerId, stamp);
+    clauses.push(
+      `wp.user_id NOT IN (
+         SELECT m.user_id FROM mutes m
+         LEFT JOIN mute_expiries e ON e.user_id = m.user_id AND e.muted_id = m.muted_id
+         WHERE m.muted_id = ? AND (e.expires_at IS NULL OR e.expires_at > ?)
+       )`,
+    );
+    params.push(viewerId, stamp);
+  }
+  return { clauses, params };
+}
+
+const WINDOW_PHOTO_SELECT = `SELECT wp.*, u.username AS author_username, u.display_name AS author_display_name,
+         u.avatar AS author_avatar, u.is_creator AS author_is_creator, u.deleted_at AS author_deleted_at
+    FROM window_photos wp JOIN users u ON u.id = wp.user_id`;
+
+function windowPhotoView(row, viewerId, windowAt) {
+  const authorDeleted = !!row.author_deleted_at;
+  return {
+    id: Number(row.id),
+    day: row.day,
+    image: mediaUrl(row.image_key),
+    caption: row.caption || '',
+    createdAt: row.created_at,
+    late: windowAt !== null && windowAt !== undefined ? isWindowPhotoLate(row.created_at, windowAt) : false,
+    isMine: !!viewerId && Number(viewerId) === Number(row.user_id),
+    author: {
+      id: Number(row.user_id),
+      username: row.author_username || '',
+      displayName: authorDeleted ? '' : row.author_display_name || row.author_username || '',
+      avatar: authorDeleted ? null : mediaUrl(row.author_avatar),
+      isCreator: Number(row.author_is_creator) === 1,
+      role: Number(row.author_is_creator) === 1 ? CREATOR_ROLE : USER_ROLE,
+    },
+  };
+}
+
+/** The signed-in owner's own slot for a day, including deleted/removed state. */
+function windowOwnPhotoView(row, windowAt) {
+  const removed = windowPhotoIsRemoved(row.id);
+  const deleted = !!row.deleted_at;
+  let removedReason = '';
+  if (removed) {
+    const removal = db.prepare('SELECT removed_reason FROM window_removals WHERE photo_id = ?').get(row.id);
+    removedReason = removal ? removal.removed_reason || '' : '';
+  }
+  return {
+    id: Number(row.id),
+    day: row.day,
+    status: deleted ? 'deleted' : removed ? 'removed' : 'live',
+    image: (deleted || removed) ? null : mediaUrl(row.image_key),
+    caption: row.caption || '',
+    createdAt: row.created_at,
+    late: isWindowPhotoLate(row.created_at, windowAt),
+    removedReason,
+  };
+}
+
+function countVisibleWindowPhotos(day, viewerId, stamp) {
+  const { clauses, params } = windowPhotoVisibility(day, viewerId, stamp);
+  const row = db.prepare(
+    `SELECT COUNT(*) AS n FROM window_photos wp JOIN users u ON u.id = wp.user_id WHERE ${clauses.join(' AND ')}`,
+  ).get(...params);
+  return Number(row && row.n) || 0;
+}
+
+function windowStateFor(userId, stamp = now()) {
+  const active = activeWindowDay(stamp);
+  const mineRow = db
+    .prepare('SELECT * FROM window_photos WHERE user_id = ? AND day = ?')
+    .get(userId, active.day) || null;
+  return {
+    serverNow: stamp,
+    day: active.day,
+    open: active.open,
+    windowAt: active.windowAt,
+    lateAfter: active.windowAt + WINDOW_LATE_AFTER_MS,
+    nextWindowAt: active.nextWindowAt,
+    late: active.open && isWindowPhotoLate(stamp, active.windowAt),
+    mine: mineRow ? windowOwnPhotoView(mineRow, active.windowAt) : null,
+    count: countVisibleWindowPhotos(active.day, userId, stamp),
+    canSubmit: active.open && !mineRow,
+  };
+}
+
+function getWindowState(_req, res, { user }) {
+  json(res, 200, { window: windowStateFor(user.id) });
+}
+
+function listWindowPhotos(_req, res, { user, url }) {
+  const stamp = now();
+  const active = activeWindowDay(stamp);
+  const requested = String(url.searchParams.get('day') || '');
+  const day = WINDOW_DAY_RE.test(requested) ? requested : active.day;
+  const dayRow = day === active.day ? { window_at: active.windowAt } : getWindowDay(day);
+  const windowAt = dayRow ? Number(dayRow.window_at) : null;
+  const limit = Math.min(48, Math.max(1, Number(url.searchParams.get('limit')) || WINDOW_PAGE_SIZE));
+  const before = Number(url.searchParams.get('before')) || null;
+  const { clauses, params } = windowPhotoVisibility(day, user.id, stamp);
+  if (before) {
+    clauses.push('wp.id < ?');
+    params.push(before);
+  }
+  const rows = db.prepare(
+    `${WINDOW_PHOTO_SELECT}
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY wp.id DESC LIMIT ?`,
+  ).all(...params, limit);
+  const nextBefore = rows.length === limit ? Number(rows[rows.length - 1].id) : null;
+  json(res, 200, {
+    day,
+    windowAt,
+    photos: rows.map((row) => windowPhotoView(row, user.id, windowAt)),
+    nextBefore,
+    count: countVisibleWindowPhotos(day, user.id, stamp),
+  });
+}
+
+function getWindowPhoto(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = id ? db.prepare('SELECT * FROM window_photos WHERE id = ?').get(id) : null;
+  if (!row || row.deleted_at) throw new HttpError(404, 'That window photo is gone.');
+  const dayRow = getWindowDay(row.day);
+  const windowAt = dayRow ? Number(dayRow.window_at) : null;
+  const { clauses, params: queryParams } = windowPhotoVisibility(row.day, user.id, now());
+  clauses.push('wp.id = ?');
+  queryParams.push(id);
+  const visible = db.prepare(
+    `${WINDOW_PHOTO_SELECT}
+      WHERE ${clauses.join(' AND ')} LIMIT 1`,
+  ).get(...queryParams);
+  if (!visible) throw new HttpError(404, 'That window photo is gone.');
+  json(res, 200, { photo: windowPhotoView(visible, user.id, windowAt) });
+}
+
+async function createWindowPhoto(req, res, { user }) {
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('multipart/form-data')) {
+    throw new HttpError(400, 'Choose a photo from your window.');
+  }
+  const { buffer: raw, tooLarge } = await readUploadBody(req, WINDOW_MAX_IMAGE_BYTES + 128 * 1024);
+  if (tooLarge) throw new HttpError(413, 'That photo is too large. Please choose one under 1.8 MB.');
+  const parsed = parseMultipart(raw, contentType);
+  const file = parsed.files.find((item) => (item.name === 'image' || item.name === 'photo') && item.data && item.data.length)
+    || parsed.files.find((item) => item.data && item.data.length);
+  if (!file) throw new HttpError(400, 'Choose a photo from your window.');
+  if (file.data.length > WINDOW_MAX_IMAGE_BYTES) {
+    throw new HttpError(413, 'That photo is too large. Please choose one under 1.8 MB.');
+  }
+  if (!detectImage(file.data)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  const caption = clampText(String(parsed.fields.caption ?? '').replace(/\s+/g, ' '), WINDOW_CAPTION_MAX);
+  const stamp = now();
+  const state = windowStateFor(user.id, stamp);
+  if (!state.open) throw new HttpError(403, 'The window is not open right now.', 'WINDOW_CLOSED');
+  if (state.mine) throw new HttpError(409, 'You already shared your window today.', 'WINDOW_ALREADY_SHARED');
+  // Second line of defence after the client canvas re-encode: remove EXIF/GPS
+  // and text metadata containers before the bytes are stored.
+  const stripped = stripImageMetadata(file.data);
+  if (!detectImage(stripped)) throw new HttpError(400, 'Please choose a JPG, PNG, GIF or WEBP image.');
+  const key = saveUpload({ data: Buffer.from(stripped) }, 'window', WINDOW_MAX_IMAGE_BYTES);
+  let photoId;
+  try {
+    const result = db.prepare(
+      'INSERT INTO window_photos (user_id, day, image_key, caption, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(user.id, state.day, key, caption, stamp);
+    photoId = Number(result.lastInsertRowid);
+  } catch (error) {
+    removeUpload(key);
+    if (/UNIQUE|constraint/i.test(String(error && error.message))) {
+      throw new HttpError(409, 'You already shared your window today.', 'WINDOW_ALREADY_SHARED');
+    }
+    throw error;
+  }
+  const row = db.prepare(`${WINDOW_PHOTO_SELECT} WHERE wp.id = ?`).get(photoId);
+  json(res, 201, {
+    photo: windowPhotoView(row, user.id, state.windowAt),
+    window: windowStateFor(user.id),
+  });
+}
+
+function deleteWindowPhoto(_req, res, { user, params }) {
+  const id = toStringId(params.id);
+  const row = id ? db.prepare('SELECT * FROM window_photos WHERE id = ?').get(id) : null;
+  if (!row || row.deleted_at) throw new HttpError(404, 'That window photo is gone.');
+  if (Number(row.user_id) !== Number(user.id)) throw new HttpError(403, 'That is not your window photo.');
+  db.prepare('UPDATE window_photos SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(now(), id);
+  removeUpload(row.image_key);
+  json(res, 200, { ok: true, window: windowStateFor(user.id) });
+}
+
+/** True when an upload belongs to a deleted or moderation-removed window photo,
+ *  so the public /img route must refuse it. Moderation removals keep the bytes
+ *  (blocked here) so an accepted appeal can restore the same photo. */
+export function uploadIsHidden(key) {
+  if (!key || !String(key).startsWith('window_')) return false;
+  try {
+    const row = db.prepare(
+      `SELECT 1 AS x FROM window_photos wp
+        WHERE wp.image_key = ?
+          AND (wp.deleted_at IS NOT NULL
+               OR EXISTS (SELECT 1 FROM window_removals wr WHERE wr.photo_id = wp.id AND wr.restored_at IS NULL))
+        LIMIT 1`,
+    ).get(String(key));
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Drain one bounded batch of the daily Window of the Day push fan-out.
+ *
+ * The first invocation that reaches a due day claims it by stamping
+ * notified_at; every invocation then reserves the next slice of subscribed
+ * users with a compare-and-swap on push_cursor, so two concurrent ticks can
+ * never send the same user's push twice. Only users with at least one push
+ * subscription are walked, and pushGate() re-checks the per-type switch,
+ * notification category, account state and suspension for each one.
+ */
+export async function tickWindowPush({ origin = '', batch = WINDOW_PUSH_BATCH } = {}) {
+  const stamp = now();
+  let due;
+  try {
+    due = db
+      .prepare('SELECT * FROM window_days WHERE push_done = 0 AND window_at <= ? ORDER BY day ASC LIMIT 1')
+      .get(stamp);
+  } catch {
+    return { processed: 0, delivered: 0, done: false };
+  }
+  if (!due) return { processed: 0, delivered: 0, done: false };
+  const cursor = Number(due.push_cursor) || 0;
+  const size = Math.max(1, Number(batch) || WINDOW_PUSH_BATCH);
+  let users;
+  try {
+    users = db.prepare(
+      `SELECT u.id FROM users u
+        WHERE u.id > ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+          AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id)
+        ORDER BY u.id ASC LIMIT ?`,
+    ).all(cursor, size);
+  } catch {
+    return { processed: 0, delivered: 0, done: false };
+  }
+  const lastId = users.length ? Number(users[users.length - 1].id) : cursor;
+  const exhausted = users.length < size;
+  let claim;
+  try {
+    claim = db.prepare(
+      `UPDATE window_days
+          SET push_cursor = ?, push_done = ?, notified_at = COALESCE(notified_at, ?)
+        WHERE day = ? AND push_done = 0 AND push_cursor = ?`,
+    ).run(lastId, exhausted ? 1 : 0, stamp, due.day, cursor);
+  } catch {
+    return { processed: 0, delivered: 0, done: false };
+  }
+  if (!Number(claim.changes)) return { processed: 0, delivered: 0, done: false, skipped: true };
+  const dateKey = due.day;
+  let delivered = 0;
+  for (const row of users) {
+    delivered += await deliverTypedPush(Number(row.id), 'windowOfDay', ({ lang, origin: base }) => windowOfDayNotification({
+      dateKey,
+      origin: base || origin,
+      lang,
+    }), { notifType: 'window_of_day', origin });
+  }
+  return { processed: users.length, delivered, done: exhausted, day: dateKey };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1832,6 +2210,12 @@ function reportPreview(type, id) {
     const row = db.prepare('SELECT id, username, display_name, deleted_at FROM users WHERE id = ?').get(id);
     return row && !row.deleted_at
       ? { exists: true, ownerId: row.id, label: row.display_name || row.username, href: `/u/${row.username}` }
+      : { exists: false };
+  }
+  if (type === 'window') {
+    const row = db.prepare('SELECT id, user_id, caption, deleted_at FROM window_photos WHERE id = ?').get(id);
+    return row && !row.deleted_at
+      ? { exists: true, ownerId: row.user_id, label: (row.caption || 'Window photo').slice(0, 140), href: `/window?photo=${row.id}` }
       : { exists: false };
   }
   return { exists: false };
@@ -1910,7 +2294,8 @@ async function createReport(req, res, { user }) {
   if (!REPORT_REASONS.has(reason)) throw new HttpError(400, 'Choose a reason for the report.');
   checkReportRate(user.id);
   const target = reportPreview(targetType, targetId);
-  if (!target.exists || (targetType === 'post' && postIsRemoved(targetId))) {
+  if (!target.exists || (targetType === 'post' && postIsRemoved(targetId))
+    || (targetType === 'window' && windowPhotoIsRemoved(targetId))) {
     throw new HttpError(404, 'That content is no longer available.');
   }
   if (target.ownerId === user.id) throw new HttpError(400, 'You cannot report your own content.');
@@ -2071,8 +2456,8 @@ async function createModerationAction(req, res, { user, params }) {
   if (needsOwner) {
     owner = reportTargetOwner(report).owner;
     if (Number(owner.is_creator) === 1) throw new HttpError(403, 'The creator account cannot be moderated.');
-    if (action === 'remove_post' && report.target_type !== 'post') {
-      throw new HttpError(400, 'Only reported posts can be removed directly.');
+    if (action === 'remove_post' && report.target_type !== 'post' && report.target_type !== 'window') {
+      throw new HttpError(400, 'Only reported posts or window photos can be removed directly.');
     }
   }
   let durationHours = null;
@@ -2086,8 +2471,11 @@ async function createModerationAction(req, res, { user, params }) {
       throw new HttpError(400, 'Type the account username to confirm deletion.');
     }
   }
-  if (action === 'remove_post' && postIsRemoved(Number(report.target_id))) {
+  if (action === 'remove_post' && report.target_type === 'post' && postIsRemoved(Number(report.target_id))) {
     throw new HttpError(400, 'That post is already removed.');
+  }
+  if (action === 'remove_post' && report.target_type === 'window' && windowPhotoIsRemoved(Number(report.target_id))) {
+    throw new HttpError(400, 'That window photo is already removed.');
   }
 
   const reportStatus = reportStatusForAction(action);
@@ -2136,6 +2524,18 @@ async function createModerationAction(req, res, { user, params }) {
         ).run(owner.id, user.id, id, reason, note, stamp);
         warningId = Number(result.lastInsertRowid);
         targetNotice = { userId: owner.id, type: 'moderation_warning', body: reason };
+      } else if (action === 'remove_post' && report.target_type === 'window') {
+        // The bytes stay in storage but /img refuses them while the removal is
+        // active, so an accepted appeal restores the exact same photo.
+        db.prepare(
+          `INSERT INTO window_removals (photo_id, removed_by, removed_at, removed_reason, report_id, restored_at, restored_by, restored_reason)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, '')
+           ON CONFLICT(photo_id) DO UPDATE SET
+             removed_by = excluded.removed_by, removed_at = excluded.removed_at,
+             removed_reason = excluded.removed_reason, report_id = excluded.report_id,
+             restored_at = NULL, restored_by = NULL, restored_reason = ''`,
+        ).run(Number(report.target_id), user.id, stamp, reason, id);
+        targetNotice = { userId: owner.id, type: 'moderation_window_removed', body: reason };
       } else if (action === 'remove_post') {
         db.prepare(
           `INSERT INTO post_removals (post_id, removed_by, removed_at, removed_reason, report_id, restored_at, restored_by, restored_reason)
@@ -2270,6 +2670,10 @@ function actionReason(actionRow) {
     return row ? row.reason || '' : '';
   }
   if (actionRow.action === 'remove_post' && actionRow.target_id) {
+    if (actionRow.target_type === 'window') {
+      const row = db.prepare('SELECT removed_reason FROM window_removals WHERE photo_id = ?').get(actionRow.target_id);
+      return row ? row.removed_reason || '' : '';
+    }
     const row = db.prepare('SELECT removed_reason FROM post_removals WHERE post_id = ?').get(actionRow.target_id);
     return row ? row.removed_reason || '' : '';
   }
@@ -2297,7 +2701,7 @@ async function createAppeal(req, res, { user }) {
   if (!action || !APPEALABLE_ACTIONS.has(action.action)) {
     throw new HttpError(404, 'That moderation decision is not available to appeal.');
   }
-  const targetType = appealTargetForAction(action.action);
+  const targetType = appealTargetForAction(action.action, action.target_type);
   const targetId = defaultAppealTargetId(action);
   let validTarget = false;
   if (action.action === 'warn' && targetId) {
@@ -2306,6 +2710,10 @@ async function createAppeal(req, res, { user }) {
   } else if ((action.action === 'restrict' || action.action === 'suspend') && targetId) {
     const row = db.prepare('SELECT id, kind FROM user_restrictions WHERE id = ? AND user_id = ?').get(targetId, user.id);
     validTarget = !!row && row.kind === (action.action === 'restrict' ? 'restriction' : 'suspension');
+  } else if (action.action === 'remove_post' && targetId && action.target_type === 'window') {
+    const row = db.prepare('SELECT photo_id FROM window_removals WHERE photo_id = ? AND restored_at IS NULL').get(targetId);
+    const photo = db.prepare('SELECT id FROM window_photos WHERE id = ? AND user_id = ?').get(targetId, user.id);
+    validTarget = !!row && !!photo;
   } else if (action.action === 'remove_post' && targetId) {
     const row = db.prepare('SELECT post_id FROM post_removals WHERE post_id = ? AND restored_at IS NULL').get(targetId);
     const post = db.prepare('SELECT id FROM posts WHERE id = ? AND user_id = ?').get(targetId, user.id);
@@ -2473,6 +2881,10 @@ async function decideAppeal(req, res, { user, params }) {
       } else if (appeal.target_type === 'post_removal') {
         db.prepare(
           'UPDATE post_removals SET restored_at = ?, restored_by = ?, restored_reason = ? WHERE post_id = ? AND restored_at IS NULL',
+        ).run(stamp, user.id, note, targetId);
+      } else if (appeal.target_type === 'window_removal') {
+        db.prepare(
+          'UPDATE window_removals SET restored_at = ?, restored_by = ?, restored_reason = ? WHERE photo_id = ? AND restored_at IS NULL',
         ).run(stamp, user.id, note, targetId);
       }
     }
@@ -3533,6 +3945,11 @@ function collectUserUploadKeys(userId) {
     .all(userId)) {
     add(row.key);
     add(row.thumb);
+  }
+  try {
+    for (const row of db.prepare('SELECT image_key FROM window_photos WHERE user_id = ?').all(userId)) add(row.image_key);
+  } catch {
+    // Window tables may not exist until the additive migration runs.
   }
   return [...keys];
 }
@@ -4598,6 +5015,7 @@ const NOTIFICATION_TYPE_CATEGORY = {
   report_update: 'account',
   moderation_warning: 'account',
   moderation_post_removed: 'account',
+  moderation_window_removed: 'account',
   moderation_restricted: 'account',
   moderation_suspended: 'account',
   appeal_new: 'account',
@@ -8215,6 +8633,7 @@ function uploadReferenced(key) {
     ['SELECT 1 FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
+    ['SELECT 1 FROM window_photos WHERE image_key = ? AND deleted_at IS NULL LIMIT 1', [key]],
   ];
   for (const [sql, args] of checks) {
     try {
@@ -9534,6 +9953,11 @@ const routes = [
   ['DELETE', /^\/api\/notifications\/(\d+)$/, true, dismissNotification],
   ['GET', /^\/api\/me\/notification-categories$/, true, getNotificationCategories],
   ['PUT', /^\/api\/me\/notification-categories$/, true, setNotificationCategories],
+  ['GET', /^\/api\/window$/, true, getWindowState],
+  ['GET', /^\/api\/window\/photos$/, true, listWindowPhotos],
+  ['POST', /^\/api\/window\/photos$/, true, createWindowPhoto],
+  ['GET', /^\/api\/window\/photos\/(\d+)$/, true, getWindowPhoto],
+  ['DELETE', /^\/api\/window\/photos\/(\d+)$/, true, deleteWindowPhoto],
   ['GET', /^\/api\/push\/key$/, true, pushKey],
   ['POST', /^\/api\/push\/subscribe$/, true, pushSubscribe],
   ['POST', /^\/api\/push\/unsubscribe$/, true, pushUnsubscribe],
@@ -9659,12 +10083,19 @@ const PARAM_KEYS = {
   decideAppeal: ['id'],
   updateAnnouncement: ['id'],
   archiveAnnouncement: ['id'],
+  getWindowPhoto: ['id'],
+  deleteWindowPhoto: ['id'],
 };
 
 /** Main API entry point. Returns true when the request was handled. */
 export async function handleApi(req, res, url) {
   const pathname = url.pathname;
   if (!pathname.startsWith('/api/')) return false;
+
+  // Drain one bounded batch of a due Window of the Day push fan-out in the
+  // background. The first query is a cheap indexed lookup and the work is
+  // skipped entirely once the day's push is marked done.
+  void tickWindowPush({ origin: requestOrigin(req) }).catch(() => {});
 
   const { user, token } = currentUser(req);
 

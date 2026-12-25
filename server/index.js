@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { PUBLIC_DIR, UPLOAD_DIR } from './db.js';
-import { handleApi } from './api.js';
+import { handleApi, uploadIsHidden, tickWindowPush } from './api.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 /** Uploaded media Range responses are clamped to this size; full responses
@@ -182,6 +182,7 @@ const server = createServer(async (req, res) => {
       const filePath = join(UPLOAD_DIR, name);
       if (
         !withinDir(UPLOAD_DIR, filePath)
+        || uploadIsHidden(name)
         || !(await serveFile(res, filePath, {
           immutable: true, range: req.headers.range, method: req.method, maxRangeBytes: MEDIA_RANGE_BYTES,
         }))
@@ -214,6 +215,17 @@ const server = createServer(async (req, res) => {
     }
   }
 });
+
+// Window of the Day daily push: keep draining due fan-out batches in the
+// background (bounded per tick, compare-and-swap claimed). Disable with
+// WINDOW_TICK=off; API requests also trigger a lazy tick.
+if (process.env.WINDOW_TICK !== 'off') {
+  const windowOrigin = process.env.PUBLIC_ORIGIN || `http://localhost:${PORT}`;
+  const windowTimer = setInterval(() => {
+    tickWindowPush({ origin: windowOrigin }).catch(() => {});
+  }, 60 * 1000);
+  windowTimer.unref();
+}
 
 server.listen(PORT, () => {
   console.log(`\n  Pixelgram is running → http://localhost:${PORT}\n`);

@@ -127,6 +127,25 @@ export async function onRequest({ request, env, params }) {
   const key = Array.isArray(params.path) ? params.path.join('/') : params.path;
   if (!key) return new Response('Not found', { status: 404 });
 
+  // Window of the Day photos removed by moderation (or deleted by the owner)
+  // must never be served from the public image route. Moderation removals keep
+  // the bytes so an accepted appeal can restore the same photo; an owner
+  // delete removes the upload row entirely.
+  if (key.startsWith('window_')) {
+    try {
+      const hidden = await env.DB.prepare(
+        `SELECT 1 AS x FROM window_photos wp
+          WHERE wp.image_key = ?
+            AND (wp.deleted_at IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM window_removals wr WHERE wr.photo_id = wp.id AND wr.restored_at IS NULL))
+          LIMIT 1`,
+      ).bind(key).first();
+      if (hidden) return new Response('Not found', { status: 404 });
+    } catch {
+      /* window tables not migrated yet: nothing to gate */
+    }
+  }
+
   const row = await env.DB.prepare('SELECT type, size, bytes FROM uploads WHERE key = ?').bind(key).first();
   if (!row) return new Response('Not found', { status: 404 });
 
