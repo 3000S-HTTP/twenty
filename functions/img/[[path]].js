@@ -134,7 +134,7 @@ export async function onRequest({ request, env, params }) {
   if (key.startsWith('window_')) {
     try {
       const hidden = await env.DB.prepare(
-        `SELECT 1 AS x FROM window_photos wp
+        `SELECT 1 AS x FROM window_entries wp
           WHERE wp.image_key = ?
             AND (wp.deleted_at IS NOT NULL
                  OR EXISTS (SELECT 1 FROM window_removals wr WHERE wr.photo_id = wp.id AND wr.restored_at IS NULL))

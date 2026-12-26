@@ -50,6 +50,7 @@ export async function renderWindow(mount, { photoId } = {}) {
   let justAddedId = null;
   let subLine = null;
   let reloading = false;
+  let adding = false;
 
   const header = el('div', { class: 'page-header wotd-header' },
     el('h1', { class: 'page-title' }, icon('window'), t('window.title')),
@@ -207,12 +208,77 @@ export async function renderWindow(mount, { photoId } = {}) {
     hero.appendChild(subLine);
 
     if (win.open) {
-      if (win.canSubmit) hero.appendChild(buildComposer());
-      else if (win.mine) hero.appendChild(buildMineCard(win.mine));
+      const mine = Array.isArray(win.mine) ? win.mine : [];
+      if (mine.length) hero.appendChild(buildMineRow(mine));
+      if (win.canSubmit) {
+        if (!mine.length || adding || selectedFile) hero.appendChild(buildComposer());
+        else hero.appendChild(buildAddAnother());
+      } else if (mine.length && win.limit != null) {
+        hero.appendChild(el('p', { class: 'wotd-note wotd-limit-note' }, icon('check', 'sm'), el('span', { text: t('window.limitReached') })));
+      }
       if (win.late) hero.appendChild(el('p', { class: 'hint wotd-late-hint' }, icon('moon', 'sm'), el('span', { text: t('window.lateHint') })));
     } else {
       hero.appendChild(el('p', { class: 'wotd-note', text: t('window.closedNote', { time: clockTime(win.windowAt) }) }));
     }
+  }
+
+  function buildMineRow(mine) {
+    const section = el('div', { class: 'wotd-mine-section' });
+    const used = Number.isFinite(Number(win.used)) ? Number(win.used) : mine.length;
+    const head = el('div', { class: 'wotd-mine-head' },
+      el('strong', { class: 'wotd-mine-heading' }, icon('window', 'sm'), el('span', { text: t('window.mineTitle') })),
+      win.limit != null
+        ? el('span', { class: 'wotd-counter', text: t('window.counter', { used: formatNumber(used), limit: formatNumber(Number(win.limit)) }) })
+        : null,
+    );
+    const row = el('div', { class: 'wotd-mine-row' });
+    mine.forEach((photo, index) => {
+      const live = photo.status === 'live' && photo.image;
+      const tile = el('div', { class: `wotd-mine-tile is-${photo.status || 'removed'}${live ? '' : ' is-empty'}` });
+      if (live) {
+        tile.appendChild(el('img', {
+          src: photo.image,
+          alt: `${t('window.mineAlt')} ${formatNumber(index + 1)}`,
+          loading: 'lazy', decoding: 'async',
+        }));
+        if (photo.late) {
+          tile.appendChild(el('span', { class: 'wotd-badge wotd-badge-late wotd-tile-badge' }, icon('moon', 'sm'), t('window.lateBadge')));
+        }
+        const del = el('button', {
+          class: 'wotd-tile-delete', type: 'button',
+          'aria-label': t('window.deleteMine'), title: t('window.deleteMine'),
+          onClick: () => deleteMyPhoto(photo),
+        }, icon('trash', 'sm'));
+        tile.appendChild(del);
+      } else {
+        const deleted = photo.status === 'deleted';
+        tile.appendChild(el('span', { class: 'wotd-tile-status' },
+          icon(deleted ? 'trash' : 'shield', 'sm'),
+          el('span', { text: deleted ? t('window.mineTileDeleted') : t('window.mineTileRemoved') }),
+        ));
+      }
+      row.appendChild(tile);
+    });
+    section.append(head, row);
+    return section;
+  }
+
+  function buildAddAnother() {
+    return el('div', { class: 'wotd-add-row' },
+      el('button', {
+        class: 'btn btn-primary wotd-add-another', type: 'button',
+        onClick: () => { adding = true; renderHero(); },
+      }, icon('imagePlus', 'sm'), el('span', { text: t('window.addAnother') })),
+    );
+  }
+
+  function cancelComposer() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = '';
+    selectedFile = null;
+    captionDraft = '';
+    adding = false;
+    renderHero();
   }
 
   function buildComposer() {
@@ -233,6 +299,7 @@ export async function renderWindow(mount, { photoId } = {}) {
     cameraInput.addEventListener('change', () => onPick(cameraInput));
     pickInput.addEventListener('change', () => onPick(pickInput));
 
+    const canCancel = Array.isArray(win.mine) && win.mine.length > 0;
     if (!selectedFile) {
       box.appendChild(el('p', { class: 'wotd-capture-hint', text: t('window.captureHint') }));
       const row = el('div', { class: 'row wrap wotd-capture-actions' },
@@ -242,6 +309,9 @@ export async function renderWindow(mount, { photoId } = {}) {
         el('button', {
           class: 'btn', type: 'button', onClick: () => pickInput.click(),
         }, icon('image', 'sm'), t('window.choosePhoto')),
+        canCancel
+          ? el('button', { class: 'btn btn-ghost', type: 'button', onClick: cancelComposer }, t('action.cancel'))
+          : null,
       );
       box.append(row, cameraInput, pickInput);
       return box;
@@ -272,7 +342,10 @@ export async function renderWindow(mount, { photoId } = {}) {
       ),
       el('p', { class: 'hint wotd-privacy' }, icon('lock', 'sm'), el('span', { text: t('window.privacyHint') })),
       errorLine,
-      el('div', { class: 'row wrap wotd-compose-actions' }, shareBtn, changeBtn),
+      el('div', { class: 'row wrap wotd-compose-actions' }, shareBtn, changeBtn,
+        canCancel
+          ? el('button', { class: 'btn btn-ghost', type: 'button', onClick: cancelComposer }, t('action.cancel'))
+          : null),
     );
     box.append(preview, fields, cameraInput, pickInput);
     return box;
@@ -309,6 +382,7 @@ export async function renderWindow(mount, { photoId } = {}) {
       previewUrl = '';
       selectedFile = null;
       captionDraft = '';
+      adding = false;
       submitting = false;
       justAddedId = result.photo.id;
       toast(t('window.shared'), 'success');
@@ -330,41 +404,6 @@ export async function renderWindow(mount, { photoId } = {}) {
       }
       toast(error.message, 'error');
     }
-  }
-
-  function buildMineCard(mine) {
-    const card = el('div', { class: 'wotd-mine' });
-    if (mine.status === 'live' && mine.image) {
-      card.appendChild(el('div', { class: 'wotd-mine-thumb' },
-        el('img', { src: mine.image, alt: t('window.mineAlt'), loading: 'lazy', decoding: 'async' })));
-    }
-    const info = el('div', { class: 'wotd-mine-info' });
-    if (mine.status === 'live') {
-      info.appendChild(el('div', { class: 'wotd-mine-title' },
-        icon('check', 'sm'), el('span', { text: t('window.mineLive') })));
-      if (mine.late) {
-        info.appendChild(el('span', { class: 'wotd-badge wotd-badge-late' },
-          icon('moon', 'sm'), t('window.lateBadge')));
-      }
-      if (mine.caption) info.appendChild(el('p', { class: 'wotd-mine-caption', dir: 'auto', text: mine.caption }));
-      info.appendChild(el('p', { class: 'hint', text: t('window.mineLiveHint') }));
-    } else if (mine.status === 'deleted') {
-      info.appendChild(el('div', { class: 'wotd-mine-title' },
-        icon('trash', 'sm'), el('span', { text: t('window.mineDeleted') })));
-    } else {
-      info.appendChild(el('div', { class: 'wotd-mine-title' },
-        icon('shield', 'sm'), el('span', { text: mine.removedReason
-          ? t('window.mineRemovedReason', { reason: mine.removedReason }) : t('window.mineRemoved') })));
-      info.appendChild(el('p', { class: 'hint', text: t('window.mineRemovedHint') }));
-    }
-    card.appendChild(info);
-    if (mine.status === 'live') {
-      const del = el('button', { class: 'btn sm btn-ghost wotd-delete', type: 'button' },
-        icon('trash', 'sm'), t('window.deleteMine'));
-      del.addEventListener('click', () => deleteMyPhoto(mine));
-      card.appendChild(del);
-    }
-    return card;
   }
 
   async function deleteMyPhoto(photo) {

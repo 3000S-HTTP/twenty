@@ -19,6 +19,11 @@ export const WINDOW_LATE_AFTER_MS = 2 * 60 * 60 * 1000;
 export const WINDOW_CAPTION_MAX = 140;
 export const WINDOW_MAX_IMAGE_BYTES = 1_800_000;
 export const WINDOW_PAGE_SIZE = 24;
+/** Regular accounts may add this many photos per daily window. The creator
+ *  account is unlimited; that is always decided from users.is_creator on the
+ *  server, never from a username or client value. */
+export const WINDOW_DAILY_LIMIT = 5;
+export const WINDOW_LIMIT_MESSAGE = 'You have reached the limit of 5 window photos for today.';
 /** Users processed per push fan-out batch. Two users with the maximum eight
  *  devices each stay inside the Workers Free 50-subrequest limit even after
  *  counting the D1 reads/writes around each delivery. */

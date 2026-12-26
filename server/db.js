@@ -459,6 +459,27 @@ CREATE TABLE IF NOT EXISTS window_removals (
 CREATE INDEX IF NOT EXISTS idx_window_photos_day  ON window_photos(day, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_window_photos_user ON window_photos(user_id, created_at DESC);
 
+-- Multi-photo Window of the Day (additive, mirrored by
+-- migrations/20270104_window_entries.sql). Same shape as window_photos without
+-- the one-photo-per-day unique constraint; existing rows keep their ids so
+-- removals and reports still point at the right photo. The old table stays
+-- untouched.
+CREATE TABLE IF NOT EXISTS window_entries (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day         TEXT NOT NULL,
+  image_key   TEXT NOT NULL,
+  caption     TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  deleted_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_window_entries_day ON window_entries(day, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_window_entries_user ON window_entries(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_window_entries_user_day ON window_entries(user_id, day);
+INSERT OR IGNORE INTO window_entries (id, user_id, day, image_key, caption, created_at, deleted_at)
+SELECT id, user_id, day, image_key, caption, created_at, deleted_at
+  FROM window_photos;
+
 -- Roll of 20 (additive, mirrored by migrations/20270103_roll_of_20.sql).
 -- One active (collecting/developed) roll of 20 private frames per account;
 -- frames stay unservable from /img until the roll is published.

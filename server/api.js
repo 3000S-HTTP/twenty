@@ -56,6 +56,7 @@ import {
 import {
   tehranDayKey, addDays, windowAtForDay, isWindowPhotoLate,
   WINDOW_LATE_AFTER_MS, WINDOW_CAPTION_MAX, WINDOW_MAX_IMAGE_BYTES, WINDOW_PAGE_SIZE, WINDOW_PUSH_BATCH,
+  WINDOW_DAILY_LIMIT, WINDOW_LIMIT_MESSAGE,
 } from '../shared/window.js';
 import {
   ROLL_SIZE, ROLL_MAX_FRAME_BYTES, ROLL_STATUS, ROLL_ACTIVE_STATUSES,
@@ -1797,7 +1798,7 @@ function storageBreakdown(_req, res, { user }) {
 
   try {
     for (const row of db.prepare(
-      'SELECT image_key FROM window_photos WHERE user_id = ? AND deleted_at IS NULL',
+      'SELECT image_key FROM window_entries WHERE user_id = ? AND deleted_at IS NULL',
     ).all(user.id)) add(row.image_key, 'images');
   } catch {
     // Pre-migration database: no Window of the Day tables yet.
@@ -1941,7 +1942,7 @@ function windowPhotoVisibility(day, viewerId, stamp) {
 
 const WINDOW_PHOTO_SELECT = `SELECT wp.*, u.username AS author_username, u.display_name AS author_display_name,
          u.avatar AS author_avatar, u.is_creator AS author_is_creator, u.deleted_at AS author_deleted_at
-    FROM window_photos wp JOIN users u ON u.id = wp.user_id`;
+    FROM window_entries wp JOIN users u ON u.id = wp.user_id`;
 
 function windowPhotoView(row, viewerId, windowAt) {
   const authorDeleted = !!row.author_deleted_at;
@@ -1988,16 +1989,33 @@ function windowOwnPhotoView(row, windowAt) {
 function countVisibleWindowPhotos(day, viewerId, stamp) {
   const { clauses, params } = windowPhotoVisibility(day, viewerId, stamp);
   const row = db.prepare(
-    `SELECT COUNT(*) AS n FROM window_photos wp JOIN users u ON u.id = wp.user_id WHERE ${clauses.join(' AND ')}`,
+    `SELECT COUNT(*) AS n FROM window_entries wp JOIN users u ON u.id = wp.user_id WHERE ${clauses.join(' AND ')}`,
   ).get(...params);
   return Number(row && row.n) || 0;
 }
 
+/** Quota for one account's day. `unlimited` comes only from the stored
+ *  users.is_creator flag, never from a username or client value. Deleted and
+ *  moderator-removed entries still count towards the daily limit. */
+function windowQuotaFor(userId, day) {
+  const account = db.prepare('SELECT is_creator FROM users WHERE id = ?').get(userId);
+  const unlimited = Number(account && account.is_creator) === 1;
+  const row = db.prepare('SELECT COUNT(*) AS n FROM window_entries WHERE user_id = ? AND day = ?').get(userId, day);
+  const used = Number(row && row.n) || 0;
+  return {
+    unlimited,
+    used,
+    limit: unlimited ? null : WINDOW_DAILY_LIMIT,
+    remaining: unlimited ? null : Math.max(0, WINDOW_DAILY_LIMIT - used),
+  };
+}
+
 function windowStateFor(userId, stamp = now()) {
   const active = activeWindowDay(stamp);
-  const mineRow = db
-    .prepare('SELECT * FROM window_photos WHERE user_id = ? AND day = ?')
-    .get(userId, active.day) || null;
+  const mineRows = db
+    .prepare('SELECT * FROM window_entries WHERE user_id = ? AND day = ? ORDER BY id ASC')
+    .all(userId, active.day);
+  const quota = windowQuotaFor(userId, active.day);
   return {
     serverNow: stamp,
     day: active.day,
@@ -2006,9 +2024,12 @@ function windowStateFor(userId, stamp = now()) {
     lateAfter: active.windowAt + WINDOW_LATE_AFTER_MS,
     nextWindowAt: active.nextWindowAt,
     late: active.open && isWindowPhotoLate(stamp, active.windowAt),
-    mine: mineRow ? windowOwnPhotoView(mineRow, active.windowAt) : null,
+    mine: mineRows.map((row) => windowOwnPhotoView(row, active.windowAt)),
+    used: quota.used,
+    limit: quota.limit,
+    remaining: quota.remaining,
     count: countVisibleWindowPhotos(active.day, userId, stamp),
-    canSubmit: active.open && !mineRow,
+    canSubmit: active.open && (quota.unlimited || quota.used < WINDOW_DAILY_LIMIT),
   };
 }
 
@@ -2018,10 +2039,11 @@ function windowStateFor(userId, stamp = now()) {
 function windowBadgeFor(userId, stamp = now()) {
   try {
     const active = activeWindowDay(stamp);
-    const mine = db
-      .prepare('SELECT 1 AS x FROM window_photos WHERE user_id = ? AND day = ? LIMIT 1')
-      .get(userId, active.day);
-    return { open: !!active.open, canSubmit: !!active.open && !mine };
+    const quota = windowQuotaFor(userId, active.day);
+    return {
+      open: !!active.open,
+      canSubmit: !!active.open && (quota.unlimited || quota.used < WINDOW_DAILY_LIMIT),
+    };
   } catch {
     return null;
   }
@@ -2062,7 +2084,7 @@ function listWindowPhotos(_req, res, { user, url }) {
 
 function getWindowPhoto(_req, res, { user, params }) {
   const id = toStringId(params.id);
-  const row = id ? db.prepare('SELECT * FROM window_photos WHERE id = ?').get(id) : null;
+  const row = id ? db.prepare('SELECT * FROM window_entries WHERE id = ?').get(id) : null;
   if (!row || row.deleted_at) throw new HttpError(404, 'That window photo is gone.');
   const dayRow = getWindowDay(row.day);
   const windowAt = dayRow ? Number(dayRow.window_at) : null;
@@ -2096,7 +2118,7 @@ async function createWindowPhoto(req, res, { user }) {
   const stamp = now();
   const state = windowStateFor(user.id, stamp);
   if (!state.open) throw new HttpError(403, 'The window is not open right now.', 'WINDOW_CLOSED');
-  if (state.mine) throw new HttpError(409, 'You already shared your window today.', 'WINDOW_ALREADY_SHARED');
+  if (!state.canSubmit) throw new HttpError(409, WINDOW_LIMIT_MESSAGE, 'WINDOW_LIMIT_REACHED');
   // Second line of defence after the client canvas re-encode: remove EXIF/GPS
   // and text metadata containers before the bytes are stored.
   const stripped = stripImageMetadata(file.data);
@@ -2104,15 +2126,23 @@ async function createWindowPhoto(req, res, { user }) {
   const key = saveUpload({ data: Buffer.from(stripped) }, 'window', WINDOW_MAX_IMAGE_BYTES);
   let photoId;
   try {
+    // Read the unlimited flag from users.is_creator and enforce the daily limit
+    // inside this single atomic insert, so two simultaneous uploads cannot both
+    // slip past the count. All rows count, including deleted/removed ones.
+    const account = db.prepare('SELECT is_creator FROM users WHERE id = ?').get(user.id);
+    const unlimited = Number(account && account.is_creator) === 1 ? 1 : 0;
     const result = db.prepare(
-      'INSERT INTO window_photos (user_id, day, image_key, caption, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).run(user.id, state.day, key, caption, stamp);
+      `INSERT INTO window_entries (user_id, day, image_key, caption, created_at)
+       SELECT ?, ?, ?, ?, ?
+        WHERE ? = 1
+           OR (SELECT COUNT(*) FROM window_entries WHERE user_id = ? AND day = ?) < ?`,
+    ).run(user.id, state.day, key, caption, stamp, unlimited, user.id, state.day, WINDOW_DAILY_LIMIT);
+    if (Number(result.changes) === 0) {
+      throw new HttpError(409, WINDOW_LIMIT_MESSAGE, 'WINDOW_LIMIT_REACHED');
+    }
     photoId = Number(result.lastInsertRowid);
   } catch (error) {
     removeUpload(key);
-    if (/UNIQUE|constraint/i.test(String(error && error.message))) {
-      throw new HttpError(409, 'You already shared your window today.', 'WINDOW_ALREADY_SHARED');
-    }
     throw error;
   }
   const row = db.prepare(`${WINDOW_PHOTO_SELECT} WHERE wp.id = ?`).get(photoId);
@@ -2124,10 +2154,10 @@ async function createWindowPhoto(req, res, { user }) {
 
 function deleteWindowPhoto(_req, res, { user, params }) {
   const id = toStringId(params.id);
-  const row = id ? db.prepare('SELECT * FROM window_photos WHERE id = ?').get(id) : null;
+  const row = id ? db.prepare('SELECT * FROM window_entries WHERE id = ?').get(id) : null;
   if (!row || row.deleted_at) throw new HttpError(404, 'That window photo is gone.');
   if (Number(row.user_id) !== Number(user.id)) throw new HttpError(403, 'That is not your window photo.');
-  db.prepare('UPDATE window_photos SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(now(), id);
+  db.prepare('UPDATE window_entries SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(now(), id);
   removeUpload(row.image_key);
   json(res, 200, { ok: true, window: windowStateFor(user.id) });
 }
@@ -2469,7 +2499,7 @@ export function uploadIsHidden(key) {
   if (!text.startsWith('window_')) return false;
   try {
     const row = db.prepare(
-      `SELECT 1 AS x FROM window_photos wp
+      `SELECT 1 AS x FROM window_entries wp
         WHERE wp.image_key = ?
           AND (wp.deleted_at IS NOT NULL
                OR EXISTS (SELECT 1 FROM window_removals wr WHERE wr.photo_id = wp.id AND wr.restored_at IS NULL))
@@ -2575,7 +2605,7 @@ function reportPreview(type, id) {
       : { exists: false };
   }
   if (type === 'window') {
-    const row = db.prepare('SELECT id, user_id, caption, deleted_at FROM window_photos WHERE id = ?').get(id);
+    const row = db.prepare('SELECT id, user_id, caption, deleted_at FROM window_entries WHERE id = ?').get(id);
     return row && !row.deleted_at
       ? { exists: true, ownerId: row.user_id, label: (row.caption || 'Window photo').slice(0, 140), href: `/window?photo=${row.id}` }
       : { exists: false };
@@ -3074,7 +3104,7 @@ async function createAppeal(req, res, { user }) {
     validTarget = !!row && row.kind === (action.action === 'restrict' ? 'restriction' : 'suspension');
   } else if (action.action === 'remove_post' && targetId && action.target_type === 'window') {
     const row = db.prepare('SELECT photo_id FROM window_removals WHERE photo_id = ? AND restored_at IS NULL').get(targetId);
-    const photo = db.prepare('SELECT id FROM window_photos WHERE id = ? AND user_id = ?').get(targetId, user.id);
+    const photo = db.prepare('SELECT id FROM window_entries WHERE id = ? AND user_id = ?').get(targetId, user.id);
     validTarget = !!row && !!photo;
   } else if (action.action === 'remove_post' && targetId) {
     const row = db.prepare('SELECT post_id FROM post_removals WHERE post_id = ? AND restored_at IS NULL').get(targetId);
@@ -4309,7 +4339,7 @@ function collectUserUploadKeys(userId) {
     add(row.thumb);
   }
   try {
-    for (const row of db.prepare('SELECT image_key FROM window_photos WHERE user_id = ?').all(userId)) add(row.image_key);
+    for (const row of db.prepare('SELECT image_key FROM window_entries WHERE user_id = ?').all(userId)) add(row.image_key);
   } catch {
     // Window tables may not exist until the additive migration runs.
   }
@@ -9002,7 +9032,7 @@ function uploadReferenced(key) {
     ['SELECT 1 FROM users WHERE avatar = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_category_covers WHERE image_key = ? LIMIT 1', [key]],
     ['SELECT 1 FROM favorite_item_covers WHERE image_key = ? LIMIT 1', [key]],
-    ['SELECT 1 FROM window_photos WHERE image_key = ? AND deleted_at IS NULL LIMIT 1', [key]],
+    ['SELECT 1 FROM window_entries WHERE image_key = ? AND deleted_at IS NULL LIMIT 1', [key]],
     // A published roll's frames are owned by the post that reused their keys;
     // once that post is deleted the bytes must be allowed to go too.
     ['SELECT 1 FROM roll_frames f JOIN rolls r ON r.id = f.roll_id WHERE f.image_key = ? AND r.status <> \'published\' LIMIT 1', [key]],

@@ -191,7 +191,7 @@ const errorKeys = {
   'That image is too large.': 'err.tooLarge',
   // Window of the Day
   'The window is not open right now.': 'window.errClosed',
-  'You already shared your window today.': 'window.errAlready',
+  'You have reached the limit of 5 window photos for today.': 'window.errLimit',
   'That window photo is gone.': 'window.errGone',
   'That is not your window photo.': 'window.errNotYours',
   'That photo is too large. Please choose one under 1.8 MB.': 'window.errTooLarge',
@@ -227,7 +227,7 @@ const errorCodeKeys = {
   UNSUPPORTED_VIDEO: 'err.videoInvalid',
   VIDEO_TOO_LARGE: 'err.stationVideoTooLarge',
   WINDOW_CLOSED: 'window.errClosed',
-  WINDOW_ALREADY_SHARED: 'window.errAlready',
+  WINDOW_LIMIT_REACHED: 'window.errLimit',
   ROLL_FULL: 'roll.errFull',
   ROLL_NOT_READY: 'roll.errNotReady',
   ROLL_FRAME_MISSING: 'roll.errFrameMissing',
