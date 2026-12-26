@@ -1,6 +1,6 @@
 /**
  * Theme switching. Twelve explicit choices — light, dark, monochrome,
- * monochrome-dark, amber (a warm retro-terminal look), Chrome Silver (a
+ * monochrome-dark, cherry (a dark, rich cherry look), Chrome Silver (a
  * glossy pixel-chrome theme), Christmas (a cozy evergreen palette),
  * Persian Vintage (aged parchment, lapis and terracotta), Pride White (a clean,
  * bright white surface), Pride Black (a true-black surface) and '94-'98 (a bold
@@ -70,13 +70,13 @@ export const THEMES = [
     },
   },
   {
-    id: 'amber',
-    labelKey: 'settings.theme.amber',
-    colors: ['#140d04', '#ffb347', '#ffd9a0'],
-    meta: '#140d04',
+    id: 'cherry',
+    labelKey: 'settings.theme.cherry',
+    colors: ['#1b060c', '#c4234a', '#ffe4e8'],
+    meta: '#1b060c',
     preview: {
-      bg: '#140d04', card: '#221708', ink: '#ffdcaa', muted: '#c69a52',
-      line: '#8a6224', accent: '#ffb347', accent2: '#ffd166', accentInk: '#1a1206',
+      bg: '#1b060c', card: '#300c17', ink: '#ffe4e8', muted: '#d69aa6',
+      line: '#8e3349', accent: '#c4234a', accent2: '#ff6b85', accentInk: '#ffffff',
       font: PIXEL_FONT,
     },
   },
@@ -164,12 +164,16 @@ export const THEMES = [
 
 const IDS = new Set(THEMES.map((theme) => theme.id));
 
-/* The default (no saved value) is Light. Two migrations run here, and only for
-   the theme key — no other setting is ever touched:
+/* The default (no saved value) is Light. Renamed ids are upgraded here, and
+   only for the theme key — no other setting is ever touched:
    1. a stored "system" preference (or anything unknown) falls back to Light;
-   2. a saved old OLED id is upgraded to its renamed Pride id, so nobody loses
-      their chosen theme. */
-const RENAMED_THEMES = { 'oled-white': 'pride-white', 'oled-black': 'pride-black' };
+   2. an old OLED id is upgraded to its renamed Pride id, and the old amber id
+      is upgraded to Cherry, so nobody loses their chosen theme. */
+const RENAMED_THEMES = {
+  'oled-white': 'pride-white',
+  'oled-black': 'pride-black',
+  amber: 'cherry',
+};
 
 function readStored() {
   try {

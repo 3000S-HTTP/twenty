@@ -23,11 +23,12 @@
     (function () {
       var root = document.documentElement;
       try {
-        var known = { light: 1, dark: 1, mono: 1, 'mono-dark': 1, amber: 1, iron: 1, christmas: 1, persian: 1, 'pride-white': 1, 'pride-black': 1, bluecut: 1, doom: 1 };
+        var known = { light: 1, dark: 1, mono: 1, 'mono-dark': 1, cherry: 1, iron: 1, christmas: 1, persian: 1, 'pride-white': 1, 'pride-black': 1, bluecut: 1, doom: 1 };
         var theme = localStorage.getItem('twenty_theme');
-        // The two OLED themes were renamed to Pride: upgrade a saved old id so
-        // nobody loses their chosen theme.
-        if (theme === 'oled-white') { theme = 'pride-white'; localStorage.setItem('twenty_theme', theme); }
+        // The two OLED themes were renamed to Pride and Amber was replaced by
+        // Cherry: upgrade a saved old id so nobody loses their chosen theme.
+        if (theme === 'amber') { theme = 'cherry'; localStorage.setItem('twenty_theme', theme); }
+        else if (theme === 'oled-white') { theme = 'pride-white'; localStorage.setItem('twenty_theme', theme); }
         else if (theme === 'oled-black') { theme = 'pride-black'; localStorage.setItem('twenty_theme', theme); }
         // System themes are gone: migrate a saved "system" (or anything unknown)
         // to Light without touching any other setting.
@@ -55,7 +56,7 @@
     })();
   </script>
   <!-- build:css -->
-  <link rel="stylesheet" href="assets/app/app-AA2A2C60.css">
+  <link rel="stylesheet" href="assets/app/app-EBA80C60.css">
   <!-- /build:css -->
 </head>
 <body>
@@ -70,7 +71,7 @@
   <div id="modal-root"></div>
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
   <!-- build:js -->
-  <script type="module" src="assets/app/app-EHMIRYQD.js"></script>
+  <script type="module" src="assets/app/app-QOROSN2T.js"></script>
   <!-- /build:js -->
 </body>
 </html>
