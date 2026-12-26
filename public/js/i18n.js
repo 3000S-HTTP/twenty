@@ -211,6 +211,7 @@ const errorKeys = {
   'Choose a valid colour.': 'flower.errColor',
   'Choose a valid garden visibility.': 'flower.errVisibility',
   'This garden is private.': 'flower.errPrivate',
+  'Choose whether to hide the creator badge.': 'settings.creatorBadgeInvalid',
   // Roll of 20
   'Choose a photo to add to your roll.': 'roll.errChoose',
   'Your roll is full. Publish or discard it before starting a new one.': 'roll.errFull',
@@ -249,6 +250,7 @@ const errorCodeKeys = {
   FLOWER_INVALID_COLOR: 'flower.errColor',
   GARDEN_INVALID_VISIBILITY: 'flower.errVisibility',
   GARDEN_PRIVATE: 'flower.errPrivate',
+  CREATOR_BADGE_INVALID: 'settings.creatorBadgeInvalid',
   ROLL_FULL: 'roll.errFull',
   ROLL_NOT_READY: 'roll.errNotReady',
   ROLL_FRAME_MISSING: 'roll.errFrameMissing',

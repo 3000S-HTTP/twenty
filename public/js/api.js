@@ -556,6 +556,7 @@ export const api = {
   reset: (data) => request('POST', '/api/auth/reset', data),
   changePassword: (data) => request('POST', '/api/auth/password', data),
   updateProfile: (form) => request('PATCH', '/api/me', form),
+  setCreatorBadgeHidden: (hide) => request('PATCH', '/api/me/creator-badge', { hide: !!hide }),
   setPrivacy: (data) => request('PATCH', '/api/me/privacy', data),
   markReleaseSeen: (version) => request('POST', '/api/me/release-seen', { version }),
   checkUsername: (username) => request('GET', `/api/username/check${qs({ username })}`),

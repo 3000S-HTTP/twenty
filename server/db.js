@@ -508,6 +508,15 @@ CREATE TABLE IF NOT EXISTS flower_garden_settings (
   updated_at INTEGER NOT NULL DEFAULT 0
 );
 
+-- Creator badge visibility (additive, mirrored by
+-- migrations/20270106_creator_badge_hide.sql). Absence of a row means the red
+-- creator light is shown; permissions still read users.is_creator directly.
+CREATE TABLE IF NOT EXISTS user_creator_settings (
+  user_id            INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  hide_creator_badge INTEGER NOT NULL DEFAULT 0,
+  updated_at         INTEGER NOT NULL DEFAULT 0
+);
+
 -- Roll of 20 (additive, mirrored by migrations/20270103_roll_of_20.sql).
 -- One active (collecting/developed) roll of 20 private frames per account;
 -- frames stay unservable from /img until the roll is published.

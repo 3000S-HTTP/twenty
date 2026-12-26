@@ -8905,3 +8905,11 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
   .flower-drop { display: none; animation: none; }
   .flower-tab, .flower-pick { transition: none; }
 }
+
+
+/* Creator-only setting: hide the red creator light from other viewers. */
+.creator-badge-setting {
+  margin-top: .9rem; padding-top: .9rem; border-top: 2px dashed var(--line);
+  display: flex; flex-direction: column; gap: .5rem;
+}
+.creator-badge-setting .switch-title { display: inline-flex; align-items: center; gap: .4rem; }

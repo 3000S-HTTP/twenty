@@ -17,6 +17,20 @@ export const USER_ROLE = 'USER';
 export const isCreatorAccount = (user) => !!user && Number(user.is_creator) === 1;
 export const roleFor = (row) => (Number(row && row.is_creator) === 1 ? CREATOR_ROLE : USER_ROLE);
 
+/** SQL fragment selecting whether an account hides its creator badge. */
+export function creatorHiddenSubquery(alias = 'u') {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) throw new Error('Invalid SQL alias');
+  return `COALESCE((SELECT hide_creator_badge FROM user_creator_settings WHERE user_id = ${alias}.id), 0)`;
+}
+
+/** Display-only creator identity. Permissions always use users.is_creator
+ *  directly; this only decides whether another viewer may see the badge/role. */
+export function creatorDisplay(isCreator, creatorHidden, viewerId, ownerId) {
+  const visible = Number(isCreator) === 1
+    && (Number(creatorHidden) !== 1 || (!!viewerId && Number(viewerId) === Number(ownerId)));
+  return { isCreator: visible, role: visible ? CREATOR_ROLE : USER_ROLE };
+}
+
 /* Reporting ---------------------------------------------------------- */
 export const REPORT_TARGETS = new Set(['post', 'comment', 'message', 'user', 'window']);
 export const REPORT_REASONS = new Set([

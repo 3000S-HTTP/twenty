@@ -310,13 +310,13 @@ function wirePreviewSound(media, sourceId) {
 /**
  * Build the Station section. Pass a profile (`{ user }`) for the profile card,
  * or `{ context: 'home' }` for the Home feed section. Returns `{ node, dispose }`
- * or null when the section cannot appear (guest, non-creator profile).
+ * or null for guests. Visibility is decided by the station payload and owner
+ * username, never by a display-only creator flag.
  */
 export function stationSection(source) {
   const profileUser = source && source.user ? source.user : null;
   const isHome = !profileUser && source && source.context === 'home';
   if (!state.user) return null;
-  if (profileUser && !profileUser.isCreator) return null;
   const isOwner = profileUser
     ? !!(profileUser.isMe || (state.user && state.user.id === profileUser.id))
     : false;
@@ -1239,7 +1239,9 @@ export function stationSection(source) {
         offset = Number(data.serverTime) - (sentAt + receivedAt) / 2;
         payload = data;
         items = normalizeItems(data);
-        if (isHome && (!data.owner || !data.owner.isCreator)) {
+        const profileMatches = !isHome && data.owner && profileUser
+          && data.owner.username === profileUser.username;
+        if (!data.owner || !data.enabled || (isHome ? false : !profileMatches)) {
           haltMedia();
           root.hidden = true;
           return;

@@ -151,6 +151,35 @@ export function renderSettings(mount) {
       el('span', { class: 'settings-label density-label', text: t('settings.density') }),
       densityRow(),
       el('p', { class: 'hint', text: t('settings.densityHint') }),
+      state.user?.isCreator ? (() => {
+        const input = el('input', {
+          type: 'checkbox', class: 'switch-input', id: 'settings-hide-creator-badge',
+        });
+        input.checked = !!state.user.hideCreatorBadge;
+        input.addEventListener('change', async () => {
+          const next = input.checked;
+          input.disabled = true;
+          try {
+            const result = await api.setCreatorBadgeHidden(next);
+            setUser(result.user ? { ...state.user, ...result.user } : { ...state.user, hideCreatorBadge: !!result.hideCreatorBadge });
+            toast(t('settings.creatorBadgeSaved'), 'success');
+            paint();
+          } catch (error) {
+            input.checked = !next;
+            input.disabled = false;
+            toast(error.message, 'error');
+          }
+        });
+        return el('div', { class: 'creator-badge-setting' },
+          el('label', { class: 'switch-row', for: 'settings-hide-creator-badge' },
+            el('span', { class: 'switch-copy' },
+              el('span', { class: 'switch-title' }, creatorBadge(state.user), el('span', { text: t('settings.hideCreatorBadge') })),
+              el('span', { class: 'hint', text: t('settings.hideCreatorBadgeHint') }),
+            ),
+            el('span', { class: 'switch' }, input, el('span', { class: 'switch-track', 'aria-hidden': 'true' })),
+          ),
+        );
+      })() : null,
     ]));
 
     /* ---- reaction style ---- */

@@ -47,6 +47,8 @@ import {
   MAX_ANNOUNCEMENT_BODY,
   DASHBOARD_RANGES,
   isMandatoryNotificationType,
+  creatorDisplay,
+  creatorHiddenSubquery,
 } from '../shared/moderation.js';
 import {
   loadVapid, deliverPush, parsePushPrefs, mergePushPrefs, pushPrefsParams, normalizeLang,
@@ -253,7 +255,7 @@ const json = (res, status, data) => {
   res.end(body);
 };
 
-const USER_SELECT = `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u`;
+const USER_SELECT = `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM users u`;
 const userRow = (id) => db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id);
 const userByName = (username) =>
   db.prepare(`${USER_SELECT} WHERE u.username = ? COLLATE NOCASE`).get(username);
@@ -267,6 +269,7 @@ const mediaUrl = (value) => {
 
 function publicUser(row, viewerId) {
   if (!row) return null;
+  const creator = creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.id);
   return {
     id: row.id,
     username: row.username,
@@ -278,14 +281,15 @@ function publicUser(row, viewerId) {
     avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
     createdAt: row.created_at,
     isMe: viewerId === row.id,
-    isCreator: Number(row.is_creator) === 1,
-    role: roleFor(row),
+    isCreator: creator.isCreator,
+    role: creator.role,
     flowerBadge: flowerBadgeFromRow(row),
     deleted: !!row.deleted_at,
     // Privacy toggles and moderation state are only ever exposed to their owner.
     ...(viewerId === row.id ? (() => {
       const moderation = moderationStateFor(row.id);
       return {
+        hideCreatorBadge: Number(row.creator_hidden) === 1,
         deactivated: !!row.deactivated_at,
         readReceipts: row.read_receipts === undefined || row.read_receipts === null
           ? true : !!Number(row.read_receipts),
@@ -411,7 +415,7 @@ function postMedia(row) {
 }
 
 /** Public collaborator list for a post, parsed from the aggregate JSON. */
-function collaboratorsFrom(row) {
+function collaboratorsFrom(row, viewerId = null) {
   let list = [];
   try {
     list = JSON.parse(row.collaborators_json || '[]');
@@ -425,7 +429,7 @@ function collaboratorsFrom(row) {
     displayName: u.display_name || u.username,
     avatar: mediaUrl(u.avatar),
     avatarCrop: cropValue(u.avatar_crop),
-    isCreator: !!u.is_creator,
+    isCreator: creatorDisplay(u.is_creator, u.creatorHidden, viewerId, u.id).isCreator,
     flowerBadge: flowerBadgeFromValue(u.flower),
     deleted: false,
   }));
@@ -626,6 +630,7 @@ function ensureIdCard(userId) {
 }
 
 function idCardPayload(target, card, viewerId) {
+  const creator = creatorDisplay(target.is_creator, target.creator_hidden, viewerId, target.id);
   return {
     publicId: card.public_id,
     displayName: target.deleted_at ? '' : target.display_name || target.username,
@@ -634,8 +639,8 @@ function idCardPayload(target, card, viewerId) {
     avatarCrop: target.deleted_at ? null : cropValue(target.avatar_crop),
     createdAt: Number(target.created_at) || 0,
     tagline: card.tagline || '',
-    isCreator: Number(target.is_creator) === 1,
-    role: roleFor(target),
+    isCreator: creator.isCreator,
+    role: creator.role,
     flowerBadge: flowerBadgeFromRow(target),
     profilePath: `/#/u/${encodeURIComponent(target.username)}`,
     brand: '.twenty',
@@ -698,7 +703,7 @@ function savePostLocation(postId, location) {
     .run(postId, location.label, location.detail || '', now());
 }
 
-function quoteViewFromRow(row) {
+function quoteViewFromRow(row, viewerId = null) {
   if (!row.quote_json) return null;
   let raw;
   try { raw = JSON.parse(row.quote_json); } catch { return null; }
@@ -721,7 +726,7 @@ function quoteViewFromRow(row) {
         displayName: raw.displayName || raw.username || '',
         avatar: mediaUrl(raw.avatar),
         avatarCrop: cropValue(raw.avatarCrop),
-        isCreator: !!Number(raw.isCreator || 0),
+        isCreator: creatorDisplay(raw.isCreator, raw.creatorHidden, viewerId, raw.userId).isCreator,
         flowerBadge: flowerBadgeFromValue(raw.flower),
       },
     },
@@ -740,6 +745,7 @@ const QUOTE_JSON_SQL = `(SELECT json_object(
     'weather', qp.weather, 'createdAt', qp.created_at,
     'username', qu.username, 'displayName', qu.display_name, 'avatar', qu.avatar,
     'avatarCrop', qu.avatar_crop, 'isCreator', qu.is_creator,
+    'userId', qu.id, 'creatorHidden', ${creatorHiddenSubquery('qu')},
     'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
                   FROM user_flowers f WHERE f.user_id = qu.id AND f.moved_at IS NULL LIMIT 1))
   FROM post_quotes pq
@@ -762,7 +768,7 @@ function postVideo(row) {
   };
 }
 
-function postView(row, pinnedId = null) {
+function postView(row, pinnedId = null, viewerId = null) {
   const media = postMedia(row);
   // The cover is a presentation choice only. NULL means the first slide, so
   // every existing post keeps exactly the image it showed before.
@@ -804,11 +810,11 @@ function postView(row, pinnedId = null) {
       labelText: row.spoiler_label_text || '',
     },
     context: postContext(row),
-    collaborators: collaboratorsFrom(row),
+    collaborators: collaboratorsFrom(row, viewerId),
     location: row.location_label
       ? { label: row.location_label, detail: row.location_detail || '' }
       : null,
-    quote: quoteViewFromRow(row),
+    quote: quoteViewFromRow(row, viewerId),
     pinnedHome: pinnedId !== null && Number(row.id) === Number(pinnedId),
     author: {
       id: row.user_id,
@@ -816,8 +822,8 @@ function postView(row, pinnedId = null) {
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
-      isCreator: !!row.is_creator,
-      role: roleFor(row),
+      isCreator: creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.user_id).isCreator,
+      role: creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.user_id).role,
       flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
@@ -843,7 +849,8 @@ function songView(row) {
 
 /** A repost as it appears in a feed or profile: the resharer, an optional
  *  note, and the original post (unchanged, so its likes/comments apply). */
-function repostView(row) {
+function repostView(row, viewerId = null) {
+  const reposterCreator = creatorDisplay(row.reposter_is_creator, row.reposter_creator_hidden, viewerId, row.reposter_id);
   return {
     kind: 'repost',
     repostId: row.repost_id,
@@ -855,12 +862,12 @@ function repostView(row) {
       displayName: row.reposter_deleted_at ? '' : row.reposter_display_name || row.reposter_username,
       avatar: row.reposter_deleted_at ? null : mediaUrl(row.reposter_avatar),
       avatarCrop: row.reposter_deleted_at ? null : cropValue(row.reposter_avatar_crop),
-      isCreator: !!row.reposter_is_creator,
-      role: Number(row.reposter_is_creator) === 1 ? CREATOR_ROLE : USER_ROLE,
+      isCreator: reposterCreator.isCreator,
+      role: reposterCreator.role,
       flowerBadge: flowerBadgeFromRow(row, 'reposter_flower_json'),
       deleted: !!row.reposter_deleted_at,
     },
-    post: postView(row),
+    post: postView(row, null, viewerId),
   };
 }
 
@@ -894,7 +901,7 @@ function listPinned(conversationId) {
     .prepare(
       `SELECT pm.message_id, pm.pinned_by, pm.created_at AS pinned_at,
               m.sender_id, m.body, m.created_at, u.username, u.display_name, u.deleted_at,
-              ${flowerBadgeSubquery('u')} AS flower_json,
+              ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
               (SELECT a.kind FROM message_attachments a WHERE a.message_id = m.id) AS attachment_kind
          FROM pinned_messages pm
          JOIN messages m ON m.id = pm.message_id
@@ -989,7 +996,7 @@ function syncMentions(table, column, targetId, text, actorId, {
 
 const POST_SELECT = `
   SELECT p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-    ${flowerBadgeSubquery('u')} AS flower_json,
+    ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
     pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
     s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
@@ -1015,6 +1022,7 @@ const POST_SELECT = `
     (SELECT json_group_array(json_object(
         'id', cu.id, 'username', cu.username, 'display_name', cu.display_name,
         'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator,
+        'creatorHidden', ${creatorHiddenSubquery('cu')},
         'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
                      FROM user_flowers f WHERE f.user_id = cu.id AND f.moved_at IS NULL LIMIT 1)))
        FROM post_collaborators pc JOIN users cu ON cu.id = pc.user_id
@@ -1036,9 +1044,9 @@ const REPOST_SELECT = `
     r.user_id AS reposter_id,
     ru.username AS reposter_username, ru.display_name AS reposter_display_name,
     ru.avatar AS reposter_avatar, ru.avatar_crop AS reposter_avatar_crop, ru.is_creator AS reposter_is_creator, ru.deleted_at AS reposter_deleted_at,
-    ${flowerBadgeSubquery('ru')} AS reposter_flower_json,
+    ${flowerBadgeSubquery('ru')} AS reposter_flower_json, ${creatorHiddenSubquery('ru')} AS reposter_creator_hidden,
     p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-    ${flowerBadgeSubquery('u')} AS flower_json,
+    ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
     pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
     s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
@@ -1064,6 +1072,7 @@ const REPOST_SELECT = `
     (SELECT json_group_array(json_object(
         'id', cu.id, 'username', cu.username, 'display_name', cu.display_name,
         'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator,
+        'creatorHidden', ${creatorHiddenSubquery('cu')},
         'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
                      FROM user_flowers f WHERE f.user_id = cu.id AND f.moved_at IS NULL LIMIT 1)))
        FROM post_collaborators pc JOIN users cu ON cu.id = pc.user_id
@@ -1085,7 +1094,7 @@ const CONV_SELECT = `
     CASE WHEN c.user_a = c.user_b THEN 1 ELSE 0 END AS is_self,
     CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
     u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-    ${flowerBadgeSubquery('u')} AS flower_json,
+    ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
     u.read_receipts AS other_read_receipts,
     u.typing_indicators AS other_typing_indicators,
     (SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = u.id) AS other_last_read_at,
@@ -1251,6 +1260,7 @@ function conversationView(row, viewerId) {
     ? true : !!Number(row.other_read_receipts);
   const typingOn = row.other_typing_indicators === undefined || row.other_typing_indicators === null
     ? true : !!Number(row.other_typing_indicators);
+  const otherCreator = creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.other_id);
   return {
     id: row.id,
     self: !!Number(row.is_self || 0),
@@ -1260,7 +1270,7 @@ function conversationView(row, viewerId) {
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
-      isCreator: !!row.is_creator,
+      isCreator: otherCreator.isCreator,
       flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
       presence: row.deleted_at ? { online: null, lastActiveAt: null } : presenceViewFor(row.other_id, viewerId),
@@ -1453,7 +1463,7 @@ function createLoginAlert(userId, meta, location) {
       )
       .run(userId, userId, loginAlertBody(meta, location), now());
     const row = db.prepare(`${NOTIF_SELECT} WHERE n.id = ?`).get(Number(result.lastInsertRowid));
-    if (row) sse.sendTo(userId, 'notification', { notification: notificationView(row) });
+    if (row) sse.sendTo(userId, 'notification', { notification: notificationView(row, userId) });
   } catch {
     // A failed notice must never block an otherwise successful sign-in.
   }
@@ -1967,11 +1977,12 @@ function windowPhotoVisibility(day, viewerId, stamp) {
 
 const WINDOW_PHOTO_SELECT = `SELECT wp.*, u.username AS author_username, u.display_name AS author_display_name,
          u.avatar AS author_avatar, u.is_creator AS author_is_creator, u.deleted_at AS author_deleted_at,
-         ${flowerBadgeSubquery('u')} AS flower_json
+         ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS author_creator_hidden
     FROM window_entries wp JOIN users u ON u.id = wp.user_id`;
 
 function windowPhotoView(row, viewerId, windowAt) {
   const authorDeleted = !!row.author_deleted_at;
+  const creator = creatorDisplay(row.author_is_creator, row.author_creator_hidden, viewerId, row.user_id);
   return {
     id: Number(row.id),
     day: row.day,
@@ -1985,8 +1996,8 @@ function windowPhotoView(row, viewerId, windowAt) {
       username: row.author_username || '',
       displayName: authorDeleted ? '' : row.author_display_name || row.author_username || '',
       avatar: authorDeleted ? null : mediaUrl(row.author_avatar),
-      isCreator: Number(row.author_is_creator) === 1,
-      role: Number(row.author_is_creator) === 1 ? CREATOR_ROLE : USER_ROLE,
+      isCreator: creator.isCreator,
+      role: creator.role,
       flowerBadge: authorDeleted ? null : flowerBadgeFromRow(row),
     },
   };
@@ -2636,7 +2647,7 @@ function publishRoll(_req, res, { user }) {
     throw error;
   }
   const row = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(user.id, user.id, id);
-  const post = postView(row);
+  const post = postView(row, null, user.id);
   sse.broadcast('post', { post }, { except: user.id });
   json(res, 201, { post, ...rollStateFor(user.id) });
 }
@@ -3751,12 +3762,13 @@ function creatorContent(_req, res, { user }) {
 }
 
 const ANNOUNCEMENT_SELECT = `
-  SELECT a.*, u.username, u.display_name, u.is_creator, u.deleted_at
+  SELECT a.*, u.username, u.display_name, u.is_creator, u.deleted_at,
+         ${creatorHiddenSubquery('u')} AS creator_hidden
     FROM announcements a
     LEFT JOIN users u ON u.id = a.author_id
 `;
 
-function announcementView(row) {
+function announcementView(row, viewerId = null) {
   return {
     id: row.id,
     title: row.title || '',
@@ -3770,16 +3782,16 @@ function announcementView(row) {
       id: row.author_id,
       username: row.username || '',
       displayName: row.deleted_at || !row.display_name ? (row.username || '') : row.display_name,
-      isCreator: Number(row.is_creator) === 1,
+      isCreator: creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.author_id).isCreator,
     },
   };
 }
 
-function listAnnouncements(_req, res) {
+function listAnnouncements(_req, res, { user }) {
   const rows = db
     .prepare(`${ANNOUNCEMENT_SELECT} WHERE a.archived_at IS NULL ORDER BY a.pinned DESC, a.created_at DESC, a.id DESC LIMIT 20`)
     .all();
-  json(res, 200, { announcements: rows.map(announcementView) });
+  json(res, 200, { announcements: rows.map((row) => announcementView(row, user ? user.id : null)) });
 }
 
 function listCreatorAnnouncements(_req, res, { user }) {
@@ -3787,7 +3799,7 @@ function listCreatorAnnouncements(_req, res, { user }) {
   const rows = db
     .prepare(`${ANNOUNCEMENT_SELECT} ORDER BY a.pinned DESC, (a.archived_at IS NULL) DESC, a.created_at DESC, a.id DESC LIMIT 100`)
     .all();
-  json(res, 200, { announcements: rows.map(announcementView) });
+  json(res, 200, { announcements: rows.map((row) => announcementView(row, user.id)) });
 }
 
 async function createAnnouncement(req, res, { user }) {
@@ -3815,7 +3827,7 @@ async function createAnnouncement(req, res, { user }) {
     throw error;
   }
   const row = db.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.id = ?`).get(id);
-  json(res, 201, { announcement: announcementView(row) });
+  json(res, 201, { announcement: announcementView(row, user.id) });
 }
 
 async function updateAnnouncement(req, res, { user, params }) {
@@ -3846,7 +3858,7 @@ async function updateAnnouncement(req, res, { user, params }) {
     throw error;
   }
   const row = db.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.id = ?`).get(id);
-  json(res, 200, { announcement: announcementView(row) });
+  json(res, 200, { announcement: announcementView(row, user.id) });
 }
 
 function archiveAnnouncement(_req, res, { user, params }) {
@@ -3870,7 +3882,7 @@ function archiveAnnouncement(_req, res, { user, params }) {
     }
   }
   const row = db.prepare(`${ANNOUNCEMENT_SELECT} WHERE a.id = ?`).get(id);
-  json(res, 200, { ok: true, archived: true, announcement: announcementView(row) });
+  json(res, 200, { ok: true, archived: true, announcement: announcementView(row, user.id) });
 }
 
 function moderationHistory(_req, res, { user, url }) {
@@ -4012,7 +4024,7 @@ async function login(req, res) {
   const identifier = clampText(body.identifier, 120);
   const password = String(body.password ?? '');
   const row = db
-    .prepare(`SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u WHERE u.username = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE`)
+    .prepare(`SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM users u WHERE u.username = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE`)
     .get(identifier, identifier);
   if (!row || row.deleted_at || !verifyPassword(password, row.password_salt, row.password_hash)) {
     throw new HttpError(401, 'Wrong username or password.');
@@ -4042,13 +4054,14 @@ function me(_req, res, { user }) {
 /** The public shape of one account in the device switcher. Reporter/viewer
  *  identity is deliberately limited to what the header already shows. */
 function accountView(row, currentId) {
+  const creator = creatorDisplay(row.is_creator, row.creator_hidden, currentId, row.id);
   return {
     id: Number(row.id),
     username: row.username,
     displayName: row.deleted_at ? '' : row.display_name || row.username,
     avatar: row.deleted_at ? null : mediaUrl(row.avatar),
     avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
-    isCreator: !!row.is_creator,
+    isCreator: creator.isCreator,
     flowerBadge: flowerBadgeFromRow(row),
     current: Number(row.id) === Number(currentId),
   };
@@ -4073,7 +4086,7 @@ function listAccounts(req, res, { user }) {
   }
   if (!deviceId) return json(res, 200, { accounts: [], current: user ? user.id : null });
   const rows = db.prepare(
-    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, MAX(s.created_at) AS _latest
+    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden, MAX(s.created_at) AS _latest
        FROM sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.device_id = ? AND s.expires_at > ? AND u.deleted_at IS NULL
@@ -4660,13 +4673,13 @@ function searchUsers(req, res, { user, url }) {
   const rows = q
     ? db
         .prepare(
-          `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u
+          `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM users u
            WHERE (u.username LIKE ? OR u.display_name LIKE ?) AND u.id <> ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
            ORDER BY u.username LIMIT 20`,
         )
         .all(`%${q}%`, `%${q}%`, user ? user.id : 0)
     : db
-        .prepare(`SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u WHERE u.id <> ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL ORDER BY u.id DESC LIMIT 20`)
+        .prepare(`SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM users u WHERE u.id <> ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL ORDER BY u.id DESC LIMIT 20`)
         .all(user ? user.id : 0);
   json(res, 200, { users: withRelation(rows, user ? user.id : null) });
 }
@@ -4751,7 +4764,7 @@ function getProfile(req, res, { user, params }) {
   const reposts = db
     .prepare(`${REPOST_SELECT} WHERE r.user_id = ? AND ${livePostClause('p')} ORDER BY r.id DESC LIMIT 60`)
     .all(viewer, viewer, target.id)
-    .map(repostView);
+    .map((row) => repostView(row, viewer));
   const songs = db
     .prepare('SELECT * FROM songs WHERE user_id = ? ORDER BY id DESC')
     .all(target.id)
@@ -4782,7 +4795,7 @@ function getProfile(req, res, { user, params }) {
     postCount: posts.length,
     friends: friendCount(target.id),
     garden: { canView: gardenCanView, flowerCount: gardenFlowerCount },
-    posts: posts.map(postView),
+    posts: posts.map((row) => postView(row, null, viewer)),
     reposts,
     songs,
     favorites: favoritesFor(target.id, viewer),
@@ -5393,7 +5406,7 @@ function listFriends(_req, res, { user, params }) {
   if (!target) throw new HttpError(404, 'That profile does not exist.');
   const rows = db
     .prepare(
-      `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM friendships f JOIN users u
+      `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM friendships f JOIN users u
          ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
        WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
          AND u.deactivated_at IS NULL
@@ -5409,7 +5422,7 @@ function listFriends(_req, res, { user, params }) {
 function listFriendRequests(_req, res, { user }) {
   const rows = db
     .prepare(
-      `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM friendships f JOIN users u ON u.id = f.requester_id
+      `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM friendships f JOIN users u ON u.id = f.requester_id
        WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
        ORDER BY f.created_at DESC LIMIT 200`,
     )
@@ -5467,7 +5480,7 @@ function unmuteUser(_req, res, { user, params }) {
 function listMutes(_req, res, { user }) {
   const rows = db
     .prepare(
-      `SELECT u.*, e.expires_at AS mute_expires_at, ${flowerBadgeSubquery('u')} AS flower_json FROM mutes m JOIN users u ON u.id = m.muted_id
+      `SELECT u.*, e.expires_at AS mute_expires_at, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden FROM mutes m JOIN users u ON u.id = m.muted_id
        LEFT JOIN mute_expiries e ON e.user_id = m.user_id AND e.muted_id = m.muted_id
        WHERE m.user_id = ? AND u.deleted_at IS NULL AND (e.expires_at IS NULL OR e.expires_at > ?)
        ORDER BY m.created_at DESC LIMIT 500`,
@@ -5484,7 +5497,7 @@ function listMutes(_req, res, { user }) {
 
 const NOTIF_SELECT = `
   SELECT n.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-         ${flowerBadgeSubquery('u')} AS flower_json,
+         ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
          p.image AS post_image, p.caption AS post_caption, sp.spoiler AS post_spoiler,
          c.post_id AS comment_post_id,
          m.conversation_id AS message_conversation_id
@@ -5496,8 +5509,9 @@ const NOTIF_SELECT = `
   LEFT JOIN messages m ON m.id = n.message_id
 `;
 
-function notificationView(row) {
+function notificationView(row, viewerId = null) {
   const postId = row.post_id || row.comment_post_id || null;
+  const creator = creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.actor_id);
   return {
     id: row.id,
     type: row.type,
@@ -5515,8 +5529,8 @@ function notificationView(row) {
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
-      isCreator: !!row.is_creator,
-      role: roleFor(row),
+      isCreator: creator.isCreator,
+      role: creator.role,
       flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
@@ -5538,7 +5552,7 @@ function notify(userId, actorId, type, {
     )
     .run(userId, actorId, type, postId, commentId, messageId, body, now());
   const row = db.prepare(`${NOTIF_SELECT} WHERE n.id = ?`).get(Number(result.lastInsertRowid));
-  sse.sendTo(userId, 'notification', { notification: notificationView(row) });
+  sse.sendTo(userId, 'notification', { notification: notificationView(row, userId) });
   // Web Push mirrors only the activity types a person can opt into. The
   // helper re-checks type/category switches, mutes and account state, and is
   // fire-and-forget so a slow push service never delays the response.
@@ -5889,7 +5903,7 @@ function notificationsPayload(user, url) {
     .all(...params, limit);
   const nextBefore = rows.length === limit ? Number(rows[rows.length - 1].id) : null;
   return {
-    notifications: rows.map(notificationView),
+    notifications: rows.map((row) => notificationView(row, user.id)),
     unread: unreadCount(user.id),
     nextBefore,
   };
@@ -6132,8 +6146,8 @@ function listPosts(req, res, { user, url }) {
     : [];
 
   const items = [
-    ...postRows.map((row) => ({ at: row.created_at, sortId: row.id, view: postView(row) })),
-    ...repostRows.map((row) => ({ at: row.repost_at, sortId: row.repost_id, view: repostView(row) })),
+    ...postRows.map((row) => ({ at: row.created_at, sortId: row.id, view: postView(row, null, viewer) })),
+    ...repostRows.map((row) => ({ at: row.repost_at, sortId: row.repost_id, view: repostView(row, viewer) })),
   ].sort((a, b) => (newestFirst ? (b.at - a.at || b.sortId - a.sortId) : (a.at - b.at || a.sortId - b.sortId)))
     .slice(0, limit);
 
@@ -6142,7 +6156,7 @@ function listPosts(req, res, { user, url }) {
   let pinnedView = null;
   if (!rawBefore && pinnedId && mode === 'latest' && newestFirst && showReposts) {
     const pinnedRow = db.prepare(`${POST_SELECT} WHERE p.id = ? AND ${livePostClause('p')}`).get(viewer, viewer, pinnedId);
-    if (pinnedRow) pinnedView = postView(pinnedRow, pinnedId);
+    if (pinnedRow) pinnedView = postView(pinnedRow, pinnedId, viewer);
   }
   json(res, 200, {
     posts: pinnedView ? [pinnedView, ...items.map((item) => item.view)] : items.map((item) => item.view),
@@ -6158,7 +6172,7 @@ function getPost(req, res, { user, params }) {
   const viewer = user ? user.id : null;
   const row = db.prepare(`${POST_SELECT} WHERE p.id = ? AND ${livePostClause('p')}`).get(viewer, viewer, id);
   if (!row) throw new HttpError(404, 'That post is gone.');
-  json(res, 200, { post: postView(row, homePinId()) });
+  json(res, 200, { post: postView(row, homePinId(), viewer) });
 }
 
 /* ------------------------------------------------------------------ */
@@ -6197,7 +6211,7 @@ function unrepostPost(req, res, { user, params }) {
 function collabRows(postId) {
   return db
     .prepare(
-      `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, pc.status, pc.created_at AS invited_at
+      `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden, pc.status, pc.created_at AS invited_at
          FROM post_collaborators pc JOIN users u ON u.id = pc.user_id
         WHERE pc.post_id = ? ORDER BY pc.created_at ASC, u.id ASC`,
     )
@@ -6821,7 +6835,7 @@ async function createPost(req, res, { user }) {
   }
 
   const row = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(user.id, user.id, id);
-  const post = postView(row);
+  const post = postView(row, null, user.id);
   sse.broadcast('post', { post }, { except: user.id });
   json(res, 201, { post });
 }
@@ -7045,7 +7059,7 @@ function getHashtag(req, res, { user, params, url }) {
         ORDER BY p.created_at DESC, p.id DESC LIMIT ?`,
     )
     .all(...paramsList, limit);
-  const items = rows.map((postRow) => postView(postRow));
+  const items = rows.map((postRow) => postView(postRow, null, viewer));
   const last = items[items.length - 1];
   const nextBefore = items.length === limit && last ? `${last.createdAt}:${last.id}` : null;
   json(res, 200, { hashtag: hashtagView(row, viewer), posts: items, nextBefore });
@@ -7109,7 +7123,7 @@ function listHiddenPosts(_req, res, { user }) {
   const rows = db
     .prepare(`${POST_SELECT} WHERE p.user_id = ? AND p.hidden_from_profile = 1 AND ${livePostClause('p')} ORDER BY p.id DESC`)
     .all(user.id, user.id, user.id);
-  json(res, 200, { posts: rows.map((row) => postView(row, pinnedId)) });
+  json(res, 200, { posts: rows.map((row) => postView(row, pinnedId, user.id)) });
 }
 
 /** Pin a post to the top of Home. Only the verified creator (the Saber account)
@@ -7410,7 +7424,7 @@ async function updatePost(req, res, { user, params }) {
   }
 
   const updated = db.prepare(`${POST_SELECT} WHERE p.id = ?`).get(user.id, user.id, id);
-  json(res, 200, { post: postView(updated) });
+  json(res, 200, { post: postView(updated, null, user.id) });
 }
 
 async function toggleLike(req, res, { user, params }) {
@@ -7504,14 +7518,14 @@ function parseLikesCursor(raw) {
 /** One person who liked a post. Only the same public identity the rest of the
  *  app already shows; never a private field or an internal row. A deleted
  *  account is still listed but marked, so the client renders it safely. */
-function likeUserView(row) {
+function likeUserView(row, viewerId = null) {
   return {
     id: row.user_id,
     username: row.username,
     displayName: row.deleted_at ? '' : row.display_name || row.username,
     avatar: row.deleted_at ? null : mediaUrl(row.avatar),
     avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
-    isCreator: !!row.is_creator,
+    isCreator: creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.user_id).isCreator,
     flowerBadge: flowerBadgeFromRow(row),
     deleted: !!row.deleted_at,
     likedAt: Number(row.created_at) || null,
@@ -7534,7 +7548,7 @@ function listPostLikes(_req, res, { user, params, url }) {
   const args = cursor ? [id, cursor.at, cursor.at, cursor.id] : [id];
   const rows = db.prepare(
     `SELECT l.user_id, l.created_at, u.username, u.display_name, u.avatar, u.avatar_crop,
-            u.is_creator, u.deleted_at, ${flowerBadgeSubquery('u')} AS flower_json
+            u.is_creator, u.deleted_at, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden
        FROM likes l JOIN users u ON u.id = l.user_id
       WHERE ${where}
       ORDER BY l.created_at DESC, l.user_id DESC
@@ -7544,7 +7558,7 @@ function listPostLikes(_req, res, { user, params, url }) {
   const page = hasMore ? rows.slice(0, limit) : rows;
   const last = page[page.length - 1];
   json(res, 200, {
-    users: page.map(likeUserView),
+    users: page.map((row) => likeUserView(row, user.id)),
     total,
     viewerLiked: !!db.prepare('SELECT 1 FROM likes WHERE post_id = ? AND user_id = ?').get(id, user.id),
     nextCursor: hasMore && last ? `${Number(last.created_at) || 0}.${last.user_id}` : null,
@@ -7563,7 +7577,7 @@ function commentReactionCounts(value) {
   }
 }
 
-function commentView(row) {
+function commentView(row, viewerId = null) {
   return {
     id: row.id,
     postId: row.post_id,
@@ -7582,7 +7596,7 @@ function commentView(row) {
       displayName: row.deleted_at ? '' : row.display_name || row.username,
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
-      isCreator: !!row.is_creator,
+      isCreator: creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.user_id).isCreator,
       flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
@@ -7591,7 +7605,7 @@ function commentView(row) {
 
 const COMMENT_SELECT = `
   SELECT c.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
-    ${flowerBadgeSubquery('u')} AS flower_json,
+    ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
     (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
     EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked,
     (SELECT cl3.reaction FROM comment_likes cl3 WHERE cl3.comment_id = c.id AND cl3.user_id = ?) AS my_reaction,
@@ -7612,7 +7626,7 @@ function listComments(req, res, { user, params }) {
   const rows = db
     .prepare(`${COMMENT_SELECT} WHERE c.post_id = ? ORDER BY c.id ASC`)
     .all(user ? user.id : 0, user ? user.id : 0, id);
-  json(res, 200, { comments: rows.map(commentView) });
+  json(res, 200, { comments: rows.map((row) => commentView(row, user ? user.id : null)) });
 }
 
 async function addComment(req, res, { user, params }) {
@@ -7652,7 +7666,7 @@ async function addComment(req, res, { user, params }) {
   }
 
   const row = db.prepare(`${COMMENT_SELECT} WHERE c.id = ?`).get(user.id, user.id, commentId);
-  json(res, 201, { comment: commentView(row) });
+  json(res, 201, { comment: commentView(row, user.id) });
 }
 
 /** Live totals for one comment: count, the viewer's own reaction and the
@@ -7729,7 +7743,7 @@ function listCommentReactions(_req, res, { user, params, url }) {
   const args = cursor ? [id, cursor.at, cursor.at, cursor.id] : [id];
   const rows = db.prepare(
     `SELECT cl.user_id, cl.reaction, cl.created_at, u.username, u.display_name, u.avatar, u.avatar_crop,
-            u.is_creator, u.deleted_at, ${flowerBadgeSubquery('u')} AS flower_json
+            u.is_creator, u.deleted_at, ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden
        FROM comment_likes cl JOIN users u ON u.id = cl.user_id
       WHERE ${where}
       ORDER BY cl.created_at DESC, cl.user_id DESC
@@ -7739,7 +7753,7 @@ function listCommentReactions(_req, res, { user, params, url }) {
   const page = hasMore ? rows.slice(0, limit) : rows;
   const last = page[page.length - 1];
   json(res, 200, {
-    users: page.map((row) => ({ ...likeUserView(row), reaction: row.reaction || 'heart' })),
+    users: page.map((row) => ({ ...likeUserView(row, user.id), reaction: row.reaction || 'heart' })),
     total,
     nextCursor: hasMore && last ? `${last.created_at}.${last.user_id}` : null,
   });
@@ -8294,7 +8308,7 @@ function searchMessages(_req, res, { user, params, url }) {
   const rows = db
     .prepare(
       `SELECT m.id, m.body, m.created_at, m.sender_id, u.username, u.display_name, u.deleted_at,
-              ${flowerBadgeSubquery('u')} AS flower_json,
+              ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
               a.kind AS attachment_kind, a.name AS attachment_name
          FROM messages m
          JOIN users u ON u.id = m.sender_id
@@ -9130,6 +9144,26 @@ async function linkIcon(_req, res, { url }) {
   res.end(Buffer.from(icon.bytes));
 }
 
+/** Creator-only display setting: hide the red creator light from other people.
+ *  Permissions keep reading users.is_creator; this only masks serialized flags. */
+async function setCreatorBadgeVisibility(req, res, { user }) {
+  if (!isCreatorAccount(user)) throw new HttpError(403, 'Only the creator can do that.');
+  const body = await readJson(req);
+  if (typeof body.hide !== 'boolean') {
+    throw new HttpError(400, 'Choose whether to hide the creator badge.', 'CREATOR_BADGE_INVALID');
+  }
+  const hide = body.hide ? 1 : 0;
+  db.prepare(
+    `INSERT INTO user_creator_settings (user_id, hide_creator_badge, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET hide_creator_badge = excluded.hide_creator_badge, updated_at = excluded.updated_at`,
+  ).run(user.id, hide, now());
+  json(res, 200, {
+    ok: true,
+    hideCreatorBadge: !!hide,
+    user: publicUser(userRow(user.id), user.id),
+  });
+}
+
 async function setPrivacy(req, res, { user }) {
   const body = await readJson(req);
   const readReceipts = typeof body.readReceipts === 'boolean' ? body.readReceipts : Number(user.read_receipts) !== 0;
@@ -9361,7 +9395,7 @@ function touchConversation(conversationId) {
  *  `is_creator` flag, never a username or client field. */
 function creatorAccount() {
   return db
-    .prepare('SELECT * FROM users WHERE is_creator = 1 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1')
+    .prepare(`SELECT u.*, ${creatorHiddenSubquery('u')} AS creator_hidden FROM users u WHERE u.is_creator = 1 AND u.deleted_at IS NULL ORDER BY u.id ASC LIMIT 1`)
     .get() || null;
 }
 
@@ -9593,7 +9627,7 @@ function stationPayloadForViewer(viewer) {
       username: owner.username,
       displayName: owner.display_name || owner.username,
       avatar: mediaUrl(owner.avatar),
-      isCreator: true,
+      isCreator: creatorDisplay(true, owner.creator_hidden, viewer ? viewer.id : null, owner.id).isCreator,
     },
     videos,
     items,
@@ -10512,6 +10546,7 @@ const routes = [
   ['PATCH', /^\/api\/messages\/(\d+)$/, true, editMessage],
   ['DELETE', /^\/api\/messages\/(\d+)$/, true, deleteMessage],
   ['PATCH', /^\/api\/me\/privacy$/, true, setPrivacy],
+  ['PATCH', /^\/api\/me\/creator-badge$/, true, setCreatorBadgeVisibility],
   ['POST', /^\/api\/me\/deactivate$/, true, deactivateAccount],
   ['POST', /^\/api\/me\/reactivate$/, true, reactivateAccount],
   ['POST', /^\/api\/me\/exports$/, true, createExport],
