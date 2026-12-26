@@ -902,20 +902,24 @@ export async function renderCreate(mount, { query } = {}) {
   }
 
   function mediaThumb(item, index) {
-    const thumb = el('div', {
-      class: `media-thumb${item.key === coverKey ? ' is-cover' : ''}`,
-      draggable: 'true', dataset: { index: String(index) },
-      'aria-label': t('carousel.slide', { current: formatNumber(index + 1), total: formatNumber(selected.length) }),
-    },
+    // The square photo frame holds the crop, slide number and badges; the six
+    // tools sit in their own grid below it so they never cover the photo or get
+    // clipped when a phone shows two cards per row.
+    const frame = el('div', { class: 'media-thumb-frame' },
       applyCrop(el('img', { src: item.url, alt: t('create.previewAlt'), draggable: 'false' }), item.crop),
       el('span', { class: 'media-order', text: formatNumber(index + 1) }),
     );
     if (item.key === coverKey) {
-      thumb.appendChild(el('span', { class: 'media-cover-flag' }, icon('star', 'sm'), t('create.coverBadge')));
+      frame.appendChild(el('span', { class: 'media-cover-flag' }, icon('star', 'sm'), t('create.coverBadge')));
     }
     if (item.spoiler) {
-      thumb.appendChild(el('span', { class: 'media-spoiler-flag' }, icon('lock', 'sm'), t('spoiler.marked')));
+      frame.appendChild(el('span', { class: 'media-spoiler-flag' }, icon('lock', 'sm'), t('spoiler.marked')));
     }
+    const thumb = el('div', {
+      class: `media-thumb${item.key === coverKey ? ' is-cover' : ''}`,
+      draggable: 'true', dataset: { index: String(index) },
+      'aria-label': t('carousel.slide', { current: formatNumber(index + 1), total: formatNumber(selected.length) }),
+    }, frame);
 
     const tools = el('div', { class: 'media-tools' },
       el('button', {

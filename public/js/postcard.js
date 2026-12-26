@@ -764,8 +764,10 @@ function editPostDialog(post) {
           class: `edit-media-cell${coverId && slide.id === coverId ? ' is-cover' : ''}`,
           draggable: 'true',
         });
-        cell.appendChild(applyCrop(el('img', { src: slide.image, alt: '', loading: 'lazy' }), slide.crop));
-        cell.appendChild(el('span', { class: 'edit-media-order', text: formatNumber(index + 1) }));
+        const frame = el('div', { class: 'edit-media-frame' });
+        frame.appendChild(applyCrop(el('img', { src: slide.image, alt: '', loading: 'lazy', draggable: 'false' }), slide.crop));
+        frame.appendChild(el('span', { class: 'edit-media-order', text: formatNumber(index + 1) }));
+        cell.appendChild(frame);
         const tools = el('div', { class: 'edit-media-tools' },
           el('button', {
             class: 'media-tool', type: 'button', disabled: index === 0, 'aria-label': t('create.moveLeft'),
@@ -1462,9 +1464,12 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   // small screens it can take a full-width row of its own instead of being
   // squeezed into the width left over beside the username.
   const musicChipSlot = el('span', { class: 'music-head-slot' });
+  // The carousel position dashes live on their own full-width row of the header
+  // (see `.post-head.has-carousel`), never inside the narrow name column where
+  // long names and the author's edit/delete buttons used to squeeze them.
   const carouselDashesSlot = isCarousel ? el('span', { class: 'carousel-dashes-slot' }) : null;
 
-  const head = el('div', { class: 'post-head' },
+  const head = el('div', { class: `post-head${isCarousel ? ' has-carousel' : ''}` },
     avatar(post.author, 42),
     el('div', { class: 'who' },
       el('span', { class: 'name-row' },
@@ -1479,11 +1484,11 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         el('span', { text: timeAgo(post.createdAt) }),
         collabAttribution(post),
       ),
-      carouselDashesSlot,
     ),
     musicChipSlot,
     el('div', { class: 'spacer' }),
     state.user && post.author.id === state.user.id ? ownerActions() : postMenu(),
+    carouselDashesSlot,
   );
 
   function paintMusicChip() {
