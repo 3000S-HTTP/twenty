@@ -667,6 +667,14 @@ export const api = {
   createWindowPhoto: (form) => request('POST', '/api/window/photos', form),
   deleteWindowPhoto: (id) => request('DELETE', `/api/window/photos/${Number(id)}`),
 
+  flowerState: () => request('GET', '/api/flower'),
+  pickFlower: (species) => request('POST', '/api/flower', { species }),
+  waterFlower: () => request('POST', '/api/flower/water'),
+  setFlowerColor: (color) => request('PATCH', '/api/flower/color', { color }),
+  moveFlowerToGarden: () => request('POST', '/api/flower/move'),
+  setGardenVisibility: (visibility) => request('PUT', '/api/flower/garden/visibility', { visibility }),
+  garden: (username) => request('GET', `/api/users/${encodeURIComponent(username)}/garden`),
+
   rollState: () => request('GET', '/api/roll'),
   createRollFrame: (form) => request('POST', '/api/roll/frames', form),
   deleteRollFrame: (id) => request('DELETE', `/api/roll/frames/${Number(id)}`),

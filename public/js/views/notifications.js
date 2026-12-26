@@ -1,4 +1,4 @@
-import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName, confirmDialog } from '../ui.js';
+import { el, icon, avatar, timeAgo, clear, spinner, toast, authorName, confirmDialog, flowerBadge } from '../ui.js';
 import { api } from '../api.js';
 import { navigate, refreshNotifications, onRouteCleanup } from '../store.js';
 import { t } from '../i18n.js';
@@ -366,7 +366,7 @@ export async function renderNotifications(mount) {
       }, avatar(n.actor, 44));
 
     const body = el('div', { class: 'notif-body' },
-      el('p', { class: 'notif-text', text: sentence(n) }),
+      el('p', { class: 'notif-text' }, flowerBadge(n.actor), el('span', { text: sentence(n) })),
       el('span', { class: 'notif-time', text: timeAgo(n.createdAt) }),
     );
 
@@ -409,7 +409,7 @@ export async function renderNotifications(mount) {
       ? sentence(first)
       : t('notif.groupedLikes', { name: actorName(first), count: group.items.length - 1 });
     const body = el('div', { class: 'notif-body' },
-      el('p', { class: 'notif-text', text }),
+      el('p', { class: 'notif-text' }, flowerBadge(first.actor), el('span', { text })),
       el('span', { class: 'notif-time', text: timeAgo(first.createdAt) }),
     );
 

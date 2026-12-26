@@ -7,7 +7,7 @@
  * background tracking API is used anywhere in this module.
  */
 import {
-  el, icon, avatar, timeAgo, fullDate, toast, openModal, clear, creatorBadge,
+  el, icon, avatar, timeAgo, fullDate, toast, openModal, clear, creatorBadge, flowerBadge,
 } from './ui.js';
 import { t, locale, isRtl } from './i18n.js';
 import { api } from './api.js';
@@ -355,6 +355,7 @@ export function openIdCardDialog(profileOrUser, { onUpdated } = {}) {
           el('div', { class: 'idcard-identity' },
             el('h3', { class: 'idcard-name name-row' },
               el('span', { dir: 'auto', text: idCard.displayName || idCard.username }),
+              flowerBadge(user),
               creatorBadge(user),
             ),
             el('span', { class: 'handle', dir: 'ltr', text: `@${idCard.username}` }),
@@ -571,6 +572,7 @@ export function quoteCard(quote, { removable = false, onRemove } = {}) {
         el('span', { class: 'quote-mark', 'aria-hidden': 'true' }, icon('quote', 'sm')),
         avatar(authorLike, 26),
         el('span', { class: 'quote-author', dir: 'auto', text: authorLike.displayName || authorLike.username }),
+        flowerBadge(authorLike),
         creatorBadge(authorLike),
         el('span', { class: 'handle', dir: 'ltr', text: `@${authorLike.username}` }),
         el('span', { class: 'quote-dot', 'aria-hidden': 'true', text: '·' }),

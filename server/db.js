@@ -480,6 +480,34 @@ INSERT OR IGNORE INTO window_entries (id, user_id, day, image_key, caption, crea
 SELECT id, user_id, day, image_key, caption, created_at, deleted_at
   FROM window_photos;
 
+-- My Flower (additive, mirrored by migrations/20270105_my_flower.sql).
+-- One active flower per user is enforced by the partial unique index; garden
+-- flowers have moved_at set and keep their colour. Absence of a garden settings
+-- row means the garden is visible only to its owner.
+CREATE TABLE IF NOT EXISTS user_flowers (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  species          TEXT NOT NULL,
+  color            TEXT NOT NULL DEFAULT 'natural',
+  water_count      INTEGER NOT NULL DEFAULT 0,
+  last_watered_day TEXT NOT NULL DEFAULT '',
+  planted_at       INTEGER NOT NULL,
+  bloomed_at       INTEGER,
+  moved_at         INTEGER,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_flowers_one_active
+  ON user_flowers(user_id) WHERE moved_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_user_flowers_garden
+  ON user_flowers(user_id, moved_at, id);
+
+CREATE TABLE IF NOT EXISTS flower_garden_settings (
+  user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  visibility TEXT NOT NULL DEFAULT 'only_me',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 -- Roll of 20 (additive, mirrored by migrations/20270103_roll_of_20.sql).
 -- One active (collecting/developed) roll of 20 private frames per account;
 -- frames stay unservable from /img until the roll is published.

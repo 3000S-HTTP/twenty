@@ -1,4 +1,4 @@
-import { el, icon, clear, avatar, creatorBadge, toast, spinner, confirmDialog, fullDate, timeAgo } from '../ui.js';
+import { el, icon, clear, avatar, creatorBadge, flowerBadge, toast, spinner, confirmDialog, fullDate, timeAgo } from '../ui.js';
 import { state, emit, setUser, navigate } from '../store.js';
 import { t, getLang, setLang, formatNumber } from '../i18n.js';
 import { api } from '../api.js';
@@ -776,6 +776,7 @@ export function renderSettings(mount) {
       el('div', { style: { display: 'flex', flexDirection: 'column', gap: '.15rem', minWidth: '0' } },
         el('span', { class: 'who-line' },
           el('b', { text: user.displayName || user.username }),
+          flowerBadge(user),
           creatorBadge(user),
         ),
         el('span', { class: 'muted handle', text: `@${user.username}` }),

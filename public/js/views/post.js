@@ -1,5 +1,5 @@
 import {
-  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, authorName, confirmDialog, openModal,
+  el, icon, clear, spinner, avatar, timeAgo, toast, emptyState, creatorBadge, flowerBadge, authorName, confirmDialog, openModal,
 } from '../ui.js';
 import { api } from '../api.js';
 import { state, navigate } from '../store.js';
@@ -331,6 +331,7 @@ export async function renderPost(mount, { id }) {
               href: `#/u/${encodeURIComponent(comment.author.username)}`,
               text: displayName(comment.author),
             }),
+        flowerBadge(comment.author),
         creatorBadge(comment.author),
         comment.pinned
           ? el('span', { class: 'pin-badge', title: t('post.pinnedComment') }, icon('pin', 'sm'))

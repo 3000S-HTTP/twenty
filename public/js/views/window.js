@@ -13,7 +13,7 @@
  */
 import {
   el, icon, clear, openModal, toast, emptyState, confirmDialog,
-  avatar, creatorBadge, userLink, timeAgo, clockTime,
+  avatar, creatorBadge, flowerBadge, userLink, timeAgo, clockTime,
 } from '../ui.js';
 import { api } from '../api.js';
 import { state, onRouteCleanup, setWindowBadge } from '../store.js';
@@ -526,6 +526,7 @@ export async function renderWindow(mount, { photoId } = {}) {
         el('div', { class: 'wotd-modal-who' },
           el('div', { class: 'wotd-modal-name' },
             userLink(photo.author, 'wotd-author-link'),
+            flowerBadge(photo.author),
             creatorBadge(photo.author)),
           meta,
         ),

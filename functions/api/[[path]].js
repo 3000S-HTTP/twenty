@@ -76,6 +76,11 @@ import {
   WINDOW_DAILY_LIMIT, WINDOW_LIMIT_MESSAGE,
 } from '../../shared/window.js';
 import {
+  FLOWER_PLANT_MAX, FLOWER_BUD_MAX, FLOWER_BLOOM_AT, FLOWER_SPECIES, FLOWER_COLORS,
+  FLOWER_GARDEN_VISIBILITY, isValidFlowerSpecies, isValidFlowerColor, isValidFlowerVisibility,
+  flowerBadgeSubquery, flowerBadgeFromRow, flowerBadgeFromValue, flowerClientView,
+} from '../../shared/flowers.js';
+import {
   ROLL_SIZE, ROLL_MAX_FRAME_BYTES, ROLL_STATUS, ROLL_ACTIVE_STATUSES,
 } from '../../shared/roll.js';
 import { stripImageMetadata } from '../../shared/imagestrip.js';
@@ -444,9 +449,10 @@ async function readJson(request, limit = 1024 * 1024, options = {}) {
 /* Data helpers                                                        */
 /* ------------------------------------------------------------------ */
 
-const userRow = (env, id) => env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+const USER_SELECT = `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u`;
+const userRow = (env, id) => env.DB.prepare(`${USER_SELECT} WHERE u.id = ?`).bind(id).first();
 const userByName = (env, username) =>
-  env.DB.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE').bind(username).first();
+  env.DB.prepare(`${USER_SELECT} WHERE u.username = ? COLLATE NOCASE`).bind(username).first();
 
 /** Uploaded keys live under /img/; seeded assets are already absolute paths. */
 function mediaUrl(value) {
@@ -470,6 +476,7 @@ function publicUser(row, viewerId, moderation = null, presence = null) {
     isMe: viewerId === row.id,
     isCreator: Number(row.is_creator) === 1,
     role: roleFor(row),
+    flowerBadge: flowerBadgeFromRow(row),
     deleted: !!row.deleted_at,
     // Privacy toggles and moderation state are only ever exposed to their owner.
     ...(viewerId === row.id ? {
@@ -643,6 +650,7 @@ function collaboratorsFrom(row) {
     avatar: mediaUrl(u.avatar),
     avatarCrop: cropValue(u.avatar_crop),
     isCreator: !!u.is_creator,
+    flowerBadge: flowerBadgeFromValue(u.flower),
     deleted: false,
   }));
 }
@@ -852,6 +860,7 @@ function idCardPayload(target, card, viewerId) {
     tagline: card.tagline || '',
     isCreator: Number(target.is_creator) === 1,
     role: roleFor(target),
+    flowerBadge: flowerBadgeFromRow(target),
     profilePath: `/#/u/${encodeURIComponent(target.username)}`,
     brand: '.twenty',
     editable: !!viewerId && Number(viewerId) === Number(target.id),
@@ -952,6 +961,7 @@ function postView(row, pinnedId = null) {
             avatar: mediaUrl(raw.avatar),
             avatarCrop: cropValue(raw.avatarCrop),
             isCreator: !!Number(raw.isCreator || 0),
+            flowerBadge: flowerBadgeFromValue(raw.flower),
           },
         },
       };
@@ -1010,6 +1020,7 @@ function postView(row, pinnedId = null) {
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
+      flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
     likeCount: Number(row.like_count) || 0,
@@ -1046,6 +1057,7 @@ function repostView(row) {
       avatar: row.reposter_deleted_at ? null : mediaUrl(row.reposter_avatar),
       avatarCrop: row.reposter_deleted_at ? null : cropValue(row.reposter_avatar_crop),
       isCreator: !!row.reposter_is_creator,
+      flowerBadge: flowerBadgeFromRow(row, 'reposter_flower_json'),
       deleted: !!row.reposter_deleted_at,
     },
     post: postView(row),
@@ -1082,6 +1094,7 @@ async function listPinned(env, conversationId) {
   const rows = await env.DB.prepare(
     `SELECT pm.message_id, pm.pinned_by, pm.created_at AS pinned_at,
             m.sender_id, m.body, m.created_at, u.username, u.display_name, u.deleted_at,
+            ${flowerBadgeSubquery('u')} AS flower_json,
             (SELECT a.kind FROM message_attachments a WHERE a.message_id = m.id) AS attachment_kind
        FROM pinned_messages pm
        JOIN messages m ON m.id = pm.message_id
@@ -1104,6 +1117,7 @@ async function listPinned(env, conversationId) {
       id: row.sender_id,
       username: row.username,
       displayName: row.deleted_at ? '' : row.display_name || row.username,
+      flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
   }));
@@ -1171,6 +1185,7 @@ async function syncMentions(env, table, column, targetId, text, actorId, {
 
 const POST_SELECT = `
   SELECT p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+    ${flowerBadgeSubquery('u')} AS flower_json,
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
     pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
     s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
@@ -1192,7 +1207,9 @@ const POST_SELECT = `
         'articleTitle', qp.article_title, 'articleBody', substr(qp.article_body, 1, 320),
         'weather', qp.weather, 'createdAt', qp.created_at,
         'username', qu.username, 'displayName', qu.display_name, 'avatar', qu.avatar,
-        'avatarCrop', qu.avatar_crop, 'isCreator', qu.is_creator)
+        'avatarCrop', qu.avatar_crop, 'isCreator', qu.is_creator,
+        'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
+                     FROM user_flowers f WHERE f.user_id = qu.id AND f.moved_at IS NULL LIMIT 1))
        FROM post_quotes pq
        LEFT JOIN posts qp ON qp.id = pq.quoted_post_id
        LEFT JOIN users qu ON qu.id = qp.user_id
@@ -1210,7 +1227,9 @@ const POST_SELECT = `
        WHERE pm.post_id = p.id) AS media_json,
     (SELECT json_group_array(json_object(
         'id', cu.id, 'username', cu.username, 'display_name', cu.display_name,
-        'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator))
+        'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator,
+        'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
+                     FROM user_flowers f WHERE f.user_id = cu.id AND f.moved_at IS NULL LIMIT 1)))
        FROM post_collaborators pc JOIN users cu ON cu.id = pc.user_id
        WHERE pc.post_id = p.id AND pc.status = 'accepted' AND cu.deleted_at IS NULL) AS collaborators_json
   FROM posts p JOIN users u ON u.id = p.user_id
@@ -1229,7 +1248,9 @@ const REPOST_SELECT = `
     r.user_id AS reposter_id,
     ru.username AS reposter_username, ru.display_name AS reposter_display_name,
     ru.avatar AS reposter_avatar, ru.avatar_crop AS reposter_avatar_crop, ru.is_creator AS reposter_is_creator, ru.deleted_at AS reposter_deleted_at,
+    ${flowerBadgeSubquery('ru')} AS reposter_flower_json,
     p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+    ${flowerBadgeSubquery('u')} AS flower_json,
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
     pcx.story AS context_story, pcx.place AS context_place, pcx.memory_at AS context_memory_at, pcx.song_id AS context_song_id,
     s.title AS ctx_song_title, s.artist AS ctx_song_artist, s.audio AS ctx_song_audio, s.cover AS ctx_song_cover,
@@ -1251,7 +1272,9 @@ const REPOST_SELECT = `
         'articleTitle', qp.article_title, 'articleBody', substr(qp.article_body, 1, 320),
         'weather', qp.weather, 'createdAt', qp.created_at,
         'username', qu.username, 'displayName', qu.display_name, 'avatar', qu.avatar,
-        'avatarCrop', qu.avatar_crop, 'isCreator', qu.is_creator)
+        'avatarCrop', qu.avatar_crop, 'isCreator', qu.is_creator,
+        'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
+                     FROM user_flowers f WHERE f.user_id = qu.id AND f.moved_at IS NULL LIMIT 1))
        FROM post_quotes pq
        LEFT JOIN posts qp ON qp.id = pq.quoted_post_id
        LEFT JOIN users qu ON qu.id = qp.user_id
@@ -1269,7 +1292,9 @@ const REPOST_SELECT = `
        WHERE pm.post_id = p.id) AS media_json,
     (SELECT json_group_array(json_object(
         'id', cu.id, 'username', cu.username, 'display_name', cu.display_name,
-        'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator))
+        'avatar', cu.avatar, 'avatar_crop', cu.avatar_crop, 'is_creator', cu.is_creator,
+        'flower', (SELECT json_object('species', f.species, 'color', f.color, 'waterCount', f.water_count)
+                     FROM user_flowers f WHERE f.user_id = cu.id AND f.moved_at IS NULL LIMIT 1)))
        FROM post_collaborators pc JOIN users cu ON cu.id = pc.user_id
        WHERE pc.post_id = p.id AND pc.status = 'accepted' AND cu.deleted_at IS NULL) AS collaborators_json
   FROM reposts r
@@ -1289,6 +1314,7 @@ const CONV_SELECT = `
     CASE WHEN c.user_a = c.user_b THEN 1 ELSE 0 END AS is_self,
     CASE WHEN c.user_a = ? THEN c.user_b ELSE c.user_a END AS other_id,
     u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+    ${flowerBadgeSubquery('u')} AS flower_json,
     u.read_receipts AS other_read_receipts,
     u.typing_indicators AS other_typing_indicators,
     (SELECT last_read_at FROM reads r WHERE r.conversation_id = c.id AND r.user_id = u.id) AS other_last_read_at,
@@ -1466,6 +1492,7 @@ function conversationView(row, viewerId, presence = null) {
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
+      flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
       presence: row.deleted_at ? { online: null, lastActiveAt: null } : (presence || { online: null, lastActiveAt: null }),
     },
@@ -2093,7 +2120,8 @@ const liveWindowClause = (alias = 'wp') =>
   `NOT EXISTS (SELECT 1 FROM window_removals wr WHERE wr.photo_id = ${alias}.id AND wr.restored_at IS NULL)`;
 
 const WINDOW_PHOTO_SELECT = `SELECT wp.*, u.username AS author_username, u.display_name AS author_display_name,
-         u.avatar AS author_avatar, u.is_creator AS author_is_creator, u.deleted_at AS author_deleted_at
+         u.avatar AS author_avatar, u.is_creator AS author_is_creator, u.deleted_at AS author_deleted_at,
+         ${flowerBadgeSubquery('u')} AS flower_json
     FROM window_entries wp JOIN users u ON u.id = wp.user_id`;
 
 async function windowPhotoIsRemoved(env, photoId) {
@@ -2202,6 +2230,7 @@ function windowPhotoView(row, viewerId, windowAt) {
       avatar: authorDeleted ? null : mediaUrl(row.author_avatar),
       isCreator: Number(row.author_is_creator) === 1,
       role: Number(row.author_is_creator) === 1 ? CREATOR_ROLE : USER_ROLE,
+      flowerBadge: authorDeleted ? null : flowerBadgeFromRow(row),
     },
   };
 }
@@ -2424,6 +2453,152 @@ async function deleteWindowPhoto(_request, env, { user, params }) {
     .bind(Date.now(), id).run();
   await removeUpload(env, row.image_key);
   return json(200, { ok: true, window: await windowStateFor(env, user.id) });
+}
+
+/* ------------------------------------------------------------------ */
+/* My Flower                                                           */
+/* ------------------------------------------------------------------ */
+
+async function flowerVisibilityFor(env, userId) {
+  const row = await env.DB.prepare('SELECT visibility FROM flower_garden_settings WHERE user_id = ?')
+    .bind(userId).first();
+  return row && isValidFlowerVisibility(row.visibility)
+    ? row.visibility
+    : FLOWER_GARDEN_VISIBILITY.ONLY_ME;
+}
+
+async function flowerStateFor(env, userId, stamp = Date.now()) {
+  const today = tehranDayKey(stamp);
+  const activeRow = (await env.DB.prepare(
+    'SELECT * FROM user_flowers WHERE user_id = ? AND moved_at IS NULL',
+  ).bind(userId).first()) || null;
+  const gardenRows = await env.DB.prepare(
+    'SELECT * FROM user_flowers WHERE user_id = ? AND moved_at IS NOT NULL ORDER BY moved_at DESC, id DESC',
+  ).bind(userId).all();
+  return {
+    today,
+    active: flowerClientView(activeRow, today),
+    garden: (gardenRows.results || []).map((row) => flowerClientView(row, today)),
+    visibility: await flowerVisibilityFor(env, userId),
+  };
+}
+
+async function getFlowerState(_request, env, { user }) {
+  return json(200, { flower: await flowerStateFor(env, user.id) });
+}
+
+async function pickFlower(request, env, { user }) {
+  const body = await readJson(request);
+  const species = String(body.species ?? '');
+  if (!isValidFlowerSpecies(species)) throw new HttpError(400, 'Choose a valid flower.', 'FLOWER_INVALID_SPECIES');
+  const stamp = Date.now();
+  const result = await env.DB.prepare(
+    `INSERT INTO user_flowers
+       (user_id, species, color, water_count, last_watered_day, planted_at, created_at, updated_at)
+     SELECT ?, ?, 'natural', 0, '', ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM user_flowers WHERE user_id = ? AND moved_at IS NULL)`,
+  ).bind(user.id, species, stamp, stamp, stamp, user.id).run();
+  if (Number(result.meta && result.meta.changes) === 0) {
+    throw new HttpError(409, 'You already have a flower growing.', 'FLOWER_ACTIVE_EXISTS');
+  }
+  return json(201, { flower: await flowerStateFor(env, user.id) });
+}
+
+async function waterFlower(_request, env, { user }) {
+  const stamp = Date.now();
+  const today = tehranDayKey(stamp);
+  const result = await env.DB.prepare(
+    `UPDATE user_flowers
+        SET water_count = water_count + 1,
+            last_watered_day = ?,
+            bloomed_at = CASE WHEN water_count + 1 >= ? AND bloomed_at IS NULL THEN ? ELSE bloomed_at END,
+            updated_at = ?
+      WHERE user_id = ? AND moved_at IS NULL AND water_count < ? AND last_watered_day <> ?`,
+  ).bind(today, FLOWER_BLOOM_AT, stamp, stamp, user.id, FLOWER_BLOOM_AT, today).run();
+  if (Number(result.meta && result.meta.changes) === 0) {
+    const active = await env.DB.prepare('SELECT * FROM user_flowers WHERE user_id = ? AND moved_at IS NULL')
+      .bind(user.id).first();
+    if (!active) throw new HttpError(404, 'You do not have a flower growing.', 'FLOWER_NONE');
+    if (Number(active.water_count) >= FLOWER_BLOOM_AT) {
+      throw new HttpError(409, 'This flower is already in bloom.', 'FLOWER_BLOOMED');
+    }
+    if (active.last_watered_day === today) {
+      throw new HttpError(409, 'You already watered this flower today.', 'FLOWER_ALREADY_WATERED');
+    }
+    throw new HttpError(409, 'This flower cannot be watered right now.', 'FLOWER_NOT_WATERABLE');
+  }
+  return json(200, { flower: await flowerStateFor(env, user.id) });
+}
+
+async function setFlowerColor(request, env, { user }) {
+  const body = await readJson(request);
+  const color = String(body.color ?? '');
+  if (!isValidFlowerColor(color)) throw new HttpError(400, 'Choose a valid colour.', 'FLOWER_INVALID_COLOR');
+  const result = await env.DB.prepare(
+    'UPDATE user_flowers SET color = ?, updated_at = ? WHERE user_id = ? AND moved_at IS NULL',
+  ).bind(color, Date.now(), user.id).run();
+  if (Number(result.meta && result.meta.changes) === 0) {
+    throw new HttpError(404, 'You do not have a flower growing.', 'FLOWER_NONE');
+  }
+  return json(200, { flower: await flowerStateFor(env, user.id) });
+}
+
+async function moveFlowerToGarden(_request, env, { user }) {
+  const stamp = Date.now();
+  const result = await env.DB.prepare(
+    `UPDATE user_flowers
+        SET moved_at = ?, bloomed_at = COALESCE(bloomed_at, ?), updated_at = ?
+      WHERE user_id = ? AND moved_at IS NULL AND water_count >= ?`,
+  ).bind(stamp, stamp, stamp, user.id, FLOWER_BLOOM_AT).run();
+  if (Number(result.meta && result.meta.changes) === 0) {
+    const active = await env.DB.prepare('SELECT id FROM user_flowers WHERE user_id = ? AND moved_at IS NULL')
+      .bind(user.id).first();
+    if (!active) throw new HttpError(404, 'You do not have a flower growing.', 'FLOWER_NONE');
+    throw new HttpError(409, 'This flower has not bloomed yet.', 'FLOWER_NOT_BLOOMED');
+  }
+  return json(200, { flower: await flowerStateFor(env, user.id) });
+}
+
+async function setGardenVisibility(request, env, { user }) {
+  const body = await readJson(request);
+  const visibility = String(body.visibility ?? '');
+  if (!isValidFlowerVisibility(visibility)) {
+    throw new HttpError(400, 'Choose a valid garden visibility.', 'GARDEN_INVALID_VISIBILITY');
+  }
+  await env.DB.prepare(
+    `INSERT INTO flower_garden_settings (user_id, visibility, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET visibility = excluded.visibility, updated_at = excluded.updated_at`,
+  ).bind(user.id, visibility, Date.now()).run();
+  return json(200, { flower: await flowerStateFor(env, user.id) });
+}
+
+async function getUserGarden(_request, env, { user, params }) {
+  const target = await userByName(env, params.username);
+  if (!target || target.deleted_at || target.deactivated_at) {
+    throw new HttpError(404, 'That profile does not exist.');
+  }
+  const viewerId = user ? user.id : null;
+  const owner = !!viewerId && Number(viewerId) === Number(target.id);
+  const visibility = await flowerVisibilityFor(env, target.id);
+  if (!owner && visibility !== FLOWER_GARDEN_VISIBILITY.EVERYONE) {
+    throw new HttpError(403, 'This garden is private.', 'GARDEN_PRIVATE');
+  }
+  const today = tehranDayKey();
+  const rows = await env.DB.prepare(
+    'SELECT * FROM user_flowers WHERE user_id = ? AND moved_at IS NOT NULL ORDER BY moved_at DESC, id DESC',
+  ).bind(target.id).all();
+  const profileModeration = owner ? await moderationStateFor(env, target.id) : null;
+  const ownerPresence = owner ? await presenceSettingsFor(env, target.id) : null;
+  return json(200, {
+    owner: {
+      ...publicUser(target, viewerId, profileModeration, ownerPresence),
+      relation: await relationBetween(env, viewerId, target.id),
+    },
+    visibility,
+    canEdit: owner,
+    today,
+    flowers: (rows.results || []).map((row) => flowerClientView(row, today)),
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -4014,7 +4189,8 @@ async function login(request, env) {
   const identifier = clampText(body.identifier, 120);
   const password = String(body.password ?? '');
   const row = await env.DB.prepare(
-    'SELECT * FROM users WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE',
+    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u
+      WHERE u.username = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE`,
   )
     .bind(identifier, identifier)
     .first();
@@ -4072,6 +4248,7 @@ function accountView(row, currentId) {
     avatar: row.deleted_at ? null : mediaUrl(row.avatar),
     avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
     isCreator: !!row.is_creator,
+    flowerBadge: flowerBadgeFromRow(row),
     current: Number(row.id) === Number(currentId),
   };
 }
@@ -4099,7 +4276,7 @@ async function listAccounts(request, env, { user }) {
   }
   if (!deviceId) return json(200, { accounts: [], current: currentId });
   const rows = await env.DB.prepare(
-    `SELECT u.*, MAX(s.created_at) AS _latest
+    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, MAX(s.created_at) AS _latest
        FROM sessions s
        JOIN users u ON u.id = s.user_id
       WHERE s.device_id = ? AND s.expires_at > ? AND u.deleted_at IS NULL
@@ -4709,12 +4886,17 @@ async function searchUsers(_request, env, { user, url }) {
   const q = clampText(url.searchParams.get('q'), 40);
   const rows = q
     ? await env.DB.prepare(
-        `SELECT * FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL
-         ORDER BY username LIMIT 20`,
+        `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u
+          WHERE (u.username LIKE ? OR u.display_name LIKE ?) AND u.id <> ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+          ORDER BY u.username LIMIT 20`,
       )
         .bind(`%${q}%`, `%${q}%`, user ? user.id : 0)
         .all()
-    : await env.DB.prepare('SELECT * FROM users WHERE id <> ? AND deleted_at IS NULL AND deactivated_at IS NULL ORDER BY id DESC LIMIT 20')
+    : await env.DB.prepare(
+        `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM users u
+          WHERE u.id <> ? AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
+          ORDER BY u.id DESC LIMIT 20`,
+      )
         .bind(user ? user.id : 0)
         .all();
   return json(200, { users: await withRelation(env, rows.results || [], user ? user.id : null) });
@@ -4831,6 +5013,16 @@ async function getProfile(_request, env, { user, params }) {
   const ownerPresence = viewer === target.id ? await presenceSettingsFor(env, target.id) : null;
   const viewerMuted = viewer ? await mutedEither(env, viewer, target.id) : false;
   const card = await ensureIdCard(env, target.id);
+  const gardenVisibility = await flowerVisibilityFor(env, target.id);
+  const gardenCanView = (!!viewer && Number(viewer) === Number(target.id))
+    || gardenVisibility === FLOWER_GARDEN_VISIBILITY.EVERYONE;
+  let gardenFlowerCount = 0;
+  if (gardenCanView) {
+    const countRow = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM user_flowers WHERE user_id = ? AND moved_at IS NOT NULL',
+    ).bind(target.id).first();
+    gardenFlowerCount = Number(countRow && countRow.n) || 0;
+  }
   return json(200, {
     user: {
       ...publicUser(target, viewer, profileModeration, ownerPresence),
@@ -4842,6 +5034,7 @@ async function getProfile(_request, env, { user, params }) {
     },
     postCount: posts.length,
     friends: await friendCount(env, target.id),
+    garden: { canView: gardenCanView, flowerCount: gardenFlowerCount },
     posts,
     reposts,
     songs,
@@ -5476,7 +5669,7 @@ async function listFriends(_request, env, { user, params }) {
   const target = await userByName(env, params.username);
   if (!target) throw new HttpError(404, 'That profile does not exist.');
   const rows = await env.DB.prepare(
-    `SELECT u.* FROM friendships f JOIN users u
+    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM friendships f JOIN users u
        ON u.id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
      WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)
        AND u.deactivated_at IS NULL
@@ -5492,7 +5685,7 @@ async function listFriends(_request, env, { user, params }) {
 /** Pending friend requests aimed at the signed-in user. */
 async function listFriendRequests(_request, env, { user }) {
   const rows = await env.DB.prepare(
-    `SELECT u.* FROM friendships f JOIN users u ON u.id = f.requester_id
+    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json FROM friendships f JOIN users u ON u.id = f.requester_id
      WHERE f.addressee_id = ? AND f.status = 'pending' AND u.deleted_at IS NULL AND u.deactivated_at IS NULL
      ORDER BY f.created_at DESC LIMIT 200`,
   )
@@ -5554,7 +5747,7 @@ async function unmuteUser(_request, env, { user, params }) {
  *  temporary mutes are treated as restored and simply omitted. */
 async function listMutes(_request, env, { user }) {
   const rows = await env.DB.prepare(
-    `SELECT u.*, e.expires_at AS mute_expires_at FROM mutes m JOIN users u ON u.id = m.muted_id
+    `SELECT u.*, e.expires_at AS mute_expires_at, ${flowerBadgeSubquery('u')} AS flower_json FROM mutes m JOIN users u ON u.id = m.muted_id
      LEFT JOIN mute_expiries e ON e.user_id = m.user_id AND e.muted_id = m.muted_id
      WHERE m.user_id = ? AND u.deleted_at IS NULL AND (e.expires_at IS NULL OR e.expires_at > ?)
      ORDER BY m.created_at DESC LIMIT 500`,
@@ -5575,6 +5768,7 @@ async function listMutes(_request, env, { user }) {
 
 const NOTIF_SELECT = `
   SELECT n.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+         ${flowerBadgeSubquery('u')} AS flower_json,
          p.image AS post_image, p.caption AS post_caption, sp.spoiler AS post_spoiler,
          c.post_id AS comment_post_id,
          m.conversation_id AS message_conversation_id
@@ -5606,6 +5800,7 @@ function notificationView(row) {
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
+      flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
   };
@@ -6558,7 +6753,7 @@ async function listCollaborators(_request, env, { user, params }) {
   const viewer = user ? user.id : null;
   const isOwner = !!viewer && post.user_id === viewer;
   const rows = await env.DB.prepare(
-    `SELECT u.*, pc.status, pc.created_at AS invited_at
+    `SELECT u.*, ${flowerBadgeSubquery('u')} AS flower_json, pc.status, pc.created_at AS invited_at
        FROM post_collaborators pc JOIN users u ON u.id = pc.user_id
       WHERE pc.post_id = ? ORDER BY pc.created_at ASC, u.id ASC`,
   ).bind(id).all();
@@ -7681,6 +7876,7 @@ function likeUserView(row) {
     avatar: row.deleted_at ? null : mediaUrl(row.avatar),
     avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
     isCreator: !!row.is_creator,
+    flowerBadge: flowerBadgeFromRow(row),
     deleted: !!row.deleted_at,
     likedAt: Number(row.created_at) || null,
   };
@@ -7702,7 +7898,7 @@ async function listPostLikes(_request, env, { user, params, url }) {
   const args = cursor ? [id, cursor.at, cursor.at, cursor.id] : [id];
   const likedRows = await env.DB.prepare(
     `SELECT l.user_id, l.created_at, u.username, u.display_name, u.avatar, u.avatar_crop,
-            u.is_creator, u.deleted_at
+            u.is_creator, u.deleted_at, ${flowerBadgeSubquery('u')} AS flower_json
        FROM likes l JOIN users u ON u.id = l.user_id
       WHERE ${where}
       ORDER BY l.created_at DESC, l.user_id DESC
@@ -7754,6 +7950,7 @@ function commentView(row) {
       avatar: row.deleted_at ? null : mediaUrl(row.avatar),
       avatarCrop: row.deleted_at ? null : cropValue(row.avatar_crop),
       isCreator: !!row.is_creator,
+      flowerBadge: flowerBadgeFromRow(row),
       deleted: !!row.deleted_at,
     },
   };
@@ -7761,6 +7958,7 @@ function commentView(row) {
 
 const COMMENT_SELECT = `
   SELECT c.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
+    ${flowerBadgeSubquery('u')} AS flower_json,
     (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
     EXISTS(SELECT 1 FROM comment_likes cl2 WHERE cl2.comment_id = c.id AND cl2.user_id = ?) AS liked,
     (SELECT cl3.reaction FROM comment_likes cl3 WHERE cl3.comment_id = c.id AND cl3.user_id = ?) AS my_reaction,
@@ -7921,7 +8119,7 @@ async function listCommentReactions(_request, env, { params, url }) {
   const args = cursor ? [id, cursor.at, cursor.at, cursor.id] : [id];
   const result = await env.DB.prepare(
     `SELECT cl.user_id, cl.reaction, cl.created_at, u.username, u.display_name, u.avatar, u.avatar_crop,
-            u.is_creator, u.deleted_at
+            u.is_creator, u.deleted_at, ${flowerBadgeSubquery('u')} AS flower_json
        FROM comment_likes cl JOIN users u ON u.id = cl.user_id
       WHERE ${where}
       ORDER BY cl.created_at DESC, cl.user_id DESC
@@ -8458,6 +8656,7 @@ async function searchMessages(_request, env, { user, params, url }) {
   const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
   const rows = await env.DB.prepare(
     `SELECT m.id, m.body, m.created_at, m.sender_id, u.username, u.display_name, u.deleted_at,
+            ${flowerBadgeSubquery('u')} AS flower_json,
             a.kind AS attachment_kind, a.name AS attachment_name
        FROM messages m
        JOIN users u ON u.id = m.sender_id
@@ -8477,6 +8676,7 @@ async function searchMessages(_request, env, { user, params, url }) {
         id: row.sender_id,
         username: row.username,
         displayName: row.deleted_at ? '' : row.display_name || row.username,
+        flowerBadge: flowerBadgeFromRow(row),
         deleted: !!row.deleted_at,
       },
     })),
@@ -10842,6 +11042,13 @@ const routes = [
   ['POST', /^\/api\/window\/photos$/, true, createWindowPhoto],
   ['GET', /^\/api\/window\/photos\/(\d+)$/, true, getWindowPhoto],
   ['DELETE', /^\/api\/window\/photos\/(\d+)$/, true, deleteWindowPhoto],
+  ['GET', /^\/api\/flower$/, true, getFlowerState],
+  ['POST', /^\/api\/flower$/, true, pickFlower],
+  ['POST', /^\/api\/flower\/water$/, true, waterFlower],
+  ['PATCH', /^\/api\/flower\/color$/, true, setFlowerColor],
+  ['POST', /^\/api\/flower\/move$/, true, moveFlowerToGarden],
+  ['PUT', /^\/api\/flower\/garden\/visibility$/, true, setGardenVisibility],
+  ['GET', /^\/api\/users\/([^/]+)\/garden$/, false, getUserGarden],
   ['GET', /^\/api\/roll$/, true, getRoll],
   ['POST', /^\/api\/roll\/frames$/, true, createRollFrame],
   ['GET', /^\/api\/roll\/frames\/(\d+)\/image$/, true, rollFrameImage],
@@ -10897,6 +11104,7 @@ const routes = [
 
 const PARAM_KEYS = {
   getProfile: ['username'],
+  getUserGarden: ['username'],
   getIdCard: ['username'],
   deleteStationMedia: ['id'],
   uploadStationStatus: ['uploadId'],

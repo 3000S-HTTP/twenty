@@ -1,4 +1,4 @@
-import { el, icon, avatar, timeAgo, clockTime, dayLabel, toast, clear, spinner, creatorBadge, openModal, confirmDialog, authorName } from '../ui.js';
+import { el, icon, avatar, timeAgo, clockTime, dayLabel, toast, clear, spinner, creatorBadge, flowerBadge, openModal, confirmDialog, authorName } from '../ui.js';
 import { api } from '../api.js';
 import { state, navigate, refreshConversations, bindRoute, onRouteCleanup } from '../store.js';
 import { openUserPicker } from '../components.js';
@@ -122,6 +122,7 @@ export async function renderMessages(mount, { id } = {}) {
           el('span', { class: 'name-row' },
             conv.pinned ? el('span', { class: 'conv-pin-mark', title: t('messages.pinnedChat'), 'aria-label': t('messages.pinnedChat') }, icon('pin', 'sm')) : null,
             el('span', { text: name }),
+            archived ? null : flowerBadge(conv.other),
             archived ? null : creatorBadge(conv.other),
             conv.muted ? el('span', {
               class: 'muted-mark',
@@ -860,7 +861,7 @@ export async function renderMessages(mount, { id } = {}) {
           class: 'pinned-item', type: 'button', title: item.body,
           onClick: () => jumpTo(item.messageId),
         },
-          el('span', { class: 'pinned-item-who', text: authorName(item.sender) }),
+          el('span', { class: 'pinned-item-who name-row' }, el('span', { text: authorName(item.sender) }), flowerBadge(item.sender)),
           el('span', { class: 'pinned-item-text', text: messagePreview({ body: item.body, attachmentKind: item.attachmentKind }) }),
         ));
       }
@@ -942,6 +943,7 @@ export async function renderMessages(mount, { id } = {}) {
         : el('a', { class: 'who', href: `#/u/${encodeURIComponent(conv.other.username)}` },
             el('span', { class: 'name name-row' },
               el('span', { text: otherName }),
+              flowerBadge(conv.other),
               creatorBadge(conv.other),
               mutedNote,
             ),
@@ -1111,7 +1113,7 @@ export async function renderMessages(mount, { id } = {}) {
                 onClick: () => { close(); focusMessage(row.id); },
               },
                 el('span', { class: 'meta' },
-                  el('span', { text: row.sender.displayName || row.sender.username }),
+                  el('span', { class: 'name-row' }, el('span', { text: row.sender.displayName || row.sender.username }), flowerBadge(row.sender)),
                   el('span', { text: timeAgo(row.createdAt) }),
                 ),
                 el('span', { class: 'msg-text', dir: 'auto' }, highlight(label, q)),
@@ -1233,7 +1235,7 @@ export async function renderMessages(mount, { id } = {}) {
         },
           avatar(candidate, 26),
           el('span', { class: 'who' },
-            el('span', { text: authorName(candidate) }),
+            el('span', { class: 'name-row' }, el('span', { text: authorName(candidate) }), flowerBadge(candidate)),
             el('span', { class: 'handle', text: `@${candidate.username}` }),
           ),
         );

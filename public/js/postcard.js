@@ -1,4 +1,4 @@
-import { el, icon, avatar, timeAgo, fullDate, toast, confirmDialog, creatorBadge, openModal, clear, authorName } from './ui.js';
+import { el, icon, avatar, timeAgo, fullDate, toast, confirmDialog, creatorBadge, flowerBadge, openModal, clear, authorName } from './ui.js';
 import { api } from './api.js';
 import { state, navigate, emit } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
@@ -1476,6 +1476,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
         post.author.deleted
           ? el('span', { class: 'name-text', text: authorName(post.author) })
           : el('a', { href: `#/u/${encodeURIComponent(post.author.username)}`, text: authorName(post.author) }),
+        flowerBadge(post.author),
         creatorBadge(post.author),
       ),
       el('span', { class: 'meta' },
@@ -1940,6 +1941,7 @@ export function repostCard(repost, { onDeleted, onCommentsChange } = {}) {
     icon('repost', 'sm'),
     avatar(reposter, 28),
     who,
+    flowerBadge(reposter),
     creatorBadge(reposter),
     el('span', { class: 'repost-label', text: t('repost.label') }),
     el('span', { class: 'spacer' }),

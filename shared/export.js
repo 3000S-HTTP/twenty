@@ -426,6 +426,17 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
   } catch {
     favoriteItemCovers = [];
   }
+  // My Flower: active flower, garden and visibility. The table arrives with an
+  // additive migration, so a schema that predates it simply exports none.
+  let flowers = [];
+  let flowerGardenSettings = null;
+  try {
+    flowers = await q('SELECT * FROM user_flowers WHERE user_id = ? ORDER BY id ASC', [userId]);
+    flowerGardenSettings = await q('SELECT * FROM flower_garden_settings WHERE user_id = ?', [userId]);
+  } catch {
+    flowers = [];
+    flowerGardenSettings = null;
+  }
   const itemCoverByFavorite = new Map(favoriteItemCovers.map((row) => [row.favorite_id, row]));
 
   // Public names for the other people we reference. Never their email, tokens
@@ -674,6 +685,7 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
         '  notifications.json    notifications addressed to you',
         '  polls.json            polls you created and your votes',
         '  station.json          your Station playlist and uploaded Station media',
+        '  flowers.json          your My Flower state and garden',
         '  settings.json         your privacy and feed preferences',
         '  activity.json         your viewing history and release notes seen',
         '  media/                your own uploaded photos, videos, avatars and attachments',
@@ -840,6 +852,20 @@ export async function collectExport({ userId, q, blob, maxBytes = 60 * 1024 * 10
             position: row.position,
             createdAt: row.created_at,
           })),
+        },
+        null,
+        2,
+      ),
+    },
+    {
+      name: 'flowers.json',
+      data: JSON.stringify(
+        {
+          visibility: flowerGardenSettings && flowerGardenSettings[0]
+            ? flowerGardenSettings[0].visibility || 'only_me' : 'only_me',
+          active: flowers.find((row) => row.moved_at === null || row.moved_at === undefined) || null,
+          garden: flowers.filter((row) => row.moved_at !== null && row.moved_at !== undefined),
+          flowers,
         },
         null,
         2,

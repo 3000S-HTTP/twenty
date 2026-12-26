@@ -1,5 +1,5 @@
 import {
-  el, icon, clear, spinner, avatar, emptyState, toast, creatorBadge,
+  el, icon, clear, spinner, avatar, emptyState, toast, creatorBadge, flowerBadge,
   confirmDialog, openModal, fullDate,
 } from '../ui.js';
 import { api } from '../api.js';
@@ -407,6 +407,7 @@ export async function renderProfile(mount, { username }) {
     const meta = el('div', { class: 'profile-meta' },
       el('h1', { class: 'display-name name-row' },
         el('span', { text: user.displayName || user.username }),
+        flowerBadge(user),
         creatorBadge(user),
         // Pronouns are only rendered when the person chose to share them.
         user.pronouns ? el('span', { class: 'profile-pronouns', text: user.pronouns }) : null,
@@ -508,6 +509,8 @@ export async function renderProfile(mount, { username }) {
           icon('pencil', 'sm'), t('profile.edit')),
         el('button', { class: 'btn btn-ghost', type: 'button', onClick: () => navigate('/create') },
           icon('plus', 'sm'), t('profile.newPost')),
+        el('button', { class: 'btn btn-ghost', type: 'button', onClick: () => navigate('/flower') },
+          icon('flower', 'sm'), t('flower.myFlower')),
         idCardButton(),
       );
     } else {
@@ -517,6 +520,13 @@ export async function renderProfile(mount, { username }) {
         idCardButton(),
         profileMenu(),
       );
+    }
+    if (profile.garden && profile.garden.canView) {
+      actions.appendChild(el('button', {
+        class: 'btn btn-ghost', type: 'button',
+        onClick: () => navigate(`/u/${encodeURIComponent(user.username)}/garden`),
+      }, icon('sprout', 'sm'), t('flower.garden'),
+        profile.garden.flowerCount ? el('span', { class: 'flower-count', text: formatNumber(profile.garden.flowerCount) }) : null));
     }
     card.appendChild(actions);
     const music = musicCard(user, songs, load, trackMusic);

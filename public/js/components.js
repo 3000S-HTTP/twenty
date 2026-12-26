@@ -1,4 +1,4 @@
-import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge, authorName, confirmDialog } from './ui.js';
+import { el, icon, avatar, openModal, clear, toast, spinner, creatorBadge, flowerBadge, authorName, confirmDialog } from './ui.js';
 import { api } from './api.js';
 import { state, setUser } from './store.js';
 import { optimizeImage, MAX_UPLOAD_BYTES } from './img.js';
@@ -17,6 +17,7 @@ export function userRow(user, { action } = {}) {
         user.deleted
           ? el('span', { class: 'name', text: authorName(user) })
           : el('a', { href: `#/u/${encodeURIComponent(user.username)}`, class: 'name', text: authorName(user) }),
+        flowerBadge(user),
         creatorBadge(user),
       ),
       user.deleted ? null : el('span', { class: 'handle', text: `@${user.username}` }),

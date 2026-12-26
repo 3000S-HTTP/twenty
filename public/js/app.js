@@ -36,6 +36,8 @@ const LAZY_VIEWS = {
   creator: () => import('./views/creator.js').then((view) => view.renderCreator),
   suspended: () => import('./views/suspended.js').then((view) => view.renderSuspended),
   window: () => import('./views/window.js').then((view) => view.renderWindow),
+  flower: () => import('./views/flower.js').then((view) => view.renderFlower),
+  garden: () => import('./views/flower.js').then((view) => view.renderGarden),
   roll: () => import('./views/roll.js').then((view) => view.renderRoll),
 };
 function lazyView(file) {
@@ -57,6 +59,8 @@ const renderHashtag = lazyView('hashtag');
 const renderCreator = lazyView('creator');
 const renderSuspended = lazyView('suspended');
 const renderWindow = lazyView('window');
+const renderFlower = lazyView('flower');
+const renderGarden = lazyView('garden');
 const renderRoll = lazyView('roll');
 
 const NAV = [
@@ -64,7 +68,7 @@ const NAV = [
   { path: '/settings', labelKey: 'nav.settings', icon: 'gear', isActive: (p) => p.startsWith('/settings') },
   { path: '/create', labelKey: 'nav.create', icon: 'imagePlus', isActive: (p) => p.startsWith('/create') },
   { path: '/messages', labelKey: 'nav.messages', icon: 'chat', isActive: (p) => p.startsWith('/messages'), badge: true },
-  { path: '/profile', labelKey: 'nav.profile', icon: 'user', isActive: (p) => p.startsWith('/u/') || p.startsWith('/profile'), profile: true },
+  { path: '/profile', labelKey: 'nav.profile', icon: 'user', isActive: (p) => p.startsWith('/u/') || p.startsWith('/profile') || p.startsWith('/flower'), profile: true },
 ];
 
 const AUTH_ROUTES = ['login', 'signup', 'forgot', 'reset'];
@@ -317,6 +321,7 @@ async function route() {
   try {
     if (!first) return await renderFeed(main);
     if (first === 'window') return await renderWindow(main, { photoId: query.get('photo') });
+    if (first === 'flower') return await renderFlower(main, { tab: query.get('tab') || undefined });
     if (first === 'roll') return await renderRoll(main);
     if (first === 'settings') return await renderSettings(main);
     if (first === 'privacy') return await renderPrivacy(main);
@@ -324,7 +329,11 @@ async function route() {
     if (first === 'messages') return await renderMessages(main, { id: second });
     if (first === 'friends') return await renderFriends(main);
     if (first === 'notifications') return await renderNotifications(main);
-    if (first === 'u') return await renderProfile(main, { username: decodeURIComponent(second || state.user.username) });
+    if (first === 'u') {
+      const username = decodeURIComponent(second || state.user.username);
+      if (parts[2] === 'garden') return await renderGarden(main, { username });
+      return await renderProfile(main, { username });
+    }
     if (first === 'profile') return await renderProfile(main, { username: state.user.username });
     if (first === 'p') return await renderPost(main, { id: second });
     if (first === 'tag') return await renderHashtag(main, { tag: second ? decodeURIComponent(second) : null });
