@@ -154,7 +154,7 @@ needs **D1 only — no R2**, so it runs on the Workers Free plan without a credi
 
 ### Design & languages
 
-- **Twelve themes** — Light, Dark, Monochrome, Monochrome Dark, Amber, Chrome
+- **Twelve themes** — Light, Dark, Monochrome, Monochrome Dark, Cherry, Chrome
   Silver, Christmas, Persian Vintage, '94-'98, Pride White, Pride Black and DOOM
   (with its own dark/light switch). Theme and density (Comfortable / Compact)
   are applied before first paint.

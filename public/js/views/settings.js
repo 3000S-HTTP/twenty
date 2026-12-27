@@ -89,7 +89,7 @@ export function renderSettings(mount) {
       },
         el('span', { class: 'pv-bar' },
           el('span', { class: 'pv-mark' }),
-          el('span', { class: 'pv-word', text: theme.id === 'amber' ? '> .twenty' : '.twenty' }),
+          el('span', { class: 'pv-word', text: '.twenty' }),
           el('span', { class: 'pv-dots' }, el('span'), el('span'), el('span')),
         ),
         el('span', { class: 'pv-card' },
