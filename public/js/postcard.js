@@ -1060,7 +1060,7 @@ function musicPostBody(post) {
 }
 
 /** A single post card used by the feed, profiles and post pages. */
-export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange, full = false } = {}) {
+export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, onPinnedChange, onRepostChange, full = false } = {}) {
   const card = el('article', { class: 'post frame' });
   const isPoll = !!post.pollId;
   const isArticle = !!post.article;
@@ -1160,13 +1160,19 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
   commentBtn.addEventListener('click', () => navigate(`/p/${post.id}`));
   shareBtn.addEventListener('click', () => { sharePost(post); });
   quoteBtn?.addEventListener('click', () => navigate(`/create?quote=${post.id}`));
-  repostBtn.addEventListener('click', () => {
-    repostSheet(post, (updated) => {
-      reposted = !!updated.reposted;
-      repostCount = Number(updated.repostCount) || 0;
+  function updateRepost(updated) {
+    // Home counts only visible people. Don't flash the unfiltered action total
+    // while Home fetches the updated preview and activity time.
+    if (onRepostChange) updated.repostCount = Math.max(0, repostCount + Number(updated.reposted) - Number(reposted));
+    reposted = !!updated.reposted;
+    repostCount = Number(updated.repostCount) || 0;
+    paintRepost();
+    onRepostChange?.(updated, (total) => {
+      post.repostCount = repostCount = total;
       paintRepost();
     });
-  });
+  }
+  repostBtn.addEventListener('click', () => repostSheet(post, updateRepost));
 
   const deleteButton = () => {
     const btn = el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('card.delete'), title: t('card.delete') }, icon('trash'));
@@ -1414,11 +1420,7 @@ export function postCard(post, { onDeleted, onCommentsChange, onHiddenChange, on
           class: 'sheet-item', type: 'button',
           onClick: () => {
             close();
-            repostSheet(post, (updated) => {
-              reposted = !!updated.reposted;
-              repostCount = Number(updated.repostCount) || 0;
-              paintRepost();
-            });
+            repostSheet(post, updateRepost);
           },
         }, icon('repost', 'sm'), el('span', { text: t('repost.action') })));
         sheet.appendChild(el('button', {

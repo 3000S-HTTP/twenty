@@ -1,12 +1,82 @@
-import { el, icon, spinner, emptyState, toast, openModal, confirmDialog, avatar, clear, fullDate } from '../ui.js';
+import { el, icon, spinner, emptyState, toast, openModal, confirmDialog, avatar, clear, fullDate, userLink } from '../ui.js';
 import { api } from '../api.js';
 import { navigate, bindRoute, state, onRouteCleanup } from '../store.js';
-import { postCard, repostCard } from '../postcard.js';
-import { t } from '../i18n.js';
-import { segmentedNav } from '../components.js';
+import { postCard } from '../postcard.js';
+import { t, formatNumber } from '../i18n.js';
+import { segmentedNav, userRow } from '../components.js';
 import { stationSection } from '../station.js';
 
 const PAGE_SIZE = 8;
+
+function openReposters(postId, mode) {
+  openModal((box, close) => {
+    const list = el('div', { class: 'user-list likes-list home-repost-people', 'aria-live': 'polite' });
+    const more = el('button', { type: 'button', class: 'btn btn-ghost', onClick: load }, t('action.loadMore'));
+    box.append(el('div', { class: 'modal-head' },
+      el('h2', {}, icon('repost', 'sm'), ' ', t('repost.onProfile')),
+      el('button', { class: 'icon-btn plain', type: 'button', 'aria-label': t('action.close'), onClick: close }, icon('close')),
+    ), list, more);
+    list.addEventListener('click', (event) => { if (event.target.closest('a')) close(); });
+    let cursor = null;
+    async function load() {
+      more.disabled = true;
+      more.textContent = t('likes.loading');
+      try {
+        const page = await api.postReposters(postId, { mode, cursor });
+        if (!box.isConnected) return;
+        for (const user of page.users) {
+          const row = userRow(user);
+          if (user.id === state.user?.id) row.querySelector('.name').textContent = t('likes.you');
+          if (user.note) row.querySelector('.who').append(el('p', { class: 'home-repost-text', dir: 'auto', text: user.note }));
+          list.append(row);
+        }
+        if (!list.children.length) list.append(el('p', { class: 'muted', text: t('repost.empty') }));
+        cursor = page.nextCursor;
+        more.hidden = !cursor;
+        more.textContent = t('action.loadMore');
+      } catch (error) {
+        toast(error.message, 'error');
+        more.textContent = t('messages.retry');
+      } finally {
+        more.disabled = false;
+      }
+    }
+    load();
+  });
+}
+
+function reposterName(user) {
+  const link = userLink(user, 'repost-by');
+  if (user.id === state.user?.id) link.textContent = t('repost.you');
+  link.title = link.textContent;
+  link.dir = 'auto';
+  return link;
+}
+
+function paintRepostLine(card, post, mode) {
+  card.querySelector('.home-reposts')?.remove();
+  if (!post.reposters?.length) return;
+  const [first, second] = post.reposters;
+  const others = post.repostCount - 2;
+  const open = () => openReposters(post.id, mode);
+  // The prefix also opens the sheet: two people can both have left notes.
+  const line = el('div', { class: 'home-repost-line' },
+    el('button', { class: 'home-repost-open', type: 'button', onClick: open,
+      title: t('repost.showPeople'), 'aria-label': t('repost.showPeople'), 'aria-haspopup': 'dialog' },
+    icon('repost', 'sm'), t('repost.by')),
+    el('span', {}, ' '), reposterName(first),
+  );
+  if (second) {
+    line.append(el('span', {}, others > 0 ? `${t('repost.comma')} ` : ` ${t('repost.and')} `), reposterName(second));
+    if (others > 0) line.append(el('span', {}, ` ${t('repost.and')} `),
+      el('button', { class: 'home-repost-others', type: 'button', onClick: open, 'aria-haspopup': 'dialog',
+        text: t(others === 1 ? 'repost.oneOther' : 'repost.others', { count: formatNumber(others) }) }));
+  }
+  const note = post.latestRepostNote;
+  card.prepend(el('div', { class: 'home-reposts' }, line,
+    note ? el('p', { class: 'home-repost-note' }, reposterName(note.author), ': ',
+      el('bdi', { class: 'home-repost-text', dir: 'auto', text: note.text })) : null));
+}
 
 /** The available feed modes. Only modes TWENTY can actually honour. */
 const MODES = [
@@ -214,6 +284,57 @@ export async function renderFeed(mount) {
         icon('plus', 'sm'), t('feed.sharePhoto')));
   }
 
+  function feedParams() {
+    return { mode: prefs.mode, reposts: prefs.showReposts ? '1' : '0', order: prefs.newestFirst ? 'new' : 'old' };
+  }
+
+  // A local add/removal can move a loaded card across the current cursor.
+  // Leave the server cursor intact and keep that card in order as pages arrive.
+  function place(card, post) {
+    card.dataset.activityAt = String(post.activityAt);
+    const ahead = (other) => {
+      if (other === card || !other.dataset.postId) return false;
+      if (post.pinnedHome) return true;
+      if (other.classList.contains('is-pinned')) return false;
+      const diff = post.activityAt - Number(other.dataset.activityAt) || post.id - Number(other.dataset.postId);
+      return prefs.newestFirst ? diff > 0 : diff < 0;
+    };
+    const next = list.lastElementChild && (card.isConnected || ahead(list.lastElementChild))
+      ? [...list.children].find(ahead) : null;
+    if (!card.isConnected || card.nextElementSibling !== (next || null)) list.insertBefore(card, next || null);
+  }
+
+  function addCard(post) {
+    if (list.querySelector(`[data-post-id="${post.id}"]`)) return;
+    let version = 0;
+    const card = postCard(post, {
+      onPinnedChange: reload,
+      onRepostChange: async (updated, setCount) => {
+        const request = ++version;
+        if (!prefs.showReposts || prefs.mode === 'hidden_reposts') return;
+        try {
+          const { posts } = await api.feed({ ...feedParams(), postId: updated.id });
+          if (!card.isConnected || request !== version) return;
+          const fresh = posts[0];
+          if (!fresh) {
+            // In Friends, my repost may have been the only reason to see it.
+            card.remove();
+            if (!list.children.length && done) list.append(emptyFor());
+            return;
+          }
+          setCount(fresh.repostCount);
+          paintRepostLine(card, fresh, prefs.mode);
+          place(card, fresh);
+        } catch (error) {
+          if (card.isConnected && request === version) toast(error.message, 'error');
+        }
+      },
+    });
+    card.dataset.postId = String(post.id);
+    paintRepostLine(card, post, prefs.mode);
+    place(card, post);
+  }
+
   async function load() {
     if (loading || done) return;
     const token = generation;
@@ -228,9 +349,7 @@ export async function renderFeed(mount) {
       const { posts, nextBefore } = await api.feed({
         before,
         limit: PAGE_SIZE,
-        mode: prefs.mode,
-        reposts: prefs.showReposts ? undefined : '0',
-        order: prefs.newestFirst ? undefined : 'old',
+        ...feedParams(),
       });
       if (token !== generation || !mount.isConnected) return;
       loader.remove();
@@ -238,12 +357,7 @@ export async function renderFeed(mount) {
         list.appendChild(emptyFor());
         done = true;
       } else {
-        for (const item of posts) {
-          const isRepost = item && item.kind === 'repost';
-          const card = isRepost ? repostCard(item) : postCard(item);
-          card.dataset.postId = String(isRepost ? item.post.id : item.id);
-          list.appendChild(card);
-        }
+        for (const post of posts) addCard(post);
         before = nextBefore;
         done = !nextBefore;
       }

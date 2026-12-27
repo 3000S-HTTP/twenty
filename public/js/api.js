@@ -682,7 +682,8 @@ export const api = {
   discardRoll: () => request('POST', '/api/roll/discard'),
   publishRoll: () => request('POST', '/api/roll/publish'),
 
-  feed: ({ before, limit, mode, reposts, order, hashtag } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag })}`),
+  feed: ({ before, limit, mode, reposts, order, hashtag, postId } = {}) => request('GET', `/api/posts${qs({ before, limit, mode, reposts, order, hashtag, postId })}`),
+  postReposters: (id, params) => request('GET', `/api/posts/${id}/reposters${qs(params)}`),
   post: (id) => request('GET', `/api/posts/${id}`),
   createPost: (form) => request('POST', '/api/posts', form),
   createPostWithProgress: (form, onProgress, options = {}) =>

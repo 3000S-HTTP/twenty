@@ -1,7 +1,7 @@
 /**
  * Isolated end-to-end verification of the .twenty 10.0.0 Node API.
  *
- * Copies only `server/` and `shared/` into a throwaway temp directory, boots a
+ * Copies `server/`, `functions/_lib/` and `shared/` into a throwaway temp directory, boots a
  * fresh server on an ephemeral port against a brand-new SQLite database, and
  * exercises every Version 10 feature plus its privacy/authorization edges.
  * The working database and uploads directory are never touched.
@@ -58,6 +58,7 @@ const keep = process.env.KEEP_TEST_DIR === '1';
 
 cpSync(join(ROOT, 'server'), join(work, 'server'), { recursive: true });
 cpSync(join(ROOT, 'shared'), join(work, 'shared'), { recursive: true });
+cpSync(join(ROOT, 'functions', '_lib'), join(work, 'functions', '_lib'), { recursive: true });
 mkdirSync(join(work, 'public'), { recursive: true });
 writeFileSync(join(work, 'public', 'index.html'), '<!doctype html><title>test</title>');
 writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
@@ -485,6 +486,10 @@ if (TARGET === 'node') {
   const db = new DatabaseSync(join(work, 'cf-test.db'));
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(readFileSync(join(ROOT, 'schema.sql'), 'utf8'));
+  // The current API reads these tables on sign-in and when rendering Home.
+  for (const file of ['20270104_window_entries.sql', '20270105_my_flower.sql', '20270106_creator_badge_hide.sql']) {
+    db.exec(readFileSync(join(ROOT, 'migrations', file), 'utf8'));
+  }
   inspect = db;
   class D1Statement {
     constructor(sql, args = []) { this.sql = sql; this.args = args; }

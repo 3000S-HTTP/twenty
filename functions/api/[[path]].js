@@ -8,6 +8,7 @@
  */
 
 import { buildZip, collectExport } from '../../shared/export.js';
+import { homeFeed, homeReposters } from '../_lib/home-feed.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../../shared/postdna.js';
 import { inspectPostVideo, inspectPostVideoRanges, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
@@ -1189,7 +1190,7 @@ async function syncMentions(env, table, column, targetId, text, actorId, {
   }
 }
 
-const POST_SELECT = `
+const selectPosts = (home = false) => `
   SELECT p.*, u.username, u.display_name, u.avatar, u.avatar_crop, u.is_creator, u.deleted_at,
     ${flowerBadgeSubquery('u')} AS flower_json, ${creatorHiddenSubquery('u')} AS creator_hidden,
     pe.spoiler AS spoiler_flag, pe.label AS spoiler_label, pe.label_text AS spoiler_label_text,
@@ -1225,7 +1226,7 @@ const POST_SELECT = `
     (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count,
     EXISTS(SELECT 1 FROM likes l2 WHERE l2.post_id = p.id AND l2.user_id = ?) AS liked,
     (SELECT note FROM reposts rp2 WHERE rp2.post_id = p.id AND rp2.user_id = ?) AS viewer_repost_note,
-    (SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count,
+    ${home ? 'hp.activity_at, hp.repost_count' : '(SELECT COUNT(*) FROM reposts rp WHERE rp.post_id = p.id) AS repost_count'},
     (SELECT json_group_array(json_object(
         'id', pm.id, 'image', pm.image, 'width', pm.width, 'height', pm.height,
         'crop', pm.crop, 'position', pm.position,
@@ -1248,6 +1249,8 @@ const POST_SELECT = `
   LEFT JOIN post_locations pl ON pl.post_id = p.id
   LEFT JOIN post_videos pv ON pv.post_id = p.id
 `;
+
+const POST_SELECT = selectPosts();
 
 /* A repost joins the reshared post with the resharer. The two leading `?`
    mirror POST_SELECT: the viewer id for `liked` and for `reposted`. */
@@ -6357,6 +6360,22 @@ async function resetFeedPrefs(_request, env, { user }) {
   return json(200, { prefs: await feedPrefs(env, user.id) });
 }
 
+function homeQueries(env) {
+  return {
+    all: async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results,
+    selectPosts, postView, personView, livePostClause,
+  };
+}
+
+async function listHomeReposters(_request, env, { user, params, url }) {
+  const data = await homeReposters(homeQueries(env), {
+    id: toStringId(params.id), viewer: user.id,
+    mode: url.searchParams.get('mode'), cursor: parseLikesCursor(url.searchParams.get('cursor')),
+  });
+  if (!data) throw new HttpError(404, 'That post is gone.');
+  return json(200, data);
+}
+
 async function listPosts(_request, env, { user, url }) {
   const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit')) || 12));
   const viewer = user ? user.id : null;
@@ -6372,6 +6391,14 @@ async function listPosts(_request, env, { user, url }) {
     && mode !== 'hidden_reposts';
   const orderParam = url.searchParams.get('order');
   const newestFirst = orderParam === null ? prefs.newestFirst : orderParam !== 'old';
+
+  // Keep the separate hashtag stream and its existing item/cursor contract.
+  if (!tagFilter) {
+    return json(200, await homeFeed(homeQueries(env), {
+      viewer, mode, showReposts, newestFirst, pinnedId, stamp, limit,
+      before: (url.searchParams.get('before') || '').trim(), postId: toStringId(url.searchParams.get('postId')),
+    }));
+  }
 
   // Cursor is opaque: "<created_at>:<row id>"; a bare number keeps older
   // clients working.
@@ -7880,10 +7907,10 @@ function parseLikesCursor(raw) {
   return { at: Number(match[1]), id: Number(match[2]) };
 }
 
-/** One person who liked a post. Only the same public identity the rest of the
+/** One person who liked or reposted a post. Only the public identity the rest of the
  *  app already shows; never a private field or an internal row. A deleted
  *  account is still listed but marked, so the client renders it safely. */
-function likeUserView(row, viewerId = null) {
+function personView(row, viewerId = null) {
   return {
     id: row.user_id,
     username: row.username,
@@ -7893,8 +7920,11 @@ function likeUserView(row, viewerId = null) {
     isCreator: creatorDisplay(row.is_creator, row.creator_hidden, viewerId, row.user_id).isCreator,
     flowerBadge: flowerBadgeFromRow(row),
     deleted: !!row.deleted_at,
-    likedAt: Number(row.created_at) || null,
   };
+}
+
+function likeUserView(row, viewerId = null) {
+  return { ...personView(row, viewerId), likedAt: Number(row.created_at) || null };
 }
 
 /** Newest-first, cursor-paginated list of the people who liked a post. */
@@ -11000,6 +11030,7 @@ const routes = [
   ['DELETE', /^\/api\/posts\/(\d+)$/, true, deletePost],
   ['POST', /^\/api\/posts\/(\d+)\/repost$/, true, repostPost],
   ['DELETE', /^\/api\/posts\/(\d+)\/repost$/, true, unrepostPost],
+  ['GET', /^\/api\/posts\/(\d+)\/reposters$/, true, listHomeReposters],
   ['POST', /^\/api\/posts\/(\d+)\/like$/, true, toggleLike],
   ['POST', /^\/api\/posts\/(\d+)\/view$/, true, recordPostView],
   ['GET', /^\/api\/posts\/(\d+)\/insights$/, true, getPostInsights],
@@ -11171,6 +11202,7 @@ const PARAM_KEYS = {
   deletePost: ['id'],
   updatePost: ['id'],
   repostPost: ['id'],
+  listHomeReposters: ['id'],
   unrepostPost: ['id'],
   toggleLike: ['id'],
   recordPostView: ['id'],
