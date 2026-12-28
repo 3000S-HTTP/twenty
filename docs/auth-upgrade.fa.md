@@ -8,6 +8,7 @@
 
 ```powershell
 $ErrorActionPreference = 'Stop'
+$env:WRANGLER_HIDE_BANNER = 'true'
 $backupOK = $false
 $migrationOK = $false
 $dir = Join-Path $env:LOCALAPPDATA 'twenty-private-backups'
@@ -55,8 +56,9 @@ if (!$local.Count -or ($local.tbl -join ',') -cne ($names.name -join ',')) { thr
 foreach ($name in 'users','sessions','conversations','messages','message_attachments','uploads','upload_parts','window_entries','user_flowers','user_creator_settings') {
   if ($local.tbl -notcontains $name) { throw "Missing table: $name" }
 }
-for ($i = 0; $i -lt $local.Count; $i += 15) {
-  $batch = @($local | Select-Object -Skip $i -First 15)
+# Keep compound SELECTs within the D1 limit.
+for ($i = 0; $i -lt $local.Count; $i += 5) {
+  $batch = @($local | Select-Object -Skip $i -First 5)
   $parts = foreach ($row in $batch) {
     $t = $row.tbl
     $bytes = if ($t -in 'uploads','upload_parts','link_icons') { 'COALESCE(SUM(length(bytes)),0)' } else { '0' }
