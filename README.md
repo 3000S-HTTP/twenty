@@ -72,8 +72,9 @@ needs **D1 only — no R2**, so it runs on the Workers Free plan without a credi
   parts (and optional in-browser WebM compression before upload). It appears on
   the creator's profile and as a Home feed section, for signed-in users.
 - **Window of the Day** — once a day, at a random time between 10:00 and 22:00
-  Asia/Tehran (the same moment for everyone), the window opens. Each person can
-  share **one photo per day** with an optional short line. Photos show as the lit
+  Asia/Tehran (the same moment for everyone), the window opens. Regular accounts can
+  share **up to five photos per window**; the creator has no limit. Deleted and
+  removed photos still count. Photos show as the lit
   windows of a pixel-art building; sharing more than two hours after opening
   earns a "late" badge. Owners can delete their photo; anyone can report it or
   mute its author. Photos are re-encoded in the browser (dropping EXIF/GPS) and
@@ -195,16 +196,27 @@ edits are never overwritten):
 
 | Username | Password | Notes |
 | --- | --- | --- |
-| `Saber` | `twenty-admin` *(default — change it)* | Creator account with the creator badge and creator tools |
+| `Saber` | Local: configured or generated once. D1: disabled until setup. | Creator account with the creator badge and creator tools |
 | `mira`, `pete`, `luna`, `kian`, `sol` | *(random)* | Read-only demo profiles with seeded posts |
 
-Set `TWENTY_CREATOR_PASSWORD` before the very first run to choose a different
-seed password. Demo passwords are random and unguessable, so those profiles are
-content-only. Anyone can register an account from the sign-up screen.
+Set `TWENTY_CREATOR_PASSWORD` privately before first starting Node. Otherwise
+Node prints a random password once, when it creates Saber. Keep that terminal
+private. Existing accounts retain their credentials. If an older installation
+still uses the former public password, change it immediately in Settings.
 
-> **Password reset:** there is no mail provider wired up, so the reset token is
-> returned in the API response and printed to the server console; the "Forgot
-> password" screen shows a clickable link for convenience.
+**Account recovery:** save the code shown after registration. Existing users
+can create one in Settings with their current password. A new code immediately
+replaces the previous one. Use “Forgot your password?” with the username or
+email, code and new password. This signs the account out everywhere. Save the
+replacement code before signing in again. Only the SHA-256 digest of the
+normalized code is stored. No email service is required.
+
+**First D1 creator login / owner-assisted recovery:** after verifying account
+ownership, run `node scripts/recovery-code.mjs Saber` privately (substitute the
+exact username for another account). The tool is offline. Paste only the printed
+`UPDATE` into the intended D1 console and verify one updated row. Deliver the
+code privately to the verified owner for the reset flow above. Do not log or
+commit the output. The SQL alone changes neither the password nor the sessions.
 
 ### Local environment variables
 
@@ -257,17 +269,18 @@ the Workers **Free** plan:
 
 1. checks Node.js and signs you in with Wrangler,
 2. creates or reuses the D1 database,
-3. applies `schema.sql` and loads the seed data,
+3. applies `schema.sql` and seeds only a newly created database,
 4. creates or reuses the Pages project,
 5. writes the D1 binding into `wrangler.toml`,
 6. deploys and prints `https://<project>.pages.dev`.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install-pages.ps1 -ProjectName twenty-20
+powershell -ExecutionPolicy Bypass -File .\install-pages.ps1 -ProjectName my-twenty -DbName my-twenty
 ```
 
-`twenty-20` is the existing live project; omit `-ProjectName` for a fresh
-`twenty.pages.dev` project.
+Choose your own unique project and database names for a new installation.
+For an existing D1, follow **Upgrading an existing deployment** first. The
+installer requires `-SkipSchema` and checks for the auth columns before deploy.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -322,11 +335,10 @@ folder) with a cron trigger, the same D1 binding and the same VAPID secrets.
 
 ### Upgrading an existing deployment
 
-Schema changes live in `migrations/` as additive, backward-compatible and
-idempotent SQL files. To upgrade an existing database:
+Schema changes live in `migrations/`. To upgrade an existing database:
 
 1. **Back up D1 first** (for example `wrangler d1 export twenty --remote --output=…`)
-   and verify the backup is complete and readable.
+   and verify completeness and restoration on an isolated database.
 2. Apply any migrations added since your deployed release, in filename order:
 
    ```bash
@@ -335,9 +347,13 @@ idempotent SQL files. To upgrade an existing database:
 
 3. Deploy the new front end and Functions.
 
-`schema.sql` mirrors the complete current schema for fresh installs; never
-replace an existing database with it. Every migration preserves existing rows
-and is safe to run twice.
+Use `schema.sql` only for fresh installs. For an existing deployment check
+`PRAGMA table_info(users);` first. Apply `20270107_recovery_code.sql` only if
+`recovery_hash` is absent; otherwise run only its `UPDATE` to clear legacy reset
+tokens and expiries. Then apply `20270108_auth_rate_limits.sql` before deploying.
+Never repeat the `ALTER TABLE` or run it on a fresh schema. Existing users
+without a code should generate one while signed in. The [PowerShell upgrade guide](docs/auth-upgrade.fa.md)
+includes an isolated restore check and the conditional migration commands.
 
 ### Preview locally on the Workers runtime
 
@@ -350,18 +366,22 @@ npx wrangler pages dev
 
 ## Testing
 
-Two self-contained suites ship in `scripts/`. Neither touches `data/` or any
-cloud resource:
+The suites in `scripts/` use isolated fixtures and leave the local `data/`
+directory and cloud resources untouched:
 
 ```bash
 # Web Push crypto and VAPID unit tests
 node scripts/test-webpush.mjs
 
+# Account recovery, session cookies, limits and grouped Home reposts on both backends
+node scripts/test-auth.mjs
+node scripts/test-home-reposts.mjs
+
 # Full API suite against the local Node backend
 node scripts/test-v10-api.mjs
 
 # The same suite against the real Cloudflare Pages Functions handler
-# (in-memory D1 adapter; no wrangler and no network)
+# (local SQLite D1 adapter; no wrangler or cloud database)
 TEST_TARGET=cf node scripts/test-v10-api.mjs
 ```
 
@@ -371,11 +391,11 @@ On PowerShell set the variable first:
 $env:TEST_TARGET = 'cf'; node scripts/test-v10-api.mjs; Remove-Item Env:TEST_TARGET
 ```
 
-Each suite copies `server/` and `shared/` into a fresh temp directory, boots on
-an ephemeral port with a throwaway SQLite database, prints one `ok` line per
-covered behaviour and finishes with `PASS <n> checks`. Coverage includes
-migration idempotency (every migration on a minimal legacy schema, plus
-`schema.sql`), authentication and permissions, posts/carousels, comments,
+The API tests use disposable SQLite databases and locally copied server files.
+`test-v10-api.mjs` starts at 09:00 Tehran by default. Set `TEST_TEHRAN_MINUTE`
+to `0` or `1350` to repeat at midnight or 22:30 with the same client/server clock.
+Coverage includes migration reruns with the recovery column guard, fresh
+`schema.sql` installations, authentication and permissions, posts/carousels, comments,
 messages and attachments, Window of the Day, Roll of 20 (private collecting
 counter, owner-only review, hidden frames, frame removal, publish, discard,
 storage accounting, push opt-out and dead endpoints), Station, Web Push
@@ -438,7 +458,7 @@ routes answer `401` when signed out and ownership violations answer `403`.
 
 | Area | Selected routes |
 | --- | --- |
-| Auth & accounts | `POST /api/auth/signup`, `login`, `logout`, `forgot`, `reset`, `password`; `GET /api/auth/me`; `GET /api/accounts`, `POST /api/accounts/switch`, `POST /api/accounts/remove` |
+| Auth & accounts | `POST /api/auth/signup`, `login`, `logout`, `recovery-code`, `reset`, `password`; `GET /api/auth/me`; `GET /api/accounts`, `POST /api/accounts/switch`, `POST /api/accounts/remove` |
 | Me & profile | `PATCH /api/me`, `/api/me/username`, `/api/me/id-card`, `/api/me/presence`, `/api/me/privacy`, `/api/me/profile-order`, `/api/me/favorites…`, `/api/me/deactivate`, `/api/me/reactivate`, `DELETE /api/me`; `GET /api/me/sessions`, `DELETE /api/me/sessions…`; `/api/me/exports…`, `/api/me/storage`, `/api/me/media…`, `/api/me/feed-prefs`, `/api/me/notification-categories` |
 | People & social | `GET /api/users`, `GET /api/users/:username`, `/friends`, `/id-card`; `POST`/`DELETE /api/users/:username/friend`; `GET /api/friend-requests`; `/api/users/:username/mute`, `GET /api/mutes` |
 | Posts | `GET`/`POST /api/posts`, `GET`/`PATCH`/`DELETE /api/posts/:id`, `/like`, `/repost`, `/view`, `/insights`, `/likes`, `/comments`, `/visibility`, `/pin-home`, `/collaborators…`; `POST /api/songs` |
@@ -463,9 +483,8 @@ object includes `isCreator`, which drives the creator badge.
 - **Passwords** are hashed with a per-user salt (scrypt on Node,
   PBKDF2-SHA256 with 100,000 iterations on Workers); hashes never leave the
   server.
-- **Sessions** are random tokens in HttpOnly cookies with expiry; active
-  sessions can be listed and revoked per device, and "sign out other devices"
-  keeps the current one.
+- **Sessions** and device cookies use HttpOnly, SameSite=Lax and Secure on HTTPS.
+  Changing a password keeps only the current session. A reset ends all sessions.
 - **Uniqueness** — usernames and emails are case-insensitively unique (`409` on
   conflicts); usernames use 3–20 letters, numbers or underscores.
 - **Uploads** are validated by magic bytes (JPG, PNG, GIF, WEBP) and bounded by
@@ -482,8 +501,10 @@ object includes `isCreator`, which drives the creator badge.
   `/img` checks post visibility, removals and moderation state before serving
   bytes; exports read only the requester's rows and exclude password hashes,
   reset tokens, sessions, push subscriptions and other people's private data.
-- **Rate limiting** — best-effort limits on auth attempts and DB-backed report
-  rate limits on both backends.
+- **Rate limiting** — per IP, login allows 20 attempts and signup 15 per 10 minutes;
+  reset allows 15 and recovery code generation 10 per 15 minutes. Pages uses
+  `CF-Connecting-IP`, Node the direct peer address. Counters persist in the database,
+  expire automatically on subsequent attempts and return HTTP 429 at the limit.
 - **Headers** — `public/_headers` sets `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`
   and a restrictive `Permissions-Policy`; hashed bundles are cached

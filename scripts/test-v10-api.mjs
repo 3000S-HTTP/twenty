@@ -44,6 +44,7 @@ import {
   tehranWallToUtc,
   windowAtForDay,
   WINDOW_CAPTION_MAX,
+  WINDOW_DAILY_LIMIT,
   WINDOW_LATE_AFTER_MS,
   WINDOW_MAX_IMAGE_BYTES,
 } from '../shared/window.js';
@@ -442,6 +443,16 @@ let flushBackground = null;
  * fetch interceptor for https://push.test (never used by the app itself). */
 const PUSH_LOG = join(work, 'push-mock.jsonl');
 const PUSH_MOCK_URL = pathToFileURL(join(ROOT, 'scripts', 'fixtures', 'push-fetch-mock.mjs')).href;
+// Start away from midnight so the fixtures cannot change calendar day mid-test.
+// Both processes need the very same offset for expiry and upload checks.
+const startMinute = Number(process.env.TEST_TEHRAN_MINUTE ?? 9 * 60);
+assert.ok(Number.isInteger(startMinute) && startMinute >= 0 && startMinute < 1440);
+const startedAt = Date.now();
+const shift = tehranWallToUtc(tehranDayKey(startedAt), startMinute) - startedAt;
+const clockFile = join(work, 'test-clock.mjs');
+writeFileSync(clockFile, `const now = Date.now; Date.now = () => now() + (${shift});\n`);
+const clockUrl = pathToFileURL(clockFile).href;
+await import(clockUrl);
 const vapidKeys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
 const VAPID_PUBLIC_KEY = Buffer.from(await crypto.subtle.exportKey('raw', vapidKeys.publicKey)).toString('base64url');
 const VAPID_PRIVATE_JWK = JSON.stringify(await crypto.subtle.exportKey('jwk', vapidKeys.privateKey));
@@ -452,7 +463,7 @@ const PUSH_ENV = {
 };
 
 if (TARGET === 'node') {
-  child = spawn(process.execPath, ['--import', PUSH_MOCK_URL, 'server/index.js'], {
+  child = spawn(process.execPath, ['--import', clockUrl, '--import', PUSH_MOCK_URL, 'server/index.js'], {
     cwd: work,
     env: { ...process.env, PORT: String(PORT), PUSH_MOCK_LOG: PUSH_LOG, WINDOW_TICK: 'off', ...PUSH_ENV },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -3068,6 +3079,26 @@ try {
       return form;
     };
     const windowKey = (photo) => String(photo.image || '').replace(/^\/img\//, '');
+    const hasQuota = (state, used) => Array.isArray(state.mine) && state.mine.length === used
+      && state.limit === WINDOW_DAILY_LIMIT && state.used === used && state.remaining === WINDOW_DAILY_LIMIT - used
+      && state.canSubmit === (state.open && used < WINDOW_DAILY_LIMIT);
+    // Exercise real multi-photo submissions, then remove the extra photos from
+    // the board. Their entries must continue to consume the day's quota.
+    const useSlots = async (client, used, until = WINDOW_DAILY_LIMIT, quota = hasQuota) => {
+      const extras = [];
+      for (let i = used; i < until; i++) {
+        const result = await client.call('POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'extra.png' }));
+        check(result.status === 201 && quota(result.data.window, i + 1)
+          && result.data.window.mine[i].id === result.data.photo.id && result.data.window.mine[i].status === 'live',
+        `window photo ${i + 1} uses exactly one slot and appears in order`);
+        extras.push(result.data.photo.id);
+      }
+      for (const [index, id] of extras.entries()) {
+        const removed = await client.call('DELETE', `/api/window/photos/${id}`);
+        check(removed.status === 200 && quota(removed.data.window, until)
+          && removed.data.window.mine[used + index].status === 'deleted', 'deleting a photo never refunds its slot');
+      }
+    };
     const windowUploadExists = (key) => {
       if (TARGET === 'node') return existsSync(join(work, 'data', 'uploads', key));
       const row = inspect.prepare('SELECT 1 AS x FROM uploads WHERE key = ?').get(key);
@@ -3084,6 +3115,7 @@ try {
     /* Schedule and "late" unit rules. */
     {
       const t0 = 1790000000000;
+      check(WINDOW_DAILY_LIMIT === 5, 'a regular account gets exactly five photos per window');
       check(isWindowPhotoLate(t0, t0) === false
         && isWindowPhotoLate(t0 + WINDOW_LATE_AFTER_MS, t0) === false
         && isWindowPhotoLate(t0 + WINDOW_LATE_AFTER_MS + 1, t0) === true,
@@ -3155,7 +3187,7 @@ try {
         check(firstWin.nextWindowAt === firstWin.windowAt,
           'before today\'s window opens, the next window is today\'s stored window time');
       }
-      check(firstWin.mine === null && firstWin.count === 0 && firstWin.canSubmit === firstWin.open
+      check(hasQuota(firstWin, 0) && firstWin.count === 0 && firstWin.canSubmit === firstWin.open
         && firstWin.late === (firstWin.open && isWindowPhotoLate(firstWin.serverNow, firstWin.windowAt)),
       'a fresh account has no photo, count 0, and can submit only while open');
       const todayRow = dayRowFor(day);
@@ -3182,6 +3214,7 @@ try {
       forceClosed();
       const closedState = await winC.call('GET', '/api/window');
       check(closedState.status === 200 && closedState.data.window.open === false
+        && hasQuota(closedState.data.window, 0) && closedState.data.window.count === 0
         && closedState.data.window.canSubmit === false && closedState.data.window.late === false,
       'before the day window opens, the state is closed and submission is disabled');
       const closedSync = await winC.call('GET', '/api/sync');
@@ -3194,7 +3227,7 @@ try {
       check(closedUpload.status === 403 && closedUpload.data.code === 'WINDOW_CLOSED'
         && closedUpload.data.error === 'The window is not open right now.',
       'uploading while the window is closed is refused with WINDOW_CLOSED');
-      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ?').get(wc.id).n === 0,
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_entries WHERE user_id = ?').get(wc.id).n === 0,
         'a refused closed-window upload stores no row');
     }
 
@@ -3224,6 +3257,7 @@ try {
     const openInfo = forceOpen();
     const openState = await winA.call('GET', '/api/window');
     check(openState.status === 200 && openState.data.window.open === true
+      && hasQuota(openState.data.window, 0) && openState.data.window.count === 0
       && openState.data.window.late === false && openState.data.window.canSubmit === true
       && openState.data.window.windowAt === openInfo.windowAt,
     'during the open window, the state is open and not late');
@@ -3245,17 +3279,17 @@ try {
       && photoA.author && photoA.author.username === 'v10wina' && photoA.author.isCreator === false
       && /^window_[a-f0-9]+\.jpg$/.test(keyA),
     'an open-window upload returns 201 with clamped caption, author, and a window_ upload key');
-    check(!!photoA && uploadA.data.window.mine && uploadA.data.window.mine.id === photoA.id
-      && uploadA.data.window.mine.status === 'live' && uploadA.data.window.canSubmit === false
+    check(!!photoA && hasQuota(uploadA.data.window, 1) && uploadA.data.window.mine[0].id === photoA.id
+      && uploadA.data.window.mine[0].status === 'live' && uploadA.data.window.canSubmit === true
       && uploadA.data.window.count === 1,
-    'the owner immediately sees their live photo and can no longer submit today');
+    'the owner immediately sees their live photo and has four slots left');
     const postedSyncA = await winA.call('GET', '/api/sync');
     const unpostedSyncB = await winB.call('GET', '/api/sync');
     check(postedSyncA.status === 200 && postedSyncA.data.window
-      && postedSyncA.data.window.open === true && postedSyncA.data.window.canSubmit === false
+      && postedSyncA.data.window.open === true && postedSyncA.data.window.canSubmit === true
       && unpostedSyncB.data.window && unpostedSyncB.data.window.open === true
       && unpostedSyncB.data.window.canSubmit === true,
-    'the sync poll hides the dot for the poster and keeps it for everyone else');
+    'the sync poll allows submissions while each account has slots left');
     {
       const expected = Buffer.from(stripImageMetadata(exifJpeg));
       const servedA = await serve(new Client(), photoA.image);
@@ -3272,11 +3306,11 @@ try {
       check(windowUploadExists(keyA) && windowUploadSize(keyA) === expected.length,
         'stored window upload contains exactly the stripped bytes');
       const stateAfter = await winA.call('GET', '/api/window');
-      check(stateAfter.data.window.mine && stateAfter.data.window.mine.id === photoA.id
-        && stateAfter.data.window.mine.image === photoA.image
-        && stateAfter.data.window.mine.status === 'live'
-        && stateAfter.data.window.count === 1 && stateAfter.data.window.canSubmit === false,
-      'state after upload reports the live own photo and blocks resubmission');
+      check(hasQuota(stateAfter.data.window, 1) && stateAfter.data.window.mine[0].id === photoA.id
+        && stateAfter.data.window.mine[0].image === photoA.image
+        && stateAfter.data.window.mine[0].status === 'live'
+        && stateAfter.data.window.count === 1 && stateAfter.data.window.canSubmit === true,
+      'state after upload reports the live own photo and remaining quota');
       const listB = await winB.call('GET', '/api/window/photos');
       check(listB.status === 200 && listB.data.photos.length === 1
         && listB.data.count === 1 && listB.data.windowAt === openInfo.windowAt
@@ -3294,17 +3328,25 @@ try {
       check(storageA.status === 200 && storageA.data.counts.images >= 1
         && storageA.data.largest.some((item) => item.key === keyA),
       'storage breakdown includes a live window photo');
-      const secondA = await winA.call(
-        'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'second.png' }),
+      await useSlots(winA, 1);
+      const overLimit = await winA.call(
+        'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'sixth.png' }),
       );
-      check(secondA.status === 409 && secondA.data.code === 'WINDOW_ALREADY_SHARED',
-        'a second photo from the same person on the same day is refused with WINDOW_ALREADY_SHARED');
-      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ? AND day = ?').get(wa.id, openInfo.today).n === 1,
-        'only one window photo row exists for the user and day');
+      check(overLimit.status === 409 && overLimit.data.code === 'WINDOW_LIMIT_REACHED',
+        'the sixth photo is refused with WINDOW_LIMIT_REACHED');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_entries WHERE user_id = ? AND day = ?').get(wa.id, openInfo.today).n === WINDOW_DAILY_LIMIT,
+        'a refused sixth submission adds no row');
+      const fullSync = await winA.call('GET', '/api/sync');
+      check(fullSync.data.window.open === true && fullSync.data.window.canSubmit === false,
+        'the sync poll disables submission when the quota is full');
+      await useSlots(creator, 0, WINDOW_DAILY_LIMIT + 1, (state, used) =>
+        state.limit === null && state.remaining === null && state.canSubmit === true
+        && state.used === used && state.mine.length === used);
     }
 
-    /* Concurrent submissions still produce exactly one photo. */
+    /* Only one concurrent submission can claim the last slot. */
     const photoB = await (async () => {
+      await useSlots(winB, 0, WINDOW_DAILY_LIMIT - 1);
       const [r1, r2] = await Promise.all([
         winB.call('POST', '/api/window/photos', windowForm(POSTER_PNG, {
           caption: 'B window', name: 'b1.png', type: 'image/png', field: 'image',
@@ -3317,12 +3359,12 @@ try {
       const winner = r1.status === 201 ? r1 : r2;
       const loser = r1.status === 201 ? r2 : r1;
       check(statuses[0] === 201 && statuses[1] === 409
-        && loser.data.code === 'WINDOW_ALREADY_SHARED'
+        && loser.data.code === 'WINDOW_LIMIT_REACHED' && hasQuota(winner.data.window, WINDOW_DAILY_LIMIT)
         && winner.data.photo.caption === 'B window'
         && winner.data.photo.day === openInfo.today,
       'two concurrent uploads from one person yield one 201 and one 409');
-      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ? AND day = ?').get(wb.id, openInfo.today).n === 1,
-        'concurrent submissions still leave exactly one window photo row');
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_entries WHERE user_id = ? AND day = ?').get(wb.id, openInfo.today).n === WINDOW_DAILY_LIMIT,
+        'concurrent submissions fill the quota without exceeding it');
       return winner.data.photo;
     })();
     const keyB = windowKey(photoB);
@@ -3344,8 +3386,8 @@ try {
       check(tooLarge.status === 413 && /too large/i.test(tooLarge.data.error || ''),
         'a window upload over 1.8 MB is rejected with 413');
       const stillOpen = await winC.call('GET', '/api/window');
-      check(stillOpen.data.window.canSubmit === true && stillOpen.data.window.mine === null
-        && inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ?').get(wc.id).n === 0,
+      check(stillOpen.data.window.canSubmit === true && hasQuota(stillOpen.data.window, 0)
+        && inspect.prepare('SELECT COUNT(*) AS n FROM window_entries WHERE user_id = ?').get(wc.id).n === 0,
       'rejected uploads leave the daily slot available');
     }
 
@@ -3374,7 +3416,7 @@ try {
     const keyD = photoD ? windowKey(photoD) : '';
     check(uploadD.status === 201 && !!photoD && photoD.late === true
       && photoD.createdAt > uploadD.data.window.lateAfter
-      && uploadD.data.window.late === true && uploadD.data.window.mine.late === true,
+      && uploadD.data.window.late === true && hasQuota(uploadD.data.window, 1) && uploadD.data.window.mine[0].late === true,
     'a photo uploaded after the two-hour cutoff is stored and marked late');
     {
       const lateList = await winA.call('GET', '/api/window/photos');
@@ -3492,16 +3534,17 @@ try {
       check(windowUploadExists(keyC),
         'moderation removal keeps the upload bytes so the photo can be restored');
       const stateCRemoved = await winC.call('GET', '/api/window');
-      check(stateCRemoved.data.window.mine && stateCRemoved.data.window.mine.status === 'removed'
-        && stateCRemoved.data.window.mine.image === null
-        && stateCRemoved.data.window.mine.removedReason === 'Window photo violated the rules'
-        && stateCRemoved.data.window.canSubmit === false,
-      'the owner sees the photo as removed with the reason and cannot re-upload that day');
+      check(hasQuota(stateCRemoved.data.window, 1) && stateCRemoved.data.window.mine[0].status === 'removed'
+        && stateCRemoved.data.window.mine[0].image === null
+        && stateCRemoved.data.window.mine[0].removedReason === 'Window photo violated the rules'
+        && stateCRemoved.data.window.canSubmit === true,
+      'the owner sees the reason and the removal still consumes one slot');
+      await useSlots(winC, 1);
       const reuploadRemoved = await winC.call(
         'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'again.png' }),
       );
-      check(reuploadRemoved.status === 409 && reuploadRemoved.data.code === 'WINDOW_ALREADY_SHARED',
-        'a moderation-removed photo still occupies the one-per-day slot');
+      check(reuploadRemoved.status === 409 && reuploadRemoved.data.code === 'WINDOW_LIMIT_REACHED',
+        'a moderation-removed photo counts towards the daily limit');
       const reportRemoved = await winA.call('POST', '/api/reports', {
         targetType: 'window', targetId: photoC.id, reason: 'spam', note: 'again',
       });
@@ -3557,9 +3600,9 @@ try {
         && Buffer.compare(Buffer.from(imgRestored.body), POSTER_PNG) === 0,
       'accepting the appeal restores the same window photo in list, detail and /img');
       const stateCRestored = await winC.call('GET', '/api/window');
-      check(stateCRestored.data.window.mine && stateCRestored.data.window.mine.status === 'live'
-        && stateCRestored.data.window.mine.image === photoC.image
-        && stateCRestored.data.window.mine.removedReason === ''
+      check(hasQuota(stateCRestored.data.window, WINDOW_DAILY_LIMIT) && stateCRestored.data.window.mine[0].status === 'live'
+        && stateCRestored.data.window.mine[0].image === photoC.image
+        && stateCRestored.data.window.mine[0].removedReason === ''
         && stateCRestored.data.window.canSubmit === false,
       'the owner sees the restored photo as live again');
     }
@@ -3578,11 +3621,11 @@ try {
         'a refused foreign delete leaves the photo live');
       const deleteD = await winD.call('DELETE', `/api/window/photos/${photoD.id}`);
       check(deleteD.status === 200 && deleteD.data.ok === true
-        && deleteD.data.window.mine && deleteD.data.window.mine.status === 'deleted'
-        && deleteD.data.window.mine.image === null
-        && deleteD.data.window.canSubmit === false,
+        && hasQuota(deleteD.data.window, 1) && deleteD.data.window.mine[0].status === 'deleted'
+        && deleteD.data.window.mine[0].image === null
+        && deleteD.data.window.canSubmit === true,
       'the owner can delete their window photo and the state shows it deleted');
-      const rowD = inspect.prepare('SELECT * FROM window_photos WHERE id = ?').get(photoD.id);
+      const rowD = inspect.prepare('SELECT * FROM window_entries WHERE id = ?').get(photoD.id);
       check(!!rowD && rowD.deleted_at !== null && rowD.image_key === keyD
         && !windowUploadExists(keyD) && (await serve(new Client(), `/img/${keyD}`)).status === 404,
       'owner deletion soft-deletes the row, removes upload bytes and makes /img return 404');
@@ -3592,11 +3635,12 @@ try {
       'a deleted window photo is hidden from the list and detail');
       const deleteAgain = await winD.call('DELETE', `/api/window/photos/${photoD.id}`);
       check(deleteAgain.status === 404, 'deleting an already deleted window photo returns 404');
+      await useSlots(winD, 1);
       const reuploadD = await winD.call(
         'POST', '/api/window/photos', windowForm(POSTER_PNG, { type: 'image/png', name: 'again.png' }),
       );
-      check(reuploadD.status === 409 && reuploadD.data.code === 'WINDOW_ALREADY_SHARED',
-        'a deleted photo still occupies the one-per-day slot');
+      check(reuploadD.status === 409 && reuploadD.data.code === 'WINDOW_LIMIT_REACHED',
+        'a deleted photo still counts towards the daily limit');
       const reportDeleted = await winA.call('POST', '/api/reports', {
         targetType: 'window', targetId: photoD.id, reason: 'spam', note: 'deleted',
       });
@@ -3637,7 +3681,7 @@ try {
       });
       check(deleteE.status === 200 && deleteE.data.deleted === true,
         'the window author can delete their account');
-      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_photos WHERE user_id = ?').get(we.id).n === 0
+      check(inspect.prepare('SELECT COUNT(*) AS n FROM window_entries WHERE user_id = ?').get(we.id).n === 0
         && !windowUploadExists(keyE)
         && (await serve(new Client(), `/img/${keyE}`)).status === 404,
       'account deletion removes window photos and their upload bytes');
@@ -3677,7 +3721,7 @@ try {
       const rollState2 = await winF.call('GET', '/api/window');
       check(rollState2.data.window.day === todayRoll && rollState2.data.window.open === true
         && rollState2.data.window.windowAt === todayPast
-        && rollState2.data.window.canSubmit === true && rollState2.data.window.mine === null,
+        && rollState2.data.window.canSubmit === true && hasQuota(rollState2.data.window, 0),
       'once today\'s window opens, today becomes active and yesterday stops accepting photos');
       const todayUpload = await winF.call(
         'POST', '/api/window/photos', windowForm(ALT_POSTER_PNG, { caption: 'F today', name: 'f2.png', type: 'image/png' }),
@@ -3811,7 +3855,7 @@ try {
       'later ticks after push_done send no duplicate window push');
     }
 
-    console.log('ok  window of the day: schedule, one-photo-per-day, EXIF stripping, late rule, paging, mutes, reports/moderation/appeals, owner delete, hidden authors, day rollover, daily push');
+    console.log('ok  window of the day: schedule, five-photo quota, concurrent final slot, EXIF stripping, late rule, paging, mutes, reports/moderation/appeals, owner delete, hidden authors, day rollover, daily push');
 
     /* ------------------- Roll of 20 (Part 4) ------------------- */
     {

@@ -6,9 +6,6 @@
 --
 -- Upgrading an older database: see README ("Upgrading").
 
--- The one-way "follow" model was replaced by mutual friendships.
-DROP TABLE IF EXISTS follows;
-
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -27,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
   reset_token   TEXT,
+  recovery_hash TEXT,
   reset_expires INTEGER,
   deleted_at    INTEGER,
   deactivated_at INTEGER,
@@ -43,6 +41,15 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  action TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (action, ip_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_expiry ON auth_rate_limits(expires_at);
 
 CREATE TABLE IF NOT EXISTS posts (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1101,22 +1108,59 @@ CREATE INDEX IF NOT EXISTS idx_post_mentions_user    ON post_mentions(user_id);
 CREATE INDEX IF NOT EXISTS idx_comment_mentions_user ON comment_mentions(user_id);
 CREATE INDEX IF NOT EXISTS idx_message_mentions_user ON message_mentions(user_id);
 
+-- Fresh installs need the tables from 20270104–06 for the signed-in views.
+CREATE TABLE IF NOT EXISTS window_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  image_key TEXT NOT NULL,
+  caption TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_window_entries_day ON window_entries(day, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_window_entries_user ON window_entries(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_window_entries_user_day ON window_entries(user_id, day);
+
+CREATE TABLE IF NOT EXISTS user_flowers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  species TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'natural',
+  water_count INTEGER NOT NULL DEFAULT 0,
+  last_watered_day TEXT NOT NULL DEFAULT '',
+  planted_at INTEGER NOT NULL,
+  bloomed_at INTEGER,
+  moved_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_flowers_one_active ON user_flowers(user_id) WHERE moved_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_user_flowers_garden ON user_flowers(user_id, moved_at, id);
+CREATE TABLE IF NOT EXISTS flower_garden_settings (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  visibility TEXT NOT NULL DEFAULT 'only_me',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS user_creator_settings (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  hide_creator_badge INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 -- ---------------------------------------------------------------------------
 -- Built-in profile: the creator account only.
 --
--- The seed password is the documented default "twenty-admin" (shown in the
--- README). Change it after the first sign-in. Setting TWENTY_CREATOR_PASSWORD
--- only affects the local Node seeder, not this SQL seed.
+-- Password login is disabled until the owner sets up recovery. See README.
 -- ---------------------------------------------------------------------------
 
 INSERT INTO users (username, email, display_name, bio, avatar, password_hash, password_salt, is_creator, created_at)
 VALUES ('Saber', 'creator@example.com', 'Saber', 'Creator of twenty. Building tiny, cozy worlds one pixel at a time.', '/seed/av-saber.svg',
-        '39b98ae49d49b403210f4e5c6cfd40b9a6e647e7700bb9e35f2a9fc1da203f3f', '2301849652f5759b94975296731fe404', 1, CAST(strftime('%s','now') AS INTEGER) * 1000)
-ON CONFLICT(username) DO UPDATE SET
-  display_name = excluded.display_name, is_creator = 1;
+        '!disabled', '', 1, CAST(strftime('%s','now') AS INTEGER) * 1000)
+ON CONFLICT(username) DO NOTHING;
 
 -- Fresh installations start with only the creator account above. Additional
 -- people can sign up from the app; no demo accounts or posts are seeded.
 
 INSERT INTO meta (key, value) VALUES ('seed_version', '1')
-ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+ON CONFLICT(key) DO NOTHING;

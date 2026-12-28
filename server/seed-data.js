@@ -6,9 +6,6 @@
 export const CREATOR = {
   username: 'Saber',
   email: 'creator@example.com',
-  // Override with TWENTY_CREATOR_PASSWORD; the documented default is for a
-  // fresh install and should be changed after the first sign-in.
-  password: process.env.TWENTY_CREATOR_PASSWORD || 'twenty-admin',
   displayName: 'Saber',
   bio: 'Creator of twenty. Building tiny, cozy worlds one pixel at a time.',
   avatar: '/seed/av-saber.svg',

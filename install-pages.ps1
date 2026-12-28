@@ -6,7 +6,7 @@
   Automates the whole Cloudflare setup on the Workers Free plan (no card):
     1. checks Node.js and signs in with Wrangler,
     2. creates (or reuses) the D1 database,
-    3. applies schema.sql and loads the seed data,
+    3. applies schema.sql and loads the seed data only for a newly created D1,
     4. creates (or reuses) the Pages project,
     5. writes the D1 binding into wrangler.toml,
     6. deploys and prints the pages.dev URL.
@@ -24,7 +24,7 @@
   Production branch. Default: main
 
 .PARAMETER SkipSchema
-  Do not apply schema.sql (use when the database is already seeded).
+  Required for existing databases. Apply migrations separately before deploying.
 
 .PARAMETER SkipDeploy
   Do the setup but do not deploy.
@@ -79,7 +79,7 @@ function Invoke-Wrangler {
   $old = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    & npx @prefix @WranglerArgs
+    & npx @prefix @WranglerArgs | Out-Host
     $code = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $old
@@ -221,18 +221,23 @@ if ($who.Code -ne 0 -or $who.Output -notmatch 'logged in') {
 Write-Step "Preparing D1 database '$DbName'"
 $dbId = Get-D1Id -Name $DbName
 if ($dbId) {
+  if (-not $SkipSchema) {
+    throw "Existing D1: this installer only seeds new databases. Verify a backup and apply migrations separately, then use -SkipSchema."
+  }
   Write-Ok "Using existing D1 database ($dbId)"
+} elseif ($SkipSchema) {
+  throw "Could not confirm an existing D1 database for -SkipSchema. Check the account and database name."
 } elseif ($DryRun) {
   Write-Info "Would create D1 database '$DbName'"
   $dbId = '<dry-run-database-id>'
 } else {
   $code = Invoke-Wrangler -WranglerArgs @('d1', 'create', $DbName)
+  if ($code -ne 0) { throw "D1 creation failed. No schema will be applied." }
   $dbId = Get-D1Id -Name $DbName
   if (-not $dbId) {
     throw "Could not create or find D1 database '$DbName'. Check the Wrangler error above."
   }
-  if ($code -eq 0) { Write-Ok "Created D1 database ($dbId)" }
-  else { Write-Ok "Using existing D1 database ($dbId)" }
+  Write-Ok "Created D1 database ($dbId)"
 }
 
 # ---------------------------------------------------------------------------
@@ -286,6 +291,11 @@ if ($DryRun) {
 
 if ($SkipSchema) {
   Write-Step "Skipping schema.sql (requested)"
+  if (-not $SkipDeploy -and -not $DryRun) {
+    $check = 'SELECT u.recovery_hash, r.action, r.ip_hash, r.attempts, r.expires_at FROM users u, auth_rate_limits r LIMIT 0'
+    $code = Invoke-Wrangler -WranglerArgs @('d1', 'execute', $DbName, '--remote', '--command', $check)
+    if ($code -ne 0) { throw "Could not verify the recovery and auth rate-limit migrations. See README before deployment." }
+  }
 } else {
   Write-Step "Applying schema.sql and seed data"
   if ($DryRun) {
@@ -323,10 +333,15 @@ if ($DryRun) {
   Write-Host "  Dry run complete. Nothing was created or changed." -ForegroundColor Yellow
   Write-Host ""
 } else {
-  Write-Host "  twenty is live:" -ForegroundColor Green
-  Write-Host "  https://$ProjectName.pages.dev" -ForegroundColor Cyan
+  if (-not $SkipDeploy) {
+    Write-Host "  twenty is live:" -ForegroundColor Green
+    Write-Host "  https://$ProjectName.pages.dev" -ForegroundColor Cyan
+  }
   Write-Host ""
-  Write-Host "  Creator login: Saber / twenty-admin  (change it after first sign-in)" -ForegroundColor Gray
+  if (-not $SkipSchema) {
+    Write-Host "  New installs: Saber has no usable password. Run privately: node scripts/recovery-code.mjs Saber" -ForegroundColor Gray
+    Write-Host "  Apply only its SQL in the D1 console, then use Forgot your password? and save the replacement code." -ForegroundColor Gray
+  }
   Write-Host "  Dashboard:     https://dash.cloudflare.com/?to=/:account/pages/view/$ProjectName" -ForegroundColor DarkGray
   Write-Host ""
 }

@@ -97,7 +97,7 @@ const errorKeys = {
   'Conversation not found.': 'err.convMissing',
   'The file is empty.': 'err.emptyFile',
   'Wrong username or password.': 'err.wrongLogin',
-  'That reset link is invalid or has expired.': 'err.resetInvalid',
+  'That username or recovery code is not correct.': 'err.resetInvalid',
   'Your current password is not correct.': 'err.wrongCurrent',
   'New passwords need at least 8 characters.': 'err.newPasswordShort',
   'Expected an upload.': 'err.expectedUpload',

@@ -1,3 +1,7 @@
+import {
+  newRecoveryCode, recoveryHash, findRecoveryUser, replaceRecoveryCode, resetWithCode, revokeOnPasswordUpdate,
+  authLimits, authAttempt, expireAttempts, recordAttempt, authCookie, changeWithPassword,
+} from '../functions/_lib/auth.js';
 import { join, basename } from 'node:path';
 import {
   writeFileSync, appendFileSync, readFileSync, unlinkSync, statSync, readdirSync,
@@ -1480,11 +1484,10 @@ function addCookie(res, value) {
   else res.setHeader('set-cookie', Array.isArray(existing) ? [...existing, value] : [existing, value]);
 }
 
-const sessionCookie = (token) =>
-  `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL / 1000}; SameSite=Lax`;
-const clearedSessionCookie = () => `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`;
-const deviceCookie = (id) =>
-  `${DEVICE_COOKIE}=${id}; HttpOnly; Path=/; Max-Age=${DEVICE_TTL / 1000}; SameSite=Lax`;
+const isHttps = (req) => req.socket.encrypted ||
+  String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
+const sessionCookie = (req, token = '') => authCookie(SESSION_COOKIE, token, token ? SESSION_TTL : 0, isHttps(req));
+const deviceCookie = (req, id) => authCookie(DEVICE_COOKIE, id, DEVICE_TTL, isHttps(req));
 
 /** The browser's device id from its cookie, or '' when it has none yet. */
 function readDeviceId(req) {
@@ -1532,8 +1535,8 @@ function startSession(req, res, userId) {
   }
   // Send the session cookie first: the browser stores every Set-Cookie, and any
   // single-cookie reader still sees the session rather than the device id.
-  addCookie(res, sessionCookie(token));
-  if (!existing) addCookie(res, deviceCookie(deviceId));
+  addCookie(res, sessionCookie(req, token));
+  if (!existing || isHttps(req)) addCookie(res, deviceCookie(req, deviceId));
   return token;
 }
 
@@ -1549,7 +1552,7 @@ function endSession(req, res) {
   } else if (token) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
   }
-  addCookie(res, clearedSessionCookie());
+  addCookie(res, sessionCookie(req));
 }
 
 /* ------------------------------------------------------------------ */
@@ -3967,28 +3970,10 @@ function appHealth(_req, res, { user }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Rate limiting (best effort, in-memory)                              */
-/* ------------------------------------------------------------------ */
-
-const buckets = new Map();
-function rateLimit(req, key, max, windowMs) {
-  const id = `${key}:${req.socket.remoteAddress || 'local'}`;
-  const t = now();
-  const bucket = buckets.get(id);
-  if (!bucket || bucket.reset < t) {
-    buckets.set(id, { count: 1, reset: t + windowMs });
-    return;
-  }
-  bucket.count += 1;
-  if (bucket.count > max) throw new HttpError(429, 'Too many attempts. Please wait a moment.');
-}
-
-/* ------------------------------------------------------------------ */
 /* Handlers                                                            */
 /* ------------------------------------------------------------------ */
 
 async function signup(req, res, ctx) {
-  rateLimit(req, 'signup', 15, 10 * 60 * 1000);
   const body = await readJson(req);
   const username = clampText(body.username, 20);
   const email = clampText(body.email, 120).toLowerCase();
@@ -4009,20 +3994,20 @@ async function signup(req, res, ctx) {
   }
 
   const { salt, hash } = hashPassword(password);
+  const recoveryCode = newRecoveryCode();
   const result = db
     .prepare(
-      `INSERT INTO users (username, email, display_name, password_hash, password_salt, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (username, email, display_name, password_hash, password_salt, recovery_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(username, email, displayName, hash, salt, now());
+    .run(username, email, displayName, hash, salt, await recoveryHash(recoveryCode), now());
 
   const id = Number(result.lastInsertRowid);
   startSession(req, res, id);
-  json(res, 201, { user: publicUser(userRow(id), id), releaseSeen: listReleaseSeen(id) });
+  json(res, 201, { recoveryCode, user: publicUser(userRow(id), id), releaseSeen: listReleaseSeen(id) });
 }
 
 async function login(req, res) {
-  rateLimit(req, 'login', 20, 10 * 60 * 1000);
   const body = await readJson(req);
   const identifier = clampText(body.identifier, 120);
   const password = String(body.password ?? '');
@@ -4080,7 +4065,7 @@ function listAccounts(req, res, { user }) {
   if (user) {
     if (!deviceId) {
       deviceId = randomToken(16);
-      addCookie(res, deviceCookie(deviceId));
+      addCookie(res, deviceCookie(req, deviceId));
     }
     const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
     if (token) {
@@ -4116,7 +4101,7 @@ async function switchAccount(req, res) {
   if (!session) throw new HttpError(401, 'That account is no longer signed in on this device.');
   const target = userRow(session.user_id);
   if (!target || target.deleted_at) throw new HttpError(401, 'That account is no longer available.');
-  addCookie(res, sessionCookie(session.token));
+  addCookie(res, sessionCookie(req, session.token));
   touchPresence(target.id, session.token);
   json(res, 200, { user: publicUser(target, target.id), releaseSeen: listReleaseSeen(target.id) });
 }
@@ -4129,7 +4114,7 @@ async function removeAccount(req, res, { user }) {
   const userId = Number(toStringId(body.userId));
   if (!deviceId || !userId) throw new HttpError(400, 'Choose an account to remove.');
   const result = db.prepare('DELETE FROM sessions WHERE device_id = ? AND user_id = ?').run(deviceId, userId);
-  if (user && Number(user.id) === userId) addCookie(res, clearedSessionCookie());
+  if (user && Number(user.id) === userId) addCookie(res, sessionCookie(req));
   json(res, 200, { ok: true, removed: Number(result.changes) > 0 });
 }
 
@@ -4294,49 +4279,52 @@ async function downloadExport(_req, res, { user, params }) {
   res.end(Buffer.from(archive));
 }
 
-async function forgot(req, res) {
-  rateLimit(req, 'forgot', 10, 15 * 60 * 1000);
-  const body = await readJson(req);
-  const email = clampText(body.email, 120).toLowerCase();
-  const row = db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(email);
-  if (row) {
-    const token = randomToken(24);
-    db.prepare('UPDATE users SET reset_token = ?, reset_expires = ? WHERE id = ?').run(
-      token,
-      now() + 60 * 60 * 1000,
-      row.id,
-    );
-    // No mail service in this self-hosted build: the link is returned so the
-    // reset flow is usable. It is also printed to the server console.
-    console.log(`[pixelgram] password reset for ${row.username}: #/reset?token=${token}`);
-    json(res, 200, { ok: true, token, username: row.username });
-  } else {
-    json(res, 200, { ok: true });
+function writePassword(update, params, userId, hash, keepToken = null) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const { changes } = db.prepare(update).run(...params);
+    if (changes) {
+      if (keepToken) db.prepare(`${revokeOnPasswordUpdate} AND token <> ?`).run(userId, hash, keepToken);
+      else db.prepare(revokeOnPasswordUpdate).run(userId, hash);
+    }
+    db.exec('COMMIT');
+    return changes;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 
-async function reset(req, res) {
-  rateLimit(req, 'reset', 15, 15 * 60 * 1000);
+async function createRecoveryCode(req, res, { user }) {
   const body = await readJson(req);
-  const token = clampText(body.token, 128);
-  const password = String(body.password ?? '');
-  if (password.length < 8) throw new HttpError(400, 'Passwords need at least 8 characters.');
-  const row = db
-    .prepare('SELECT * FROM users WHERE reset_token = ? AND reset_expires > ?')
-    .get(token, now());
-  if (!row) throw new HttpError(400, 'That reset link is invalid or has expired.');
-  const { salt, hash } = hashPassword(password);
-  db.prepare('UPDATE users SET password_hash = ?, password_salt = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?').run(
-    hash,
-    salt,
-    row.id,
-  );
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
-  startSession(req, res, row.id);
-  json(res, 200, { user: publicUser(userRow(row.id), row.id), releaseSeen: listReleaseSeen(row.id) });
+  if (!verifyPassword(String(body.currentPassword ?? ''), user.password_salt, user.password_hash)) {
+    throw new HttpError(400, 'Your current password is not correct.');
+  }
+  const recoveryCode = newRecoveryCode();
+  const result = db.prepare(replaceRecoveryCode).run(await recoveryHash(recoveryCode), user.id, user.password_hash);
+  if (!result.changes) throw new HttpError(400, 'Your current password is not correct.');
+  json(res, 200, { recoveryCode });
 }
 
-async function changePassword(req, res, { user }) {
+async function reset(req, res) {
+  const body = await readJson(req);
+  const identifier = clampText(body.identifier, 120);
+  const code = clampText(body.code, 64);
+  const password = String(body.password ?? '');
+  if (password.length < 8) throw new HttpError(400, 'Passwords need at least 8 characters.');
+  const oldHash = await recoveryHash(code);
+  const row = db.prepare(findRecoveryUser).get(identifier, identifier, oldHash);
+  if (!row) throw new HttpError(400, 'That username or recovery code is not correct.');
+  const { salt, hash } = hashPassword(password);
+  const recoveryCode = newRecoveryCode();
+  const params = [hash, salt, await recoveryHash(recoveryCode), row.id, oldHash];
+  if (!writePassword(resetWithCode, params, row.id, hash)) {
+    throw new HttpError(400, 'That username or recovery code is not correct.');
+  }
+  json(res, 200, { recoveryCode });
+}
+
+async function changePassword(req, res, { user, token }) {
   const body = await readJson(req);
   const current = String(body.currentPassword ?? '');
   const next = String(body.newPassword ?? '');
@@ -4345,7 +4333,10 @@ async function changePassword(req, res, { user }) {
   }
   if (next.length < 8) throw new HttpError(400, 'New passwords need at least 8 characters.');
   const { salt, hash } = hashPassword(next);
-  db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?').run(hash, salt, user.id);
+  const params = [hash, salt, user.id, user.password_hash, token, now()];
+  if (!writePassword(changeWithPassword, params, user.id, hash, token)) {
+    throw new HttpError(400, 'Your current password is not correct.');
+  }
   json(res, 200, { ok: true });
 }
 
@@ -4560,7 +4551,7 @@ async function deleteAccount(req, res, { user }) {
   }
 
   removeUserAccount(user);
-  res.setHeader('set-cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`);
+  addCookie(res, sessionCookie(req));
   json(res, 200, { ok: true, deleted: true });
 }
 
@@ -10496,7 +10487,7 @@ const routes = [
   ['GET', /^\/api\/accounts$/, false, listAccounts],
   ['POST', /^\/api\/accounts\/switch$/, false, switchAccount],
   ['POST', /^\/api\/accounts\/remove$/, false, removeAccount],
-  ['POST', /^\/api\/auth\/forgot$/, false, forgot],
+  ['POST', /^\/api\/auth\/recovery-code$/, true, createRecoveryCode],
   ['POST', /^\/api\/auth\/reset$/, false, reset],
   ['POST', /^\/api\/auth\/password$/, true, changePassword],
   ['PATCH', /^\/api\/me$/, true, updateProfile],
@@ -10757,6 +10748,16 @@ const PARAM_KEYS = {
 export async function handleApi(req, res, url) {
   const pathname = url.pathname;
   if (!pathname.startsWith('/api/')) return false;
+
+  if (req.method === 'POST' && authLimits.has(pathname)) {
+    // Node accepts direct connections; only Pages can trust the edge IP header.
+    const attempt = await authAttempt(pathname, req.socket.remoteAddress);
+    db.prepare(expireAttempts).run(attempt.now);
+    if (!db.prepare(recordAttempt).run(...attempt.params).changes) {
+      json(res, 429, { error: 'Too many attempts. Please wait a moment.' });
+      return true;
+    }
+  }
 
   // Drain one bounded batch of a due Window of the Day push fan-out in the
   // background. The first query is a cheap indexed lookup and the work is

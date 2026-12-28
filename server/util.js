@@ -23,6 +23,7 @@ export function hashPassword(password) {
 }
 
 export function verifyPassword(password, saltHex, hashHex) {
+  if (hashHex === '!disabled') return false;
   try {
     const salt = Buffer.from(saltHex, 'hex');
     const expected = Buffer.from(hashHex, 'hex');

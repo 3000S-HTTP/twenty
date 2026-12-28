@@ -29,22 +29,17 @@ export function seedDatabase(db) {
   const current = db.prepare('SELECT value FROM meta WHERE key = ?').get('seed_version');
   if (current && Number(current.value) >= SEED_VERSION) return;
 
+  let generatedPassword;
   db.exec('BEGIN');
   try {
-    // The creator: create once, or upgrade the existing account in place.
+    // Never change a pre-existing account, even if the seed marker is missing.
     const creator = db
-      .prepare('SELECT id, avatar FROM users WHERE username = ? COLLATE NOCASE')
+      .prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE')
       .get(CREATOR.username);
-    if (creator) {
-      const { salt, hash } = hashPassword(CREATOR.password);
-      db.prepare(
-        `UPDATE users
-            SET email = ?, display_name = ?, bio = COALESCE(NULLIF(bio, ''), ?),
-                avatar = COALESCE(avatar, ?), password_hash = ?, password_salt = ?, is_creator = 1
-          WHERE id = ?`,
-      ).run(CREATOR.email, CREATOR.displayName, CREATOR.bio, CREATOR.avatar, hash, salt, creator.id);
-    } else {
-      insertUser(db, { ...CREATOR, isCreator: 1 });
+    if (!creator) {
+      const configured = process.env.TWENTY_CREATOR_PASSWORD;
+      if (!configured) generatedPassword = randomBytes(24).toString('hex');
+      insertUser(db, { ...CREATOR, password: configured || generatedPassword, isCreator: 1 });
     }
 
     // Demo profiles.
@@ -87,4 +82,5 @@ export function seedDatabase(db) {
     db.exec('ROLLBACK');
     throw error;
   }
+  if (generatedPassword) console.log(`Local ${CREATOR.username} password (shown once): ${generatedPassword}`);
 }

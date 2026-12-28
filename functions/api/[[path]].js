@@ -9,6 +9,10 @@
 
 import { buildZip, collectExport } from '../../shared/export.js';
 import { homeFeed, homeReposters } from '../_lib/home-feed.js';
+import {
+  newRecoveryCode, recoveryHash, findRecoveryUser, replaceRecoveryCode, resetWithCode, revokeOnPasswordUpdate,
+  authLimits, authAttempt, expireAttempts, recordAttempt, authCookie, changeWithPassword,
+} from '../_lib/auth.js';
 import { parseHashtags, cleanHashtag, normalizeHashtag } from '../../shared/hashtags.js';
 import { sanitizeWeather, postSerial, normalizeClip, MAX_CLIP_SECONDS } from '../../shared/postdna.js';
 import { inspectPostVideo, inspectPostVideoRanges, resolvePostVideoMeta, MAX_POST_VIDEO_BYTES } from '../../shared/video.js';
@@ -282,6 +286,7 @@ async function hashPassword(password) {
 }
 
 async function verifyPassword(password, saltHex, hashHex) {
+  if (hashHex === '!disabled') return false;
   try {
     const expected = fromHex(hashHex);
     const actual = await derive(password, fromHex(saltHex), PBKDF2_ITERATIONS);
@@ -374,11 +379,9 @@ function json(status, data, extraHeaders = {}) {
   });
 }
 
-const sessionCookie = (token) =>
-  `${SESSION_COOKIE}=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL / 1000}; SameSite=Lax`;
-const clearedCookie = () => `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`;
-const deviceCookie = (id) =>
-  `${DEVICE_COOKIE}=${id}; HttpOnly; Path=/; Max-Age=${DEVICE_TTL / 1000}; SameSite=Lax`;
+const isHttps = (request) => new URL(request.url).protocol === 'https:';
+const sessionCookie = (request, token = '') => authCookie(SESSION_COOKIE, token, token ? SESSION_TTL : 0, isHttps(request));
+const deviceCookie = (request, id) => authCookie(DEVICE_COOKIE, id, DEVICE_TTL, isHttps(request));
 
 /** Append a Set-Cookie header to a Response without disturbing any already
  *  present (a response may carry both the device and the session cookie). */
@@ -1703,12 +1706,11 @@ function readDeviceId(request) {
 /** The device id plus the Set-Cookie header to send when it is new. */
 function ensureDevice(request) {
   const existing = readDeviceId(request);
-  if (existing) return { id: existing, cookie: null };
-  const id = randomToken(16);
-  return { id, cookie: deviceCookie(id) };
+  const id = existing || randomToken(16);
+  return { id, cookie: !existing || isHttps(request) ? deviceCookie(request, id) : null };
 }
 
-async function startSession(env, userId, deviceId = '', request = null) {
+async function startSession(env, userId, deviceId, request, passwordHash) {
   const token = randomToken(32);
   const stamp = Date.now();
   const meta = sessionRequestMeta(request);
@@ -1724,11 +1726,14 @@ async function startSession(env, userId, deviceId = '', request = null) {
   } catch {
     prior = [];
   }
-  await env.DB.prepare(
-    'INSERT INTO sessions (token, user_id, device_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+  // Password verification is asynchronous. A reset may have committed since it began.
+  const inserted = await env.DB.prepare(
+    `INSERT INTO sessions (token, user_id, device_id, created_at, expires_at)
+     SELECT ?, id, ?, ?, ? FROM users WHERE id = ? AND password_hash = ? AND deleted_at IS NULL`,
   )
-    .bind(token, userId, deviceId, stamp, stamp + SESSION_TTL)
+    .bind(token, deviceId, stamp, stamp + SESSION_TTL, userId, passwordHash)
     .run();
+  if (!inserted.meta.changes) throw new HttpError(401, 'Wrong username or password.');
   await env.DB.prepare(
     `INSERT OR REPLACE INTO session_meta
        (session_token, browser, os, device_label, login_location, last_seen_at, created_at)
@@ -4184,18 +4189,19 @@ async function signup(request, env) {
   }
 
   const { salt, hash } = await hashPassword(password);
+  const recoveryCode = newRecoveryCode();
   const result = await env.DB.prepare(
-    `INSERT INTO users (username, email, display_name, password_hash, password_salt, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (username, email, display_name, password_hash, password_salt, recovery_hash, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(username, email, displayName, hash, salt, Date.now())
+    .bind(username, email, displayName, hash, salt, await recoveryHash(recoveryCode), Date.now())
     .run();
 
   const id = result.meta.last_row_id;
   const device = ensureDevice(request);
-  const token = await startSession(env, id, device.id, request);
-  const response = json(201, { user: await selfPublicUser(env, await userRow(env, id)), releaseSeen: await listReleaseSeen(env, id) });
-  addCookie(response, sessionCookie(token));
+  const token = await startSession(env, id, device.id, request, hash);
+  const response = json(201, { recoveryCode, user: await selfPublicUser(env, await userRow(env, id)), releaseSeen: await listReleaseSeen(env, id) });
+  addCookie(response, sessionCookie(request, token));
   addCookie(response, device.cookie);
   return response;
 }
@@ -4214,9 +4220,9 @@ async function login(request, env) {
     throw new HttpError(401, 'Wrong username or password.');
   }
   const device = ensureDevice(request);
-  const token = await startSession(env, row.id, device.id, request);
+  const token = await startSession(env, row.id, device.id, request, row.password_hash);
   const response = json(200, { user: await selfPublicUser(env, row), releaseSeen: await listReleaseSeen(env, row.id) });
-  addCookie(response, sessionCookie(token));
+  addCookie(response, sessionCookie(request, token));
   addCookie(response, device.cookie);
   return response;
 }
@@ -4237,7 +4243,7 @@ async function logout(request, env) {
   } else if (token) {
     await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
   }
-  return json(200, { ok: true }, { 'set-cookie': clearedCookie() });
+  return json(200, { ok: true }, { 'set-cookie': sessionCookie(request) });
 }
 
 async function me(_request, env, { user }) {
@@ -4282,7 +4288,7 @@ async function listAccounts(request, env, { user }) {
   if (user) {
     if (!deviceId) {
       deviceId = randomToken(16);
-      setDevice = deviceCookie(deviceId);
+      setDevice = deviceCookie(request, deviceId);
     }
     const token = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE];
     if (token) {
@@ -4326,7 +4332,7 @@ async function switchAccount(request, env) {
     user: await selfPublicUser(env, target),
     releaseSeen: await listReleaseSeen(env, target.id),
   });
-  addCookie(response, sessionCookie(session.token));
+  addCookie(response, sessionCookie(request, session.token));
   return response;
 }
 
@@ -4341,7 +4347,7 @@ async function removeAccount(request, env, { user }) {
     .bind(deviceId, userId)
     .run();
   const response = json(200, { ok: true, removed: Number(result.meta.changes) > 0 });
-  if (user && Number(user.id) === userId) addCookie(response, clearedCookie());
+  if (user && Number(user.id) === userId) addCookie(response, sessionCookie(request));
   return response;
 }
 
@@ -4383,7 +4389,7 @@ async function deactivateAccount(request, env, { user }) {
   }
   await env.DB.prepare('UPDATE users SET deactivated_at = ? WHERE id = ?').bind(Date.now(), user.id).run();
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
-  return json(200, { ok: true, deactivated: true }, { 'set-cookie': clearedCookie() });
+  return json(200, { ok: true, deactivated: true }, { 'set-cookie': sessionCookie(request) });
 }
 
 async function reactivateAccount(_request, env, { user }) {
@@ -4524,44 +4530,38 @@ async function downloadExport(_request, env, { user, params }) {
   });
 }
 
-async function forgot(request, env) {
+async function createRecoveryCode(request, env, { user }) {
   const body = await readJson(request);
-  const email = clampText(body.email, 120).toLowerCase();
-  const row = await env.DB.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').bind(email).first();
-  if (!row) return json(200, { ok: true });
-  const token = randomToken(24);
-  await env.DB.prepare('UPDATE users SET reset_token = ?, reset_expires = ? WHERE id = ?')
-    .bind(token, Date.now() + 60 * 60 * 1000, row.id)
-    .run();
-  // No mail provider is wired up: the link is returned so the flow is usable.
-  return json(200, { ok: true, token, username: row.username });
+  if (!(await verifyPassword(String(body.currentPassword ?? ''), user.password_salt, user.password_hash))) {
+    throw new HttpError(400, 'Your current password is not correct.');
+  }
+  const recoveryCode = newRecoveryCode();
+  const result = await env.DB.prepare(replaceRecoveryCode)
+    .bind(await recoveryHash(recoveryCode), user.id, user.password_hash).run();
+  if (!result.meta.changes) throw new HttpError(400, 'Your current password is not correct.');
+  return json(200, { recoveryCode });
 }
 
 async function reset(request, env) {
   const body = await readJson(request);
-  const token = clampText(body.token, 128);
+  const identifier = clampText(body.identifier, 120);
+  const code = clampText(body.code, 64);
   const password = String(body.password ?? '');
   if (password.length < 8) throw new HttpError(400, 'Passwords need at least 8 characters.');
-  const row = await env.DB.prepare('SELECT * FROM users WHERE reset_token = ? AND reset_expires > ?')
-    .bind(token, Date.now())
-    .first();
-  if (!row) throw new HttpError(400, 'That reset link is invalid or has expired.');
+  const oldHash = await recoveryHash(code);
+  const row = await env.DB.prepare(findRecoveryUser).bind(identifier, identifier, oldHash).first();
+  if (!row) throw new HttpError(400, 'That username or recovery code is not correct.');
   const { salt, hash } = await hashPassword(password);
-  await env.DB.prepare(
-    'UPDATE users SET password_hash = ?, password_salt = ?, reset_token = NULL, reset_expires = NULL WHERE id = ?',
-  )
-    .bind(hash, salt, row.id)
-    .run();
-  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.id).run();
-  const device = ensureDevice(request);
-  const session = await startSession(env, row.id, device.id, request);
-  const response = json(200, { user: await selfPublicUser(env, await userRow(env, row.id)), releaseSeen: await listReleaseSeen(env, row.id) });
-  addCookie(response, sessionCookie(session));
-  addCookie(response, device.cookie);
-  return response;
+  const recoveryCode = newRecoveryCode();
+  const [result] = await env.DB.batch([
+    env.DB.prepare(resetWithCode).bind(hash, salt, await recoveryHash(recoveryCode), row.id, oldHash),
+    env.DB.prepare(revokeOnPasswordUpdate).bind(row.id, hash),
+  ]);
+  if (!result.meta.changes) throw new HttpError(400, 'That username or recovery code is not correct.');
+  return json(200, { recoveryCode });
 }
 
-async function changePassword(request, env, { user }) {
+async function changePassword(request, env, { user, token }) {
   const body = await readJson(request);
   const current = String(body.currentPassword ?? '');
   const next = String(body.newPassword ?? '');
@@ -4570,9 +4570,11 @@ async function changePassword(request, env, { user }) {
   }
   if (next.length < 8) throw new HttpError(400, 'New passwords need at least 8 characters.');
   const { salt, hash } = await hashPassword(next);
-  await env.DB.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE id = ?')
-    .bind(hash, salt, user.id)
-    .run();
+  const [result] = await env.DB.batch([
+    env.DB.prepare(changeWithPassword).bind(hash, salt, user.id, user.password_hash, token, Date.now()),
+    env.DB.prepare(`${revokeOnPasswordUpdate} AND token <> ?`).bind(user.id, hash, token),
+  ]);
+  if (!result.meta.changes) throw new HttpError(400, 'Your current password is not correct.');
   return json(200, { ok: true });
 }
 
@@ -4795,7 +4797,7 @@ async function deleteAccount(request, env, { user }) {
   }
 
   await removeUserAccount(env, user);
-  return json(200, { ok: true, deleted: true }, { 'set-cookie': clearedCookie() });
+  return json(200, { ok: true, deleted: true }, { 'set-cookie': sessionCookie(request) });
 }
 
 /** Shared, transaction-safe permanent removal used by self-deletion and the
@@ -10997,7 +10999,7 @@ const routes = [
   ['GET', /^\/api\/accounts$/, false, listAccounts],
   ['POST', /^\/api\/accounts\/switch$/, false, switchAccount],
   ['POST', /^\/api\/accounts\/remove$/, false, removeAccount],
-  ['POST', /^\/api\/auth\/forgot$/, false, forgot],
+  ['POST', /^\/api\/auth\/recovery-code$/, true, createRecoveryCode],
   ['POST', /^\/api\/auth\/reset$/, false, reset],
   ['POST', /^\/api\/auth\/password$/, true, changePassword],
   ['PATCH', /^\/api\/me$/, true, updateProfile],
@@ -11257,6 +11259,15 @@ const PARAM_KEYS = {
 async function route(request, env, context) {
   const url = new URL(request.url);
   const pathname = url.pathname;
+
+  if (request.method === 'POST' && authLimits.has(pathname)) {
+    const attempt = await authAttempt(pathname, request.headers.get('CF-Connecting-IP'));
+    const [, result] = await env.DB.batch([
+      env.DB.prepare(expireAttempts).bind(attempt.now),
+      env.DB.prepare(recordAttempt).bind(...attempt.params),
+    ]);
+    if (!result.meta.changes) return json(429, { error: 'Too many attempts. Please wait a moment.' });
+  }
 
   // Drain one bounded batch of a due Window of the Day push fan-out in the
   // background after the response. Pages Functions have no cron trigger, so

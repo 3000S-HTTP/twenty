@@ -19,10 +19,6 @@ export const db = new DatabaseSync(join(DATA_DIR, 'pixelgram.db'));
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-// The one-way "follow" model was replaced by mutual friendships; drop the
-// obsolete table if an older database still has it.
-db.exec('DROP TABLE IF EXISTS follows;');
-
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,6 +38,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   password_salt TEXT NOT NULL,
   reset_token   TEXT,
+  recovery_hash TEXT,
   reset_expires INTEGER,
   deleted_at    INTEGER,
   deactivated_at INTEGER,
@@ -61,6 +58,15 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  action TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (action, ip_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_expiry ON auth_rate_limits(expires_at);
 
 CREATE TABLE IF NOT EXISTS posts (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -759,6 +765,10 @@ if (!userColumns.some((column) => column.name === 'profile_link')) {
 if (!userColumns.some((column) => column.name === 'avatar_crop')) {
   db.exec("ALTER TABLE users ADD COLUMN avatar_crop TEXT NOT NULL DEFAULT ''");
 }
+if (!userColumns.some((column) => column.name === 'recovery_hash')) {
+  db.exec('ALTER TABLE users ADD COLUMN recovery_hash TEXT');
+}
+db.exec('UPDATE users SET reset_token = NULL, reset_expires = NULL WHERE reset_token IS NOT NULL OR reset_expires IS NOT NULL');
 
 // Direct-messaging privacy toggles. Both default ON so existing accounts keep
 // the behaviour they already had.

@@ -17,6 +17,39 @@ import { openMyReports, openReportQueue } from '../report-center.js';
 import { openNetworkDiagnostics, openAppHealth } from '../diagnostics.js';
 import { renderMyModeration } from '../moderation-ui.js';
 
+function recoveryCodeControl() {
+  const password = el('input', { type: 'password', autocomplete: 'current-password', 'aria-label': t('auth.password'), placeholder: t('auth.password') });
+  const output = el('div', { role: 'status' });
+  const button = el('button', { class: 'btn sm', type: 'button' }, t('settings.newRecoveryCode'));
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const { recoveryCode } = await api.createRecoveryCode({ currentPassword: password.value });
+      password.value = '';
+      password.disabled = true;
+      const saved = el('button', { type: 'button', class: 'btn sm mt', onClick: () => {
+        output.replaceChildren();
+        password.disabled = button.disabled = false;
+        password.focus();
+      } }, t('auth.codeSaved'));
+      output.replaceChildren(
+        el('p', { class: 'hint', text: t('auth.saveCode') }),
+        el('div', { class: 'callout', dir: 'ltr', style: { userSelect: 'all' }, text: recoveryCode }), saved,
+      );
+      saved.focus();
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+    }
+  });
+  return el('div', { class: 'field' },
+    el('p', { class: 'hint', text: t('settings.recoveryHint') }),
+    password,
+    el('div', { class: 'settings-row' }, button),
+    output,
+  );
+}
+
 function card(iconName, title, children) {
   return el('section', { class: 'frame settings-card' },
     el('h2', {}, icon(iconName, 'sm'), t(title)),
@@ -945,6 +978,7 @@ export function renderSettings(mount) {
           onClick: () => openEditProfile(null, { tab: 'password' }),
         }, icon('lock', 'sm'), t('settings.changePassword')),
       ),
+      recoveryCodeControl(),
       el('div', { class: 'settings-row' },
         el('span', { class: 'hint', text: t('settings.logoutHint') }),
         el('div', { class: 'spacer' }),

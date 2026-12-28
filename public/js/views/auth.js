@@ -7,13 +7,11 @@ const MODES = new Set(['login', 'signup', 'forgot', 'reset']);
 
 export function renderAuth(mount, options = {}) {
   let mode = MODES.has(options.mode) ? options.mode : 'login';
-  let resetToken = options.query?.get('token') || '';
-  if (resetToken) mode = 'reset';
 
   const wrap = el('div', { class: 'auth-wrap' });
 
   const langToggle = el('div', { class: 'auth-lang' });
-  for (const code of ['en', 'fa']) {
+  for (const code of ['en', 'fa', 'fr']) {
     const active = getLang() === code;
     langToggle.appendChild(el('button', {
       class: `lang-chip${active ? ' active' : ''}`,
@@ -25,7 +23,7 @@ export function renderAuth(mount, options = {}) {
         await setLang(code);
         emit('lang', code);
       },
-    }, code === 'fa' ? 'فارسی' : 'EN'));
+    }, code === 'fa' ? 'فارسی' : code.toUpperCase()));
   }
   wrap.appendChild(langToggle);
 
@@ -69,12 +67,11 @@ export function renderAuth(mount, options = {}) {
     card.appendChild(brand());
     if (options.addAccount) {
       card.appendChild(el('p', { class: 'tagline', text: t('accounts.addHint') }));
-    } else if (mode !== 'reset') {
+    } else if (mode === 'login' || mode === 'signup') {
       card.appendChild(el('p', { class: 'tagline', text: t('app.tagline') }));
     }
     if (mode === 'login') loginForm();
     else if (mode === 'signup') signupForm();
-    else if (mode === 'forgot') forgotForm();
     else resetForm();
     if (options.addAccount) {
       card.appendChild(el('button', {
@@ -137,13 +134,13 @@ export function renderAuth(mount, options = {}) {
         btn.disabled = true;
         btn.textContent = t('auth.creating');
         try {
-          const { user, releaseSeen } = await api.signup({
+          const { user, releaseSeen, recoveryCode } = await api.signup({
             username: username.value.trim(),
             email: email.value.trim(),
             password: password.value,
             displayName: displayName.value.trim(),
           });
-          done(user, releaseSeen);
+          showRecoveryCode(recoveryCode, () => done(user, releaseSeen));
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
           btn.disabled = false;
@@ -164,50 +161,26 @@ export function renderAuth(mount, options = {}) {
     setTimeout(() => username.focus(), 0);
   }
 
-  function forgotForm() {
-    const email = el('input', { type: 'email', autocomplete: 'email', placeholder: 'you@example.com' });
-    const errorBox = el('div');
-    const infoBox = el('div');
-    const btn = el('button', { class: 'btn btn-primary btn-block', type: 'submit' }, t('auth.sendReset'));
-
-    const form = el('form', {
-      onSubmit: async (event) => {
-        event.preventDefault();
-        errorBox.replaceChildren();
-        infoBox.replaceChildren();
-        btn.disabled = true;
-        try {
-          const result = await api.forgot({ email: email.value.trim() });
-          if (result.token) {
-            resetToken = result.token;
-            infoBox.replaceChildren(
-              el('p', { class: 'muted', style: { marginBottom: '.5rem' }, text: t('auth.resetNoMail') }),
-              el('div', { class: 'callout', text: `#/reset?token=${result.token}` }),
-              el('button', { class: 'btn btn-primary btn-block mt', type: 'button', onClick: () => go('reset') }, t('auth.setNewPassword')),
-            );
-          } else {
-            infoBox.replaceChildren(el('p', { class: 'muted', text: t('auth.resetSent') }));
-          }
-        } catch (error) {
-          errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
-        } finally {
-          btn.disabled = false;
-        }
-      },
-    },
-      el('p', { class: 'muted', style: { marginBottom: '1rem' }, text: t('auth.resetBlurb') }),
-      field(t('auth.email'), email),
-      errorBox,
-      infoBox,
-      btn,
+  function showRecoveryCode(code, next) {
+    // Switching languages remounts auth, which would discard this one-time code.
+    langToggle.remove();
+    const heading = el('h2', { tabindex: '-1', text: t('auth.recoveryCode') });
+    card.replaceChildren(
+      heading,
+      el('p', { class: 'muted', style: { marginBottom: '1rem' }, text: t('auth.saveCode') }),
+      el('div', { class: 'callout', dir: 'ltr', tabindex: '0', style: { userSelect: 'all' }, text: code }),
+      el('button', { class: 'btn btn-primary btn-block mt', type: 'button', onClick: () => {
+        card.replaceChildren();
+        wrap.prepend(langToggle);
+        next();
+      } }, t('auth.codeSaved')),
     );
-
-    card.append(form,
-      el('div', { class: 'auth-switch' }, el('button', { type: 'button', onClick: () => go('login') }, t('auth.backToLogin'))));
-    setTimeout(() => email.focus(), 0);
+    heading.focus();
   }
 
   function resetForm() {
+    const identifier = el('input', { type: 'text', autocomplete: 'username', placeholder: t('auth.identifierPlaceholder') });
+    const code = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', dir: 'ltr', maxlength: '64', placeholder: 'xxxx-xxxx-xxxx-xxxx-xxxx' });
     const password = el('input', { type: 'password', autocomplete: 'new-password', placeholder: t('auth.passwordHint') });
     const confirm = el('input', { type: 'password', autocomplete: 'new-password', placeholder: t('auth.repeatPassword') });
     const errorBox = el('div');
@@ -223,15 +196,19 @@ export function renderAuth(mount, options = {}) {
         }
         btn.disabled = true;
         try {
-          const { user, releaseSeen } = await api.reset({ token: resetToken, password: password.value });
-          done(user, releaseSeen);
+          const { recoveryCode } = await api.reset({
+            identifier: identifier.value.trim(), code: code.value.trim(), password: password.value,
+          });
+          showRecoveryCode(recoveryCode, () => go('login'));
         } catch (error) {
           errorBox.replaceChildren(el('div', { class: 'form-error', text: error.message }));
           btn.disabled = false;
         }
       },
     },
-      el('p', { class: 'muted', style: { marginBottom: '1rem' }, text: t('auth.resetBlurb2') }),
+      el('p', { class: 'muted', style: { marginBottom: '1rem' }, text: t('auth.resetBlurb') }),
+      field(t('auth.identifier'), identifier),
+      field(t('auth.recoveryCode'), code),
       field(t('auth.newPassword'), password),
       field(t('auth.confirmPassword'), confirm),
       errorBox,
@@ -240,7 +217,7 @@ export function renderAuth(mount, options = {}) {
 
     card.append(form,
       el('div', { class: 'auth-switch' }, el('button', { type: 'button', onClick: () => go('login') }, t('auth.backToLogin'))));
-    setTimeout(() => password.focus(), 0);
+    setTimeout(() => identifier.focus(), 0);
   }
 
   paint();
