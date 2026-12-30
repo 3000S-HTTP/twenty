@@ -7,6 +7,8 @@
  * English fallbacks for any missing key so t() behaves exactly as before.
  */
 
+import { flowerCopy } from './i18n/flower-copy.js';
+
 const STORAGE_KEY = 'twenty_lang';
 
 function readStored() {
@@ -29,7 +31,7 @@ let langSeq = 0;
 
 function loadDict(code) {
   if (!loaded.has(code)) {
-    const pending = loaders[code]().then((mod) => mod.default).catch((error) => {
+    const pending = loaders[code]().then((mod) => ({ ...mod.default, ...flowerCopy[code] })).catch((error) => {
       loaded.delete(code);
       throw error;
     });

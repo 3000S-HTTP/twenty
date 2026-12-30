@@ -11,14 +11,16 @@ import {
 } from '../ui.js';
 import { flowerSpriteSvg, flowerSwatchBackground } from '../flower-art.js';
 import {
-  FLOWER_SPECIES, FLOWER_SPECIES_ORDER, FLOWER_COLOR_ORDER, FLOWER_GARDEN_VISIBILITY,
-  FLOWER_BLOOM_AT, flowerSpeciesName, flowerColorName, flowerStageName,
+  FLOWER_SPECIES_ORDER, FLOWER_COLOR_ORDER, FLOWER_GARDEN_VISIBILITY,
+  FLOWER_BLOOM_AT, flowerSpeciesName, flowerColorName, flowerStageName, isCactusSpecies,
 } from '../../../shared/flowers.js';
 import { api } from '../api.js';
 import { state, navigate, onRouteCleanup } from '../store.js';
 import { t, formatNumber, locale } from '../i18n.js';
 
 const VISIBILITY_VALUES = [FLOWER_GARDEN_VISIBILITY.ONLY_ME, FLOWER_GARDEN_VISIBILITY.EVERYONE];
+
+const plantText = (species, key, vars) => t(`${isCactusSpecies(species) ? 'cactus' : 'flower'}.${key}`, vars);
 
 function formatFlowerDate(ts) {
   const n = Number(ts);
@@ -64,8 +66,8 @@ function buildGardenView(flowers, { editable = false, visibility = 'only_me', on
         el('figcaption', {},
           el('b', { text: speciesName }),
           el('span', { class: 'flower-meta', text: flowerColorName(flower.color, locale()) }),
-          el('span', { class: 'flower-meta', text: t('flower.planted', { date: formatFlowerDate(flower.plantedAt) }) }),
-          el('span', { class: 'flower-meta', text: t('flower.bloomed', { date: formatFlowerDate(flower.bloomedAt || flower.movedAt || flower.plantedAt) }) }),
+          el('span', { class: 'flower-meta', text: plantText(flower.species, 'planted', { date: formatFlowerDate(flower.plantedAt) }) }),
+          el('span', { class: 'flower-meta', text: plantText(flower.species, 'bloomed', { date: formatFlowerDate(flower.bloomedAt || flower.movedAt || flower.plantedAt) }) }),
         ),
       );
       shelf.appendChild(figure);
@@ -84,6 +86,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
   let data = null;
   let busy = false;
   let tab = ['pick', 'care', 'garden'].includes(initialTab) ? initialTab : 'pick';
+  let category = null;
 
   onRouteCleanup(() => { alive = false; });
 
@@ -91,7 +94,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
     el('h1', { class: 'page-title' }, icon('flower'), t('flower.title')),
   );
   const tabsBox = el('div', { class: 'flower-tabs', role: 'tablist', 'aria-label': t('flower.title') });
-  const body = el('div', { class: 'flower-body' });
+  const body = el('div', { id: 'flower-tab-panel', class: 'flower-body', role: 'tabpanel' });
   wrap.append(header, tabsBox, body);
 
   function paintTabs() {
@@ -103,10 +106,25 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
     ];
     for (const [id, key] of items) {
       const active = tab === id;
+      const selectTab = (next) => {
+        if (busy) return;
+        tab = next;
+        render();
+        tabsBox.querySelector(`#flower-tab-${next}`)?.focus();
+      };
       tabsBox.appendChild(el('button', {
-        class: `flower-tab${active ? ' is-active' : ''}`, type: 'button', role: 'tab',
+        id: `flower-tab-${id}`, class: `flower-tab${active ? ' is-active' : ''}`, type: 'button', role: 'tab',
+        'aria-controls': 'flower-tab-panel',
         'aria-selected': active ? 'true' : 'false', tabIndex: active ? '0' : '-1',
-        onClick: () => { if (!busy) { tab = id; render(); } },
+        onClick: () => selectTab(id),
+        onKeydown: (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const direction = document.documentElement.dir === 'rtl' ? -1 : 1;
+          const step = event.key === 'ArrowRight' ? direction : -direction;
+          const index = items.findIndex(([value]) => value === id);
+          selectTab(event.key === 'Home' ? 'pick' : event.key === 'End' ? 'garden' : items[(index + step + items.length) % items.length][0]);
+        },
       }, t(key)));
     }
   }
@@ -116,6 +134,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
       const result = await api.flowerState();
       if (!alive) return;
       data = result.flower;
+      if (category === null) category = isCactusSpecies(data.active?.species) ? 'cacti' : 'flowers';
       if (!data.active && tab === 'care') tab = 'pick';
       render();
     } catch (error) {
@@ -137,7 +156,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
       data = result.flower;
       busy = false;
       tab = 'care';
-      toast(t('flower.pickedToast', { name: flowerSpeciesName(species, locale()) }), 'success');
+      toast(plantText(species, 'pickedToast', { name: flowerSpeciesName(species, locale()) }), 'success');
       render();
     } catch (error) {
       if (!alive) return;
@@ -172,7 +191,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
       busy = false;
       render();
       if (data.active && data.active.waterCount >= FLOWER_BLOOM_AT) {
-        toast(t('flower.bloomedToast', { name: flowerSpeciesName(data.active.species, locale()) }), 'success');
+        toast(plantText(data.active.species, 'bloomedToast', { name: flowerSpeciesName(data.active.species, locale()) }), 'success');
       }
     } catch (error) {
       if (!alive) return;
@@ -200,6 +219,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
 
   async function moveToGarden() {
     if (busy || !data?.active?.canMove) return;
+    const species = data.active.species;
     busy = true;
     render();
     try {
@@ -208,7 +228,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
       data = result.flower;
       busy = false;
       tab = 'garden';
-      toast(t('flower.movedToast'), 'success');
+      toast(plantText(species, 'movedToast'), 'success');
       render();
     } catch (error) {
       if (!alive) return;
@@ -236,10 +256,30 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
 
   function renderPick() {
     const card = el('section', { class: 'frame flower-card' });
-    card.appendChild(el('p', { class: 'flower-ask', text: data.active ? t('flower.busy') : t('flower.ask') }));
-    const picker = el('div', { class: 'flower-picker' });
-    for (const species of FLOWER_SPECIES_ORDER) {
-      const meta = FLOWER_SPECIES[species];
+    card.appendChild(el('p', { class: 'flower-ask', text: data.active ? plantText(data.active.species, 'busy') : t('flower.ask') }));
+    const categories = el('div', { class: 'flower-tabs flower-category-tabs', role: 'tablist', 'aria-label': t('flower.categories') });
+    const selectCategory = (id, focus = false) => {
+      category = id;
+      render();
+      if (focus) body.querySelector(`#flower-category-${id}`)?.focus();
+    };
+    for (const id of ['flowers', 'cacti']) {
+      const selected = category === id;
+      categories.appendChild(el('button', {
+        id: `flower-category-${id}`, class: `flower-tab${selected ? ' is-active' : ''}`,
+        type: 'button', role: 'tab', 'aria-selected': String(selected),
+        'aria-controls': 'flower-species-panel', tabIndex: selected ? 0 : -1,
+        onClick: () => selectCategory(id, true),
+        onKeydown: (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          selectCategory(event.key === 'Home' ? 'flowers' : event.key === 'End' ? 'cacti' : id === 'flowers' ? 'cacti' : 'flowers', true);
+        },
+      }, t(`flower.${id}`)));
+    }
+    card.appendChild(categories);
+    const picker = el('div', { id: 'flower-species-panel', class: 'flower-picker', role: 'tabpanel', 'aria-labelledby': `flower-category-${category}` });
+    for (const species of FLOWER_SPECIES_ORDER.filter((key) => isCactusSpecies(key) === (category === 'cacti'))) {
       const selected = !!data.active && data.active.species === species;
       const disabled = !!data.active && !selected;
       const color = selected ? data.active.color : 'natural';
@@ -269,7 +309,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
       return card;
     }
     const speciesName = flowerSpeciesName(active.species, locale());
-    const stageName = flowerStageName(active.stage, locale());
+    const stageName = flowerStageName(active.stage, locale(), active.species);
     card.appendChild(el('h2', { class: 'flower-care-title', text: `${speciesName} · ${stageName}` }));
 
     const stage = el('div', { class: 'flower-stage' },
@@ -282,26 +322,27 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
       steps.appendChild(el('i', { class: i < active.waterCount ? 'is-filled' : '' }));
     }
     card.appendChild(steps);
-    card.appendChild(el('p', { class: `flower-days${active.droop ? ' is-droopy' : ''}`, text: active.droop ? t('flower.thirsty') : t('flower.days', { n: formatNumber(active.waterCount) }) }));
+    card.appendChild(el('p', { class: `flower-days${active.droop ? ' is-droopy' : ''}`, text: active.droop ? plantText(active.species, 'thirsty') : t('flower.days', { n: formatNumber(active.waterCount) }) }));
 
     const row = el('div', { class: 'flower-row' });
     if (active.waterCount >= FLOWER_BLOOM_AT) {
       row.appendChild(el('button', {
         class: 'btn btn-primary flower-main-btn', type: 'button', disabled: busy, onClick: moveToGarden,
-      }, icon('sprout', 'sm'), t('flower.move')));
+      }, icon('sprout', 'sm'), plantText(active.species, 'move')));
     } else {
       const done = active.wateredToday || !active.canWater;
       row.appendChild(el('button', {
         class: 'btn btn-primary flower-main-btn', type: 'button', disabled: busy || done, onClick: water,
-      }, icon('drop', 'sm'), t(done ? 'flower.done' : 'flower.water')));
+      }, icon('drop', 'sm'), plantText(active.species, done ? 'done' : 'water')));
     }
     card.appendChild(row);
 
     if (active.canChangeColor) {
       const colorName = flowerColorName(active.color, locale());
+      const colorLabel = active.species === 'moon' ? t('cactus.headColor') : plantText(active.species, 'color');
       card.appendChild(el('p', { class: 'flower-color-label' },
-        el('b', { text: t('flower.color') }), el('span', { text: `: ${colorName}` })));
-      const swatches = el('div', { class: 'flower-swatches', role: 'group', 'aria-label': t('flower.color') });
+        el('b', { text: colorLabel }), el('span', { text: `: ${colorName}` })));
+      const swatches = el('div', { class: 'flower-swatches', role: 'group', 'aria-label': colorLabel });
       for (const key of FLOWER_COLOR_ORDER) {
         const name = flowerColorName(key, locale());
         const selected = active.color === key;
@@ -321,6 +362,7 @@ export async function renderFlower(mount, { tab: initialTab } = {}) {
   function render() {
     if (!data) return;
     paintTabs();
+    body.setAttribute('aria-labelledby', `flower-tab-${tab}`);
     clear(body);
     if (tab === 'pick') body.appendChild(renderPick());
     else if (tab === 'care') body.appendChild(renderCare());

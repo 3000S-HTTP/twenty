@@ -15,12 +15,17 @@ export const FLOWER_BUD_MAX = 6;   // 3..6 -> bud
 export const FLOWER_BLOOM_AT = 7;  // 7 -> flower
 export const FLOWER_STAGE_ORDER = ['plant', 'bud', 'flower'];
 
+export const CACTUS_SPECIES_ORDER = [
+  'barrel', 'saguaro', 'opuntia', 'mammillaria', 'oldman', 'astrophytum', 'moon', 'schlumbergera',
+];
+
 export const FLOWER_SPECIES_ORDER = [
   'rose', 'lilium', 'tulip', 'narcissus', 'sunflower', 'geranium',
   'poppy', 'iris', 'orchid', 'jasmine', 'hyacinth', 'carnation',
+  ...CACTUS_SPECIES_ORDER,
 ];
 
-/** The twelve species. `color` is each species' natural petal colour. */
+/** Natural bloom colour (or grafted head for moon); existing keys stay unchanged. */
 export const FLOWER_SPECIES = {
   rose: { color: '#c9354f', name: { en: 'Rose', fa: 'رز', fr: 'Rose' } },
   lilium: { color: '#ec6a9c', name: { en: 'Lilium', fa: 'لیلیوم', fr: 'Lis' } },
@@ -34,6 +39,14 @@ export const FLOWER_SPECIES = {
   jasmine: { color: '#f4f1e4', name: { en: 'Jasmine', fa: 'یاس', fr: 'Jasmin' } },
   hyacinth: { color: '#4a78d6', name: { en: 'Hyacinth', fa: 'سنبل', fr: 'Jacinthe' } },
   carnation: { color: '#f07f8f', name: { en: 'Carnation', fa: 'میخک', fr: 'Œillet' } },
+  barrel: { family: 'cactus', color: '#f1d43a', name: { en: 'Golden barrel', fa: 'کاکتوس طلایی', fr: 'Coussin de belle-mère' } },
+  saguaro: { family: 'cactus', color: '#fffdf4', name: { en: 'Saguaro', fa: 'ساگوارو', fr: 'Saguaro' } },
+  opuntia: { family: 'cactus', color: '#ee7a1c', name: { en: 'Prickly pear', fa: 'کاکتوس گلابی', fr: 'Figuier de Barbarie' } },
+  mammillaria: { family: 'cactus', color: '#ee8fb4', name: { en: 'Pincushion', fa: 'کاکتوس سوزن‌دان', fr: 'Mammillaria' } },
+  oldman: { family: 'cactus', color: '#d96d94', name: { en: 'Old man cactus', fa: 'کاکتوس پیرمرد', fr: 'Tête de vieillard' } },
+  astrophytum: { family: 'cactus', color: '#f6e7a0', name: { en: 'Bishop’s cap', fa: 'کلاه اسقف', fr: 'Bonnet d’évêque' } },
+  moon: { family: 'cactus', color: '#e54848', name: { en: 'Moon cactus', fa: 'کاکتوس ماه', fr: 'Cactus lune' } },
+  schlumbergera: { family: 'cactus', color: '#d1247f', name: { en: 'Christmas cactus', fa: 'کاکتوس کریسمس', fr: 'Cactus de Noël' } },
 };
 
 export const FLOWER_COLOR_ORDER = [
@@ -41,7 +54,7 @@ export const FLOWER_COLOR_ORDER = [
   'mint', 'turq', 'sky', 'petrol', 'navy', 'lilac', 'plum', 'pearl', 'velvet',
 ];
 
-/** Seventeen colour options; only petals are tinted with these values. */
+/** Seventeen colour options; only blooms (or the moon cactus head) are tinted. */
 export const FLOWER_COLORS = {
   natural: { name: { en: 'Natural', fa: 'طبیعی', fr: 'Naturel' } },
   anar: { hex: '#a3132f', name: { en: 'Pomegranate', fa: 'اناری', fr: 'Grenade' } },
@@ -68,6 +81,12 @@ export const FLOWER_STAGE_NAMES = {
   flower: { en: 'Flower', fa: 'گل', fr: 'Fleur' },
 };
 
+const CACTUS_STAGE_NAMES = {
+  plant: { en: 'Cactus', fa: 'کاکتوس', fr: 'Cactus' },
+  bud: { en: 'Budding', fa: 'غنچه‌دار', fr: 'En bouton' },
+  flower: { en: 'In bloom', fa: 'شکوفه‌دار', fr: 'En fleurs' },
+};
+
 export const FLOWER_GARDEN_VISIBILITY = Object.freeze({
   ONLY_ME: 'only_me',
   EVERYONE: 'everyone',
@@ -75,6 +94,7 @@ export const FLOWER_GARDEN_VISIBILITY = Object.freeze({
 export const FLOWER_GARDEN_VISIBILITIES = new Set(Object.values(FLOWER_GARDEN_VISIBILITY));
 
 export const isValidFlowerSpecies = (value) => Object.prototype.hasOwnProperty.call(FLOWER_SPECIES, String(value || ''));
+export const isCactusSpecies = (species) => isValidFlowerSpecies(species) && FLOWER_SPECIES[species].family === 'cactus';
 export const isValidFlowerColor = (value) => Object.prototype.hasOwnProperty.call(FLOWER_COLORS, String(value || ''));
 export const isValidFlowerVisibility = (value) => FLOWER_GARDEN_VISIBILITIES.has(String(value || ''));
 
@@ -87,7 +107,8 @@ export function flowerStage(waterCount) {
 }
 
 function pickLang(lang) {
-  return lang === 'fa' || lang === 'fr' ? lang : 'en';
+  const base = String(lang).split('-')[0];
+  return base === 'fa' || base === 'fr' ? base : 'en';
 }
 
 export function flowerSpeciesName(species, lang = 'en') {
@@ -100,15 +121,15 @@ export function flowerColorName(color, lang = 'en') {
   return row ? row.name[pickLang(lang)] || row.name.en : '';
 }
 
-export function flowerStageName(stage, lang = 'en') {
-  const row = FLOWER_STAGE_NAMES[stage];
+export function flowerStageName(stage, lang = 'en', species = '') {
+  const row = (isCactusSpecies(species) ? CACTUS_STAGE_NAMES : FLOWER_STAGE_NAMES)[stage];
   return row ? row[pickLang(lang)] || row.en : '';
 }
 
 export function flowerBadgeLabel(badge, lang = 'en') {
   if (!badge || !isValidFlowerSpecies(badge.species)) return '';
   const sep = pickLang(lang) === 'fa' ? '، ' : ', ';
-  return `${flowerSpeciesName(badge.species, lang)}${sep}${flowerStageName(badge.stage, lang)}`;
+  return `${flowerSpeciesName(badge.species, lang)}${sep}${flowerStageName(badge.stage, lang, badge.species)}`;
 }
 
 /** SQL fragment selecting the active flower of `alias` as JSON, for the same
@@ -141,8 +162,8 @@ export function flowerBadgeFromRow(row, key = 'flower_json') {
   return row ? flowerBadgeFromValue(row[key]) : null;
 }
 
-/** A missed full day makes the flower droop until watered; it never shrinks
- *  or dies. Bloomed flowers stop drooping. */
+/** A missed full day makes the plant thirsty until watered; growth never
+ *  regresses and nothing dies. Bloomed plants stop showing thirst. */
 export function flowerDroop(row, today = tehranDayKey()) {
   if (!row || row.moved_at) return false;
   if ((Number(row.water_count) || 0) >= FLOWER_BLOOM_AT) return false;

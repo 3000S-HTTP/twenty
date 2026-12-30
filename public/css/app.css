@@ -8840,6 +8840,7 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
 .flower-ask { color: var(--muted); }
 
 .flower-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+.flower-category-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: .3rem; }
 .flower-pick {
   display: flex; flex-direction: column; align-items: center; gap: .35rem;
   min-width: 0; padding: .45rem .25rem .4rem; cursor: pointer; text-align: center;
@@ -8926,6 +8927,7 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
 
 @media (max-width: 380px) {
   .flower-card { padding: .8rem; }
+  .flower-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .flower-tab { font-size: .72rem; padding: .45rem .2rem; }
   .flower-stage { height: 232px; }
   .flower-stage-art { width: 176px; }
