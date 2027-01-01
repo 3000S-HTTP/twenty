@@ -242,14 +242,7 @@ export async function renderProfile(mount, { username }) {
 
       /** Pointer-based drag so touch devices can reorder without HTML5 drag. */
       function attachTouchReorder(tile, key) {
-        tile.addEventListener('pointerdown', (event) => {
-          if (event.pointerType === 'mouse') return;
-          event.preventDefault();
-          tile.setPointerCapture?.(event.pointerId);
-          touch = { key, id: event.pointerId };
-          tile.classList.add('dragging');
-        });
-        tile.addEventListener('pointermove', (event) => {
+        const move = (event) => {
           if (!touch || touch.id !== event.pointerId) return;
           event.preventDefault();
           const under = document.elementFromPoint(event.clientX, event.clientY)?.closest('.arrange-tile');
@@ -259,12 +252,36 @@ export async function renderProfile(mount, { username }) {
           const after = sameRow
             ? event.clientX > underRect.left + underRect.width / 2
             : event.clientY > underRect.top + underRect.height / 2;
-          grid.insertBefore(tile, after ? under.nextSibling : under);
+          const reference = after ? under.nextSibling : under;
+          // Re-inserting a tile at its current spot drops touch pointer capture
+          // in Chrome, which strands the drag (the next tile's left half stops
+          // receiving moves). Only touch the DOM when the order changes.
+          if (reference === tile || reference === tile.nextSibling) return;
+          grid.insertBefore(tile, reference);
           syncFromDom();
+        };
+        const end = (event) => {
+          if (!touch || (event && event.pointerId !== touch.id)) return;
+          const pointerId = touch.id;
+          touch = null;
+          tile.classList.remove('dragging');
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', end);
+          window.removeEventListener('pointercancel', end);
+          try { if (tile.hasPointerCapture?.(pointerId)) tile.releasePointerCapture(pointerId); } catch {}
+        };
+        tile.addEventListener('pointerdown', (event) => {
+          if (event.pointerType === 'mouse' || touch) return;
+          event.preventDefault();
+          tile.setPointerCapture?.(event.pointerId);
+          touch = { key, id: event.pointerId };
+          tile.classList.add('dragging');
+          // Listen on window so a lost capture (for example when the tile is
+          // re-inserted) cannot cut the drag gesture short.
+          window.addEventListener('pointermove', move, { passive: false });
+          window.addEventListener('pointerup', end);
+          window.addEventListener('pointercancel', end);
         });
-        const end = () => { touch = null; tile.classList.remove('dragging'); };
-        tile.addEventListener('pointerup', end);
-        tile.addEventListener('pointercancel', end);
       }
 
       function syncFromDom() {

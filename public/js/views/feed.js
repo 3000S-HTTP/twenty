@@ -1,12 +1,32 @@
 import { el, icon, spinner, emptyState, toast, openModal, confirmDialog, avatar, clear, fullDate, userLink } from '../ui.js';
 import { api } from '../api.js';
-import { navigate, bindRoute, state, onRouteCleanup } from '../store.js';
+import { navigate, bindRoute, state, onRouteCleanup, setWindowBadge } from '../store.js';
 import { postCard } from '../postcard.js';
 import { t, formatNumber } from '../i18n.js';
 import { segmentedNav, userRow } from '../components.js';
 import { stationSection } from '../station.js';
 
 const PAGE_SIZE = 8;
+const PULL_THRESHOLD = 70;
+const PULL_MAX = 110;
+const REFRESH_HEIGHT = 62;
+const FILM_DOTS = 8;
+
+function prefersReducedMotion() {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+function scrollTopNow() {
+  return Math.max(
+    window.scrollY || 0,
+    document.documentElement?.scrollTop || 0,
+    document.body?.scrollTop || 0,
+  );
+}
 
 function openReposters(postId, mode) {
   openModal((box, close) => {
@@ -98,6 +118,23 @@ const TEMP_MUTE_OPTIONS = [
 
 export async function renderFeed(mount) {
   const wrap = el('div', { class: 'container' });
+
+  // Pull-to-refresh indicator: a hard-edged theme strip with an 8-dot film
+  // frame and a pixel-font label. It sits above the Home header and expands
+  // as the gesture pulls the page down.
+  const ptrDots = [];
+  const ptrFilm = el('span', { class: 'home-refresh-film', 'aria-hidden': 'true' });
+  for (let i = 0; i < FILM_DOTS; i += 1) {
+    const dot = el('i');
+    dot.style.setProperty('--i', String(i));
+    ptrDots.push(ptrFilm.appendChild(dot));
+  }
+  const ptrLabel = el('span', { class: 'home-refresh-label', text: t('home.pull') });
+  const ptr = el('div', { class: 'home-refresh-ptr', 'aria-hidden': 'true' },
+    el('div', { class: 'home-refresh-inner' }, ptrFilm, ptrLabel));
+  const srStatus = el('span', { class: 'sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+  wrap.append(ptr, srStatus);
+
   // Window of the Day entry point. The dot lights up when today's window is
   // open and this account has not shared a photo yet; its state rides on the
   // existing /api/sync poll, so the header adds no request of its own.
@@ -114,6 +151,18 @@ export async function renderFeed(mount) {
     'aria-label': t('roll.title'), title: t('roll.title'),
     onClick: () => navigate('/roll'),
   }, icon('film'));
+  const refreshBtn = el('button', {
+    class: 'icon-btn home-refresh-btn', type: 'button',
+    'aria-label': t('home.refresh'), title: t('home.refresh'),
+    onClick: () => {
+      // The desktop button jumps to the top so the refreshed feed and the
+      // indicator are visible right away.
+      if (scrollTopNow() > 0) {
+        try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch { window.scrollTo(0, 0); }
+      }
+      refreshHome();
+    },
+  }, icon('retry'));
   wrap.appendChild(el('div', { class: 'page-header' },
     el('h1', { class: 'page-title' }, icon('home'), t('nav.home')),
     el('div', { class: 'row' },
@@ -123,6 +172,7 @@ export async function renderFeed(mount) {
       }, icon('hash')),
       rollBtn,
       windowBtn,
+      refreshBtn,
       el('button', { class: 'btn btn-primary', type: 'button', onClick: () => navigate('/create') },
         icon('plus', 'sm'), t('profile.newPost')),
     ),
@@ -196,6 +246,16 @@ export async function renderFeed(mount) {
     }
   }
 
+  let before = null;
+  let done = false;
+  let loading = false;
+  let generation = 0;
+  let savingPrefs = Promise.resolve();
+  let refreshing = false;
+  let refreshPromise = null;
+  let ptrHeight = 0;
+  let pull = null;
+
   const ANNOUNCEMENT_DISMISSED_KEY = 'twenty_announcements_dismissed';
   function readDismissedAnnouncements() {
     try {
@@ -212,18 +272,9 @@ export async function renderFeed(mount) {
       /* storage may be blocked; the banner simply returns next visit */
     }
   }
-  async function loadAnnouncements() {
-    let announcements = [];
-    try {
-      const data = await api.announcements();
-      announcements = Array.isArray(data.announcements) ? data.announcements : [];
-    } catch {
-      return;
-    }
-    if (!annMount.isConnected) return;
+  function renderAnnouncements(announcements) {
     const dismissed = readDismissedAnnouncements();
     const visible = announcements.filter((item) => item && !item.archived && !dismissed.has(String(item.id))).slice(0, 3);
-    if (!visible.length) return;
     clear(annMount);
     for (const ann of visible) {
       const dismissBtn = el('button', {
@@ -251,13 +302,19 @@ export async function renderFeed(mount) {
       annMount.appendChild(banner);
     }
   }
+  async function loadAnnouncements() {
+    let announcements = [];
+    try {
+      const data = await api.announcements();
+      announcements = Array.isArray(data.announcements) ? data.announcements : [];
+    } catch {
+      // Keep whatever is already on screen when the request fails.
+      return;
+    }
+    if (!annMount.isConnected) return;
+    renderAnnouncements(announcements);
+  }
   loadAnnouncements();
-
-  let before = null;
-  let done = false;
-  let loading = false;
-  let generation = 0;
-  let savingPrefs = Promise.resolve();
 
   function persist() {
     if (!state.user) return;
@@ -383,6 +440,310 @@ export async function renderFeed(mount) {
     footer.style.display = '';
     await load();
   }
+
+
+  function wait(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function announce(text) {
+    if (!srStatus.isConnected) return;
+    srStatus.textContent = '';
+    setTimeout(() => {
+      if (srStatus.isConnected) srStatus.textContent = text;
+    }, 30);
+  }
+
+  function setPtrHeight(height, animate) {
+    ptrHeight = Math.max(0, height);
+    if (!animate) ptr.classList.add('is-dragging');
+    ptr.style.height = `${ptrHeight}px`;
+  }
+
+  function setFilmProgress(ratio) {
+    const lit = Math.round(Math.max(0, Math.min(1, ratio)) * FILM_DOTS);
+    ptrDots.forEach((dot, i) => dot.classList.toggle('is-on', i < lit));
+  }
+
+  function stateLabel(state) {
+    if (state === 'release') {
+      ptrLabel.textContent = t('home.release');
+      setFilmProgress(1);
+    } else if (state === 'refresh') {
+      ptrLabel.textContent = t('home.refreshing');
+      ptrDots.forEach((dot) => dot.classList.add('is-on'));
+    } else if (state === 'done') {
+      ptrLabel.textContent = t('home.refreshed');
+      ptrDots.forEach((dot) => dot.classList.add('is-on'));
+    } else if (state === 'error') {
+      ptrLabel.textContent = t('home.refreshError');
+      setFilmProgress(0);
+    } else {
+      ptrLabel.textContent = t('home.pull');
+      setFilmProgress(ptrHeight / PULL_THRESHOLD);
+    }
+  }
+
+  function resetPtr() {
+    ptr.classList.remove('is-dragging', 'is-refreshing', 'is-done');
+    ptr.style.height = '';
+    ptrHeight = 0;
+    stateLabel('pull');
+  }
+
+  // Single-flight Home refresh. Old posts and the old pagination cursor stay
+  // in place until page one succeeds, so a failed or offline refresh never
+  // empties the feed the reader was looking at.
+  function refreshHome() {
+    if (refreshing) return refreshPromise;
+    if (!wrap.isConnected || !mount.isConnected) return Promise.resolve();
+    refreshing = true;
+    refreshBtn.disabled = true;
+    refreshBtn.setAttribute('aria-busy', 'true');
+
+    const run = async () => {
+      const token = ++generation;
+      const snapshot = { before, done };
+      loading = false;
+      list.setAttribute('aria-busy', 'true');
+      moreBtn.disabled = true;
+
+      ptr.classList.remove('is-dragging', 'is-done');
+      ptr.classList.add('is-refreshing');
+      stateLabel('refresh');
+      setPtrHeight(REFRESH_HEIGHT, true);
+      announce(t('home.refreshing'));
+
+      let succeeded = false;
+      let failed = false;
+      try {
+        const [feedResult, annResult, winResult] = await Promise.allSettled([
+          api.feed({ limit: PAGE_SIZE, ...feedParams() }),
+          api.announcements(),
+          state.user ? api.windowState() : Promise.resolve(null),
+        ]);
+        // A newer mode/order/pref change or leaving Home invalidates this run.
+        if (token !== generation || !mount.isConnected || !wrap.isConnected) return;
+        if (feedResult.status === 'rejected') throw feedResult.reason;
+
+        const { posts, nextBefore } = feedResult.value || {};
+        if (!Array.isArray(posts)) throw new Error(t('home.refreshError'));
+
+        if (annResult.status === 'fulfilled') {
+          const data = annResult.value;
+          renderAnnouncements(Array.isArray(data?.announcements) ? data.announcements : []);
+        }
+        if (winResult.status === 'fulfilled') {
+          const data = winResult.value;
+          if (data && data.window) setWindowBadge(data.window);
+        }
+
+        clear(list);
+        if (!posts.length) {
+          list.appendChild(emptyFor());
+          before = null;
+          done = true;
+        } else {
+          for (const post of posts) addCard(post);
+          before = nextBefore;
+          done = !nextBefore;
+        }
+        footer.style.display = done ? 'none' : '';
+        ptr.classList.remove('is-refreshing');
+        ptr.classList.add('is-done');
+        stateLabel('done');
+        announce(t('home.refreshed'));
+        succeeded = true;
+        await wait(prefersReducedMotion() ? 120 : 420);
+      } catch (error) {
+        if (token !== generation || !mount.isConnected || !wrap.isConnected) return;
+        before = snapshot.before;
+        done = snapshot.done;
+        footer.style.display = done ? 'none' : '';
+        failed = true;
+        toast(error?.message || t('home.refreshError'), 'error');
+        announce(t('home.refreshError'));
+        ptr.classList.remove('is-refreshing');
+        stateLabel('error');
+        await wait(prefersReducedMotion() ? 120 : 420);
+      } finally {
+        // Own the busy flags only if no newer load/reload took them over.
+        if (token === generation && mount.isConnected) {
+          loading = false;
+          list.setAttribute('aria-busy', 'false');
+          moreBtn.disabled = false;
+          if (succeeded || failed) footer.style.display = done ? 'none' : '';
+        }
+        if (wrap.isConnected) {
+          ptr.classList.remove('is-dragging', 'is-refreshing', 'is-done');
+          ptr.style.height = '0px';
+          ptrHeight = 0;
+          ptrLabel.textContent = t('home.pull');
+          setFilmProgress(0);
+        }
+      }
+    };
+
+    const pending = run();
+    refreshPromise = pending;
+    pending.finally(() => {
+      if (refreshPromise !== pending) return;
+      refreshPromise = null;
+      refreshing = false;
+      refreshBtn.disabled = false;
+      refreshBtn.removeAttribute('aria-busy');
+    });
+    return pending;
+  }
+
+  /* ---- pull-to-refresh gesture ----------------------------------------- */
+  const PTR_EXCLUDE = [
+    '.modal-overlay', '.modal', '.sheet', '.music-dock', '.music-dock-sheet',
+    '.music-dock-seek-input', '.st-player', '.stage', '.rail', '.queue',
+    '.carousel-frame', '.carousel-track', '.trim-wave-wrap', '.pvp-track',
+    '.vn-track', '.crop-stage-frame', '.post-grid.arrange-mode .grid-item',
+    '.comments', '.comment-list', '.user-list', '.home-refresh-ptr',
+    'input', 'textarea', 'select', '[role="slider"]',
+    '[contenteditable]:not([contenteditable="false"])',
+  ].join(', ');
+
+  function isExcludedPullTarget(target) {
+    const start = target instanceof Element ? target : target?.parentElement;
+    if (!start) return true;
+    if (start.closest(PTR_EXCLUDE)) return true;
+    // Any inner scroll container (comment list, sheet body, rail, etc.) keeps
+    // its own scrolling; the pull gesture belongs to the document alone.
+    let node = start;
+    while (node && node !== wrap && node !== document.body && node !== document.documentElement) {
+      if (node.scrollHeight > node.clientHeight + 1) {
+        let oy = '';
+        try { oy = getComputedStyle(node).overflowY; } catch { /* ignore */ }
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function cancelPull() {
+    if (!pull) return;
+    const wasDragging = pull.dragging;
+    pull = null;
+    if (wasDragging) {
+      ptr.classList.remove('is-dragging', 'is-refreshing', 'is-done');
+      ptr.style.height = '0px';
+      ptrHeight = 0;
+      ptrLabel.textContent = t('home.pull');
+      setFilmProgress(0);
+    }
+  }
+
+  function onTouchStart(event) {
+    if (event.touches.length !== 1) {
+      cancelPull();
+      return;
+    }
+    if (refreshing || pull) return;
+    if (scrollTopNow() > 0.5) return;
+    if (isExcludedPullTarget(event.target)) return;
+    const touch = event.touches[0];
+    pull = {
+      id: touch.identifier,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      dragging: false,
+      lock: null,
+    };
+  }
+
+  function onTouchMove(event) {
+    if (!pull) return;
+    if (event.touches.length !== 1) {
+      cancelPull();
+      return;
+    }
+    const touch = event.touches[0];
+    if (!touch || touch.identifier !== pull.id) {
+      cancelPull();
+      return;
+    }
+    const dx = touch.clientX - pull.startX;
+    const dy = touch.clientY - pull.startY;
+
+    if (!pull.dragging) {
+      if (!pull.lock) {
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+        if (absX < 6 && absY < 6) return;
+        if (dy > 0 && absY > absX) pull.lock = 'v';
+        else {
+          pull.lock = 'h';
+          cancelPull();
+          return;
+        }
+      }
+      if (pull.lock !== 'v') return;
+      if (scrollTopNow() > 0.5) {
+        cancelPull();
+        return;
+      }
+      pull.dragging = true;
+      ptr.classList.remove('is-refreshing', 'is-done');
+      ptr.classList.add('is-dragging');
+    }
+
+    if (dy <= 0) {
+      cancelPull();
+      return;
+    }
+    if (event.cancelable) event.preventDefault();
+    const height = Math.min(PULL_MAX, dy * 0.5);
+    setPtrHeight(height, false);
+    stateLabel(height >= PULL_THRESHOLD ? 'release' : 'pull');
+  }
+
+  function finishPull(cancelled) {
+    if (!pull) return;
+    const wasDragging = pull.dragging;
+    const shouldRefresh = wasDragging && !cancelled && ptrHeight >= PULL_THRESHOLD;
+    pull = null;
+    if (!wasDragging) return;
+    ptr.classList.remove('is-dragging');
+    if (shouldRefresh) {
+      refreshHome();
+    } else {
+      ptr.style.height = '0px';
+      ptrHeight = 0;
+      ptrLabel.textContent = t('home.pull');
+      setFilmProgress(0);
+    }
+  }
+
+  function onTouchEnd(event) {
+    if (!pull) return;
+    if (event.touches && event.touches.length > 0) cancelPull();
+    else finishPull(false);
+  }
+
+  function onTouchCancel() {
+    finishPull(true);
+  }
+
+  wrap.addEventListener('touchstart', onTouchStart, { passive: true });
+  wrap.addEventListener('touchmove', onTouchMove, { passive: false });
+  wrap.addEventListener('touchend', onTouchEnd, { passive: true });
+  wrap.addEventListener('touchcancel', onTouchCancel, { passive: true });
+  onRouteCleanup(() => {
+    wrap.removeEventListener('touchstart', onTouchStart);
+    wrap.removeEventListener('touchmove', onTouchMove);
+    wrap.removeEventListener('touchend', onTouchEnd);
+    wrap.removeEventListener('touchcancel', onTouchCancel);
+    pull = null;
+  });
+
+  bindRoute('home:refresh', () => {
+    if (scrollTopNow() <= 0) refreshHome();
+  }, wrap);
 
   moreBtn.addEventListener('click', load);
 
@@ -516,7 +877,7 @@ export async function renderFeed(mount) {
   }
 
   bindRoute('post:new', (post) => {
-    if (!post || loading || window.scrollY > 160) return;
+    if (!post || loading || refreshing || window.scrollY > 160) return;
     if (list.querySelector(`[data-post-id="${post.id}"]`)) return;
     // Apply this account's mode, ordering and mute rules to live updates too.
     reload();

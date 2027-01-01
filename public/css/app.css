@@ -572,6 +572,14 @@ html[lang='fa'] {
 
 * { box-sizing: border-box; }
 
+/* Base touch behaviour: keep panning and pinch-zoom, drop accidental
+   double-tap zoom. Specific touch-action rules (crop, arrange, sliders,
+   players) below have higher specificity and still win. */
+:where(html, body, body *) { touch-action: manipulation; }
+
+/* Home handles its own pull-to-refresh; other routes keep browser behaviour. */
+html.route-home, body.route-home { overscroll-behavior-y: contain; }
+
 html, body { height: 100%; }
 
 body {
@@ -8954,4 +8962,94 @@ html.is-tab-hidden *, html.is-tab-hidden *::before, html.is-tab-hidden *::after 
 ):hover {
   background: color-mix(in srgb, var(--accent) 78%, var(--shadow));
   color: var(--accent-ink);
+}
+
+/* ---------- Home refresh ------------------------------------------------- */
+.home-refresh-btn {
+  width: 2.25rem; height: 2.25rem; min-width: 2.25rem; min-height: 0; padding: 0;
+}
+.home-refresh-ptr {
+  height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: height .22s steps(6);
+}
+.home-refresh-ptr.is-dragging { transition: none; }
+.home-refresh-inner {
+  width: 100%;
+  height: 62px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .3rem;
+  padding: .35rem .5rem;
+  background: var(--card);
+  color: var(--ink);
+  border: var(--bw) solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: calc(3px * var(--shadow-dir)) 3px 0 0 var(--shadow);
+}
+.home-refresh-label {
+  font-family: var(--font-pixel);
+  font-size: 13px;
+  line-height: 1.2;
+  letter-spacing: var(--track);
+  text-align: center;
+  color: var(--ink);
+}
+.home-refresh-film {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  background: var(--card-2);
+  border: 2px solid var(--line);
+}
+.home-refresh-film i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  background: var(--line);
+  opacity: .25;
+}
+.home-refresh-film i.is-on {
+  background: var(--accent);
+  opacity: 1;
+}
+.home-refresh-ptr.is-refreshing .home-refresh-film i {
+  background: var(--line);
+  opacity: .25;
+  animation: home-refresh-chase .72s steps(1) infinite;
+  animation-delay: calc(var(--i) * 90ms);
+}
+@keyframes home-refresh-chase {
+  0%, 12% { background: var(--accent); opacity: 1; }
+  12.1%, 100% { background: var(--line); opacity: .25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-refresh-ptr { transition: none; }
+  .home-refresh-ptr.is-refreshing .home-refresh-film i { animation: none; }
+  .home-refresh-ptr.is-refreshing .home-refresh-film i:nth-child(-n+4) { background: var(--accent); opacity: 1; }
+}
+
+/* Touch devices: text fields at least 16px so iOS does not zoom on focus.
+   Desktop keeps its original sizes. */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):not([type='hidden']):not([type='color']),
+  textarea:not([data-zoom-exempt]),
+  select:not([data-zoom-exempt]),
+  [contenteditable]:not([contenteditable='false']),
+  body .song-file,
+  body .notif-search,
+  body .appeal-input,
+  body .attach-caption {
+    font-size: 16px;
+  }
 }

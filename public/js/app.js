@@ -96,13 +96,48 @@ function parseHash() {
   return { path, parts: path.split('/').filter(Boolean), query: new URLSearchParams(queryPart || '') };
 }
 
+function currentScrollTop() {
+  return Math.max(
+    window.scrollY || 0,
+    document.documentElement?.scrollTop || 0,
+    document.body?.scrollTop || 0,
+  );
+}
+
+function scrollHomeToTop(smooth) {
+  try {
+    window.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' });
+  } catch {
+    window.scrollTo(0, 0);
+  }
+}
+
+function isHomeActive() {
+  return document.body.classList.contains('route-home') && parseHash().path === '/';
+}
+
 function buildNav(container) {
   const refs = [];
   for (const item of NAV) {
     const target = item.profile ? `/u/${encodeURIComponent(state.user.username)}` : item.path;
     const btn = el('button', {
       class: 'nav-item', type: 'button', 'aria-label': t(item.labelKey),
-      onClick: () => navigate(target),
+      onClick: () => {
+        // Tapping the already-active Home tab never re-routes the view (that
+        // would rebuild Station and restart nothing): it scrolls to the top
+        // first, then refreshes on the next tap. Other tabs navigate as before.
+        if (item.path === '/' && isHomeActive()) {
+          if (currentScrollTop() > 0) {
+            let smooth = true;
+            try { smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { /* default smooth */ }
+            scrollHomeToTop(smooth);
+            return;
+          }
+          emit('home:refresh');
+          return;
+        }
+        navigate(target);
+      },
     },
       icon(item.icon),
       el('span', { text: t(item.labelKey) }),
@@ -249,6 +284,10 @@ async function route() {
   document.body.classList.remove('chat-open');
   // Distraction-free reading is a per-visit toggle, never carried across routes.
   document.body.classList.remove('reading-focus');
+  // Home alone suppresses the browser's own pull-to-refresh; clear it on every
+  // other route (including auth and restricted screens).
+  document.body.classList.remove('route-home');
+  document.documentElement.classList.remove('route-home');
   // Persian Vintage uses a calm parchment ground on profile pages instead of
   // the tiled carpet used across the rest of the theme (see app.css). This is
   // presentation only — no stored preference or user data changes.
@@ -310,6 +349,8 @@ async function route() {
   }
 
   const outlet = ensureShell();
+  document.body.classList.toggle('route-home', !parts[0]);
+  document.documentElement.classList.toggle('route-home', !parts[0]);
   updateNav(path);
   clear(outlet);
   // Each visit owns its DOM. A slow renderer can only update its detached visit.
